@@ -1,0 +1,39 @@
+{
+  "format": 1,
+  "name": "signalis",
+  "game": {
+    "scripting": "il2cpp",
+    "binary": "GameAssembly.dll",
+    "metadata": "SIGNALIS_Data/il2cpp_data/Metadata/global-metadata.dat",
+    "builds": [
+      {
+        "name": "Steam build 20243420",
+        "binary": "58174e0c941d00e49ac3796a6389e877773d0f6c7a0154c6a5881e53bbe73fc7",
+        "metadata": "832e40d34a65e250033c8e77d6fe630874ca183517764be88ee50cd1f548cbcf"
+      }
+    ]
+  },
+  "toolchain": {
+    "rewind": "${REWIND_EXE}",
+    "signatures": "${REWIND_SIGNATURES}",
+    "cecil": "${MONO_CECIL}"
+  },
+  "vita": {
+    "title_id": "SGNL00001",
+    "title": "SIGNALIS",
+    "short_title": "SIGNALIS",
+    "data": "ux0:radical-data/signalis/Data",
+    "platform": "WindowsPlayer",
+    "physics3d": true,
+    "navmesh": false,
+    "gc_time_slice_ms": 3
+  },
+  "assemblies": [
+    {
+      "name": "Assembly-CSharp"
+    },
+    {
+      "name": "Assembly-CSharp-firstpass"
+    }
+  ]
+}
