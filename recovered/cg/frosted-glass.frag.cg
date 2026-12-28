@@ -1,0 +1,19 @@
+// Cleanroom Effects/FrostedGlass pass 1 FP16 fragment program for PS Vita GXM (no GrabPass).
+uniform sampler2D _FrostTex;
+#ifdef HAS__FrostIntensity
+uniform float _FrostIntensity;
+#else
+#define _FrostIntensity 0.2
+#endif
+#ifdef HAS__Color
+uniform float4 _Color;
+#else
+#define _Color float4(0.85, 0.90, 0.95, 1.0)
+#endif
+
+half4 main(half4 color : COLOR0, float2 uv : TEXCOORD0) : COLOR {
+    half4 frost = (half4)tex2D(_FrostTex, uv);
+    half alpha = saturate((half)_FrostIntensity * half(1.5) * frost.a + half(0.18));
+    half3 rgb = lerp(half3(0.75, 0.82, 0.88), frost.rgb, half(0.5)) * (half3)_Color.rgb * color.rgb;
+    return half4(rgb, alpha * color.a);
+}

@@ -1,0 +1,9 @@
+// Cleanroom Hidden/FastBloom pass 0 FP16 additive bloom composite for PS Vita GXM.
+uniform sampler2D _MainTex;
+uniform sampler2D _Bloom;
+
+half4 main(float2 uv : TEXCOORD0) : COLOR {
+    half4 c = (half4)tex2D(_MainTex, uv);
+    half4 b = (half4)tex2D(_Bloom, uv);
+    return half4(saturate(c.rgb + b.rgb), c.a);
+}

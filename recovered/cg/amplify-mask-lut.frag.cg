@@ -1,0 +1,20 @@
+// Cleanroom Hidden/Amplify Color/Mask* fast 1-tap FP16 masked LUT lookup for PS Vita GXM.
+// Adapted from xob0t/rubinite-radical recovered/cg/amplify-mask-lut.frag.cg (MIT, (c) 2026 xob0t).
+uniform sampler2D _MainTex;
+uniform sampler2D _MaskTex;
+uniform sampler2D _RgbTex;
+#ifdef HAS__Exposure
+uniform float _Exposure;
+#else
+#define _Exposure 1.0
+#endif
+
+half4 main(float4 texcoord : TEXCOORD0) : COLOR {
+    half mask = half(1.0) - (half)tex2D(_MaskTex, texcoord.zw).r;
+    half4 c = (half4)tex2D(_MainTex, texcoord.xy);
+    half3 s = min(c.rgb * (half)_Exposure, half3(0.999, 0.999, 0.999));
+    float2 uv = float2(float(s.r) * (31.0 / 1024.0) + 0.5 / 1024.0, float(s.g) * (31.0 / 32.0) + 0.5 / 32.0);
+    uv.x += floor(float(s.b) * 31.0 + 0.5) * (32.0 / 1024.0);
+    half3 graded = (half3)tex2D(_RgbTex, uv).rgb;
+    return half4(lerp(s, graded, mask), c.a);
+}

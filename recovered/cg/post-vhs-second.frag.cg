@@ -1,0 +1,13 @@
+// Cleanroom Hidden/postVHSPro_Second lightweight FP16 pass for PS Vita GXM.
+// Avoids heavy multi-tap YIQ blur loops on SGX543; applies subtle vignette when enabled.
+uniform sampler2D _MainTex;
+
+half4 main(float2 uv : TEXCOORD0) : COLOR {
+    half4 c = (half4)tex2D(_MainTex, uv);
+#ifdef VHS_VIGNETTE_ON
+    float2 d = uv - float2(0.5, 0.5);
+    half vig = saturate(half(1.0) - (half)dot(d, d) * half(0.65));
+    c.rgb *= vig;
+#endif
+    return c;
+}

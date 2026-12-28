@@ -1,0 +1,271 @@
+# SIGNALIS cleanroom FP16 Cg programs for the PS Vita (Radical docs/vita-shaders.md, "The manifest").
+# Original standalone Cg (sce_vp_psp2 / sce_fp_psp2) targeting PowerVR SGX543MP4+ @ 222 MHz:
+# FP16 fragment color math, zero clip() on opaque shaders to preserve HSR, vertex-hoisted transforms
+# and lighting, and lightweight 1-pass post-processing (avoiding multi-tap blur loops).
+#
+# program<TAB>shader<TAB>pass<TAB>keywords (- for any variant)<TAB>vertex file<TAB>fragment file[<TAB>blend]
+radical-cg-programs 1
+
+# --- Core 3D PBR (Standard, Specular Setup & UBER) ---
+program	Standard	0	-	standard-fwd.vert.cg	standard-fwd.frag.cg
+program	Standard	1	-	forward-add.vert.cg	forward-add.frag.cg
+program	Standard (Specular setup)	0	-	standard-fwd.vert.cg	standard-fwd.frag.cg
+program	Standard (Specular setup)	1	-	forward-add.vert.cg	forward-add.frag.cg
+program	UBER - Metallic Setup/ Core	0	-	standard-fwd.vert.cg	standard-fwd.frag.cg
+program	UBER - Metallic Setup/ Core	1	-	forward-add.vert.cg	forward-add.frag.cg
+program	UBER - Metallic Setup/ Core - simple (no normalmap)	0	-	standard-fwd.vert.cg	standard-fwd.frag.cg
+program	UBER - Metallic Setup/ Core - simple (no normalmap)	1	-	forward-add.vert.cg	forward-add.frag.cg
+program	UBER - Metallic Setup/ Two Layers	0	-	standard-fwd.vert.cg	standard-fwd.frag.cg
+program	UBER - Metallic Setup/ Two Layers	1	-	forward-add.vert.cg	forward-add.frag.cg
+program	UBER - Metallic Setup/2 Sided/ Core	0	-	standard-fwd.vert.cg	standard-fwd.frag.cg
+program	UBER - Metallic Setup/2 Sided/ Core	1	-	forward-add.vert.cg	forward-add.frag.cg
+
+# --- SIGNALIS Cel-Shaded Characters & Props (Toon/Cutoff*) ---
+program	Toon/Cutoff	0	-	toon-fwd.vert.cg	toon-fwd.frag.cg
+program	Toon/Cutoff	1	-	forward-add.vert.cg	forward-add.frag.cg
+program	Toon/Cutoff with Emission	0	-	toon-fwd.vert.cg	toon-emit-fwd.frag.cg
+program	Toon/Cutoff with Emission	1	-	forward-add.vert.cg	forward-add.frag.cg
+program	Toon/Cutoff with Emission Backface	0	-	toon-fwd.vert.cg	toon-emit-fwd.frag.cg
+program	Toon/Cutoff with Emission Backface	1	-	forward-add.vert.cg	forward-add.frag.cg
+program	Toon/Cutoff with Emission Backface	2	-	toon-fwd.vert.cg	toon-backface-fwd.frag.cg
+program	Toon/Cutoff with Emission Backface	3	-	skinned-unlit.vert.cg	transparent-zero.frag.cg
+
+# --- TextMeshPro Bitmap & Custom SDF ---
+program	TextMeshPro/Bitmap	0	-	tmp-bitmap.vert.cg	tmp-bitmap.frag.cg
+program	TextMeshPro/Bitmap Custom Atlas	0	-	tmp-bitmap.vert.cg	tmp-bitmap.frag.cg
+program	TextMeshPro/BitmapDodge	0	-	tmp-bitmap.vert.cg	tmp-bitmap.frag.cg
+program	TextMeshPro/Mobile/Bitmap	0	-	tmp-bitmap.vert.cg	tmp-bitmap.frag.cg
+program	TextMeshPro/BitmapGlitch	0	-	tmp-bitmap.vert.cg	tmp-bitmap-glitch.frag.cg
+program	TextMeshPro/BitmapHolo	0	-	tmp-bitmap.vert.cg	tmp-bitmap-glitch.frag.cg
+program	TextMeshPro/BitmapShadow	0	-	tmp-bitmap-shadow1.vert.cg	tmp-bitmap.frag.cg
+program	TextMeshPro/BitmapShadow	1	-	tmp-bitmap-shadow2.vert.cg	tmp-bitmap.frag.cg
+program	TextMeshPro/BitmapShadow	2	-	tmp-bitmap-shadow3.vert.cg	tmp-bitmap.frag.cg
+program	TextMeshPro/BitmapShadow	3	-	tmp-bitmap-shadow4.vert.cg	tmp-bitmap.frag.cg
+program	TextMeshPro/BitmapShadow	4	-	tmp-bitmap.vert.cg	tmp-bitmap.frag.cg
+program	TMPro/Distance Field 3	0	-	tmp-sdf.vert.cg	tmp-sdf.frag.cg
+program	TextMeshPro/Distance Field Overlay	0	-	tmp-sdf.vert.cg	tmp-sdf.frag.cg
+program	TextMeshPro/Mobile/Distance Field Overlay	0	-	tmp-sdf.vert.cg	tmp-sdf.frag.cg
+program	TextMeshPro/Distance Field (Surface)	0	-	tmp-sdf.vert.cg	tmp-sdf.frag.cg
+program	TextMeshPro/Mobile/Distance Field (Surface)	0	-	tmp-sdf.vert.cg	tmp-sdf.frag.cg
+
+# --- Particles, Sprites, Decals & DepthMask ---
+program	Particles/Standard Unlit	2	-	unlit-tex-vcolor.vert.cg	particles-unlit.frag.cg
+program	Particles/Standard Surface	2	-	standard-fwd.vert.cg	standard-fwd.frag.cg
+program	Legacy Shaders/Particles/Multiply	0	-	unlit-tex-vcolor.vert.cg	particles-multiply.frag.cg
+program	Mobile/Particles/Multiply	0	-	unlit-tex-vcolor.vert.cg	particles-multiply.frag.cg
+program	Easy Decal/Unlit/ED Multiply	0	-	unlit-tex-vcolor.vert.cg	particles-multiply.frag.cg
+program	Easy Decal/ED Standard Normal (Vertex Alpha)	0	-	standard-fwd.vert.cg	standard-fwd.frag.cg
+program	Easy Decal/ED Standard Normal (Vertex Alpha)	1	-	forward-add.vert.cg	forward-add.frag.cg
+program	Sprites/Multiply	0	-	unlit-tex-vcolor.vert.cg	sprites-multiply.frag.cg
+program	Sprites/Glitch	0	-	unlit-tex-vcolor.vert.cg	sprites-glitch.frag.cg
+program	Unlit/Color	0	-	skinned-unlit.vert.cg	unlit-color.frag.cg
+program	Unlit/Texture	0	-	skinned-unlit.vert.cg	post-copy.frag.cg
+program	Unlit/Transparent	0	-	skinned-unlit.vert.cg	post-copy.frag.cg
+program	Unlit/Transparent Modded	0	-	skinned-unlit.vert.cg	sprites-glitch.frag.cg
+program	Custom/Shadows	0	-	unlit-tex-vcolor.vert.cg	unlit-tex-vcolor.frag.cg
+program	Custom/BlendOpLinearDodge	0	-	unlit-tex-vcolor.vert.cg	unlit-tex-vcolor.frag.cg
+program	Custom/custom_sprites_lit	0	-	standard-fwd.vert.cg	standard-fwd.frag.cg
+program	Custom/custom_sprites_lit	1	-	forward-add.vert.cg	forward-add.frag.cg
+program	Custom/SpriteShadow	0	-	standard-fwd.vert.cg	standard-fwd.frag.cg
+program	Custom/SpriteShadow	1	-	forward-add.vert.cg	forward-add.frag.cg
+program	DepthMask	0	-	pos-only.vert.cg	transparent-zero.frag.cg
+program	Hidden/Fog Volume/Surrogate	0	-	pos-only.vert.cg	transparent-zero.frag.cg
+program	Fog Volume/Primitive	0	-	pos-only.vert.cg	transparent-zero.frag.cg
+program	Hidden/VolumetricLightBeam2Pass	0	-	cone-light.vert.cg	cone-light.frag.cg
+program	Hidden/VolumetricLightBeam2Pass	1	-	cone-light.vert.cg	cone-light.frag.cg
+
+# --- Post-Processing: VHS Pro, CRT, PSX Dither, Bloom, Blur, Glitch, Grain, Vignette ---
+program	Hidden/postVHSPro_First	0	-	blit.vert.cg	post-copy.frag.cg
+program	Hidden/postVHSPro_Second	0	-	blit.vert.cg	post-vhs-second.frag.cg
+program	Hidden/postVHSPro_Third	0	-	blit.vert.cg	post-vhs-third.frag.cg
+program	Hidden/postVHSPro_Forth	0	-	blit.vert.cg	post-vhs-forth.frag.cg
+program	Hidden/postVHSPro_Clear	0	-	blit.vert.cg	post-copy.frag.cg
+program	Hidden/postVHSPro_Tape	0	-	blit.vert.cg	post-copy.frag.cg
+program	Custom/CRT	0	-	blit.vert.cg	post-crt.frag.cg
+program	CRT/Blur	0	-	sharp-bilinear.vert.cg	sharp-bilinear.frag.cg
+program	CRT/Postprocess	0	-	blit.vert.cg	post-crt.frag.cg
+program	CRT/FinalPostprocess	0	-	blit.vert.cg	post-crt.frag.cg
+program	Jazz/PSX Dither	0	-	blit.vert.cg	post-psx-dither.frag.cg
+program	Hidden/Vignetting	0	-	blit.vert.cg	post-vignette.frag.cg
+program	Hidden/ChromaticAberration	0	-	blit.vert.cg	post-copy.frag.cg
+program	Hidden/ChromaticAberration	1	-	blit.vert.cg	post-copy.frag.cg
+program	Hidden/ChromaticAberration	2	-	blit.vert.cg	post-copy.frag.cg
+program	BlendModes/MeshDefault/Grab	1	BmLinearDodge	unlit-tex-vcolor.vert.cg	unlit-tex-vcolor.frag.cg	blend=SrcAlpha:One blend_alpha=Zero:One
+program	BlendModes/MeshDefault/Grab	1	-	unlit-tex-vcolor.vert.cg	unlit-tex-vcolor.frag.cg	blend=SrcAlpha:OneMinusSrcAlpha blend_alpha=Zero:One
+program	BlendModes/MeshDefault/Grab	2	-	unlit-tex-vcolor.vert.cg	unlit-tex-vcolor.frag.cg	blend=SrcAlpha:OneMinusSrcAlpha blend_alpha=Zero:One
+program	BlendModes/MeshDefault/Grab	3	-	unlit-tex-vcolor.vert.cg	unlit-tex-vcolor.frag.cg	blend=SrcAlpha:OneMinusSrcAlpha blend_alpha=Zero:One
+program	BlendModes/SpriteDefault/Grab	1	BmLinearDodge	unlit-tex-vcolor.vert.cg	unlit-tex-vcolor.frag.cg	blend=SrcAlpha:One blend_alpha=Zero:One
+program	BlendModes/SpriteDefault/Grab	1	-	unlit-tex-vcolor.vert.cg	unlit-tex-vcolor.frag.cg	blend=SrcAlpha:OneMinusSrcAlpha blend_alpha=Zero:One
+program	BlendModes/SpriteDefault/Grab	2	-	unlit-tex-vcolor.vert.cg	unlit-tex-vcolor.frag.cg	blend=SrcAlpha:OneMinusSrcAlpha blend_alpha=Zero:One
+program	BlendModes/SpriteDefault/Grab	3	-	unlit-tex-vcolor.vert.cg	unlit-tex-vcolor.frag.cg	blend=SrcAlpha:OneMinusSrcAlpha blend_alpha=Zero:One
+program	Hidden/Kino/Vignette	0	-	blit.vert.cg	post-vignette.frag.cg
+program	Hidden/Post FX/Uber Shader	0	-	blit.vert.cg	post-copy.frag.cg
+program	Hidden/Post FX/Blit	0	-	blit.vert.cg	post-copy.frag.cg
+program	Hidden/BlendModesOverlay	0	-	blit.vert.cg	post-blend-overlay.frag.cg
+program	Hidden/BlendModesOverlay	1	-	blit.vert.cg	post-blend-overlay.frag.cg
+program	Hidden/BlendModesOverlay	2	-	blit.vert.cg	post-blend-overlay.frag.cg
+program	Hidden/BlendModesOverlay	3	-	blit.vert.cg	post-blend-overlay.frag.cg
+program	Hidden/BlendModesOverlay	4	-	blit.vert.cg	post-blend-overlay.frag.cg
+program	Hidden/Brightness Effect	0	-	blit.vert.cg	post-brightness.frag.cg
+program	Hidden/Grayscale Effect	0	-	blit.vert.cg	post-grayscale.frag.cg
+program	Hidden/FastBloom	0	-	blit.vert.cg	post-fastbloom-composite.frag.cg
+program	Hidden/FastBloom	1	-	blit.vert.cg	post-fastbloom-thresh.frag.cg
+program	Hidden/FastBloom	2	-	blit.vert.cg	post-fastblur.frag.cg
+program	Hidden/FastBloom	3	-	blit.vert.cg	post-fastblur.frag.cg
+program	Hidden/FastBloom	4	-	blit.vert.cg	post-fastblur.frag.cg
+program	Hidden/FastBloom	5	-	blit.vert.cg	post-fastblur.frag.cg
+program	Hidden/FastBlur	0	-	blit.vert.cg	post-fastblur.frag.cg
+program	Hidden/FastBlur	1	-	blit.vert.cg	post-fastblur.frag.cg
+program	Hidden/FastBlur	2	-	blit.vert.cg	post-fastblur.frag.cg
+program	Hidden/FastBlur	3	-	blit.vert.cg	post-fastblur.frag.cg
+program	Hidden/FastBlur	4	-	blit.vert.cg	post-fastblur.frag.cg
+program	Hidden/Kino/Glitch/Analog	0	-	blit.vert.cg	post-kino-analog.frag.cg
+program	Hidden/Kino/Glitch/Digital	0	-	blit.vert.cg	post-kino-digital.frag.cg
+program	Hidden/GlitchShader	0	-	blit.vert.cg	post-copy.frag.cg
+program	Hidden/SeparableBlur	0	-	blit.vert.cg	post-fastblur.frag.cg
+program	Hidden/SeparableGlassBlur	0	-	blit.vert.cg	post-fastblur.frag.cg
+program	Hidden/NoiseAndGrain	0	-	blit.vert.cg	post-noise-grain.frag.cg
+program	Hidden/NoiseAndGrain	1	-	blit.vert.cg	post-noise-grain.frag.cg
+program	Hidden/NoiseAndGrain	2	-	blit.vert.cg	post-noise-grain.frag.cg
+program	Hidden/NoiseAndGrainDX11	0	-	blit.vert.cg	post-noise-grain.frag.cg
+program	Hidden/NoiseAndGrainDX11	1	-	blit.vert.cg	post-noise-grain.frag.cg
+program	Hidden/NoiseAndGrainDX11	2	-	blit.vert.cg	post-noise-grain.frag.cg
+program	Hidden/NoiseAndGrainDX11	3	-	blit.vert.cg	post-noise-grain.frag.cg
+program	Hidden/NoiseAndGrainDX11	4	-	blit.vert.cg	post-noise-grain.frag.cg
+program	Custom/Image Effects/Ion Beam Screen Off	0	-	blit.vert.cg	post-ion-beam.frag.cg
+
+# --- Amplify Color (1-tap FP16 2D-strip LUT grading & blend cache) ---
+program	Hidden/Amplify Color/BlendCache	0	-	amplify-mask.vert.cg	amplify-blendcache.frag.cg
+program	Hidden/Amplify Color/Base	0	-	amplify-mask.vert.cg	amplify-base-lut.frag.cg
+program	Hidden/Amplify Color/Base	1	-	amplify-mask.vert.cg	amplify-base-lut.frag.cg
+program	Hidden/Amplify Color/BaseLinear	0	-	amplify-mask.vert.cg	amplify-base-lut.frag.cg
+program	Hidden/Amplify Color/BaseLinear	1	-	amplify-mask.vert.cg	amplify-base-lut.frag.cg
+program	Hidden/Amplify Color/Base3d	0	-	amplify-mask.vert.cg	amplify-copy.frag.cg
+program	Hidden/Amplify Color/Base3d	1	-	amplify-mask.vert.cg	amplify-copy.frag.cg
+program	Hidden/Amplify Color/BaseLinear3d	0	-	amplify-mask.vert.cg	amplify-copy.frag.cg
+program	Hidden/Amplify Color/BaseLinear3d	1	-	amplify-mask.vert.cg	amplify-copy.frag.cg
+program	Hidden/Amplify Color/Blend	0	-	amplify-mask.vert.cg	amplify-blend-lut.frag.cg
+program	Hidden/Amplify Color/Blend	1	-	amplify-mask.vert.cg	amplify-blend-lut.frag.cg
+program	Hidden/Amplify Color/BlendLinear	0	-	amplify-mask.vert.cg	amplify-blend-lut.frag.cg
+program	Hidden/Amplify Color/BlendLinear	1	-	amplify-mask.vert.cg	amplify-blend-lut.frag.cg
+program	Hidden/Amplify Color/Blend3d	0	-	amplify-mask.vert.cg	amplify-copy.frag.cg
+program	Hidden/Amplify Color/Blend3d	1	-	amplify-mask.vert.cg	amplify-copy.frag.cg
+program	Hidden/Amplify Color/BlendLinear3d	0	-	amplify-mask.vert.cg	amplify-copy.frag.cg
+program	Hidden/Amplify Color/BlendLinear3d	1	-	amplify-mask.vert.cg	amplify-copy.frag.cg
+program	Hidden/Amplify Color/Mask	0	-	amplify-mask.vert.cg	amplify-mask-lut.frag.cg
+program	Hidden/Amplify Color/Mask	1	-	amplify-mask.vert.cg	amplify-mask-lut.frag.cg
+program	Hidden/Amplify Color/MaskLinear	0	-	amplify-mask.vert.cg	amplify-mask-lut.frag.cg
+program	Hidden/Amplify Color/MaskLinear	1	-	amplify-mask.vert.cg	amplify-mask-lut.frag.cg
+program	Hidden/Amplify Color/Mask3d	0	-	amplify-mask.vert.cg	amplify-copy.frag.cg
+program	Hidden/Amplify Color/Mask3d	1	-	amplify-mask.vert.cg	amplify-copy.frag.cg
+program	Hidden/Amplify Color/MaskLinear3d	0	-	amplify-mask.vert.cg	amplify-copy.frag.cg
+program	Hidden/Amplify Color/MaskLinear3d	1	-	amplify-mask.vert.cg	amplify-copy.frag.cg
+program	Hidden/Amplify Color/BlendMask	0	-	amplify-mask.vert.cg	amplify-maskblend-lut.frag.cg
+program	Hidden/Amplify Color/BlendMask	1	-	amplify-mask.vert.cg	amplify-maskblend-lut.frag.cg
+program	Hidden/Amplify Color/BlendMaskLinear	0	-	amplify-mask.vert.cg	amplify-maskblend-lut.frag.cg
+program	Hidden/Amplify Color/BlendMaskLinear	1	-	amplify-mask.vert.cg	amplify-maskblend-lut.frag.cg
+program	Hidden/Amplify Color/BlendMask3d	0	-	amplify-mask.vert.cg	amplify-copy.frag.cg
+program	Hidden/Amplify Color/BlendMask3d	1	-	amplify-mask.vert.cg	amplify-copy.frag.cg
+program	Hidden/Amplify Color/BlendMaskLinear3d	0	-	amplify-mask.vert.cg	amplify-copy.frag.cg
+program	Hidden/Amplify Color/BlendMaskLinear3d	1	-	amplify-mask.vert.cg	amplify-copy.frag.cg
+
+# --- Custom Scene, Character & Shader Forge Shaders ---
+program	UnlitKelpShader_Amplify	0	-	kelp-wave.vert.cg	unlit-kelp.frag.cg
+program	UnlitKelpShader_Amplify	1	-	forward-add.vert.cg	forward-add.frag.cg
+program	UnlitTextureTinted	0	-	unlit-tex-vcolor.vert.cg	unlit-maintexture.frag.cg
+program	UnlitTextureTinted	1	-	forward-add.vert.cg	forward-add.frag.cg
+program	EnemyShader_Ampli	0	-	forward-lit.vert.cg	enemy-ampli.frag.cg
+program	EnemyShader_Ampli	1	-	forward-add.vert.cg	forward-add.frag.cg
+program	GradualBurn	0	-	forward-lit.vert.cg	gradual-burn.frag.cg
+program	GradualBurn	1	-	forward-add.vert.cg	forward-add.frag.cg
+program	Effects/FrostedGlass	1	-	unlit-tex-vcolor.vert.cg	frosted-glass.frag.cg	blend=SrcAlpha:OneMinusSrcAlpha blend_alpha=Zero:One
+program	Custom/Mirror	0	-	forward-lit.vert.cg	mirror-surface.frag.cg
+program	Custom/Mirror	1	-	forward-add.vert.cg	forward-add.frag.cg
+program	Custom/Mirror Transparent Test	0	-	forward-lit.vert.cg	mirror-surface.frag.cg
+program	Custom/Mirror Transparent Test	1	-	forward-add.vert.cg	forward-add.frag.cg
+program	Shader Forge/PBR_dissolve_pixel	0	-	forward-lit.vert.cg	pbr-dissolve.frag.cg
+program	Shader Forge/PBR_dissolve_pixel	1	-	forward-add.vert.cg	forward-add.frag.cg
+program	Shader Forge/LabRoomTest	0	-	lab-breathing.vert.cg	lab-room.frag.cg
+program	Shader Forge/LabRoomTest	1	-	forward-add.vert.cg	forward-add.frag.cg
+program	Shader Forge/LabRoomTestNoTess	0	-	lab-breathing.vert.cg	lab-room.frag.cg
+program	Shader Forge/LabRoomTestNoTess	1	-	forward-add.vert.cg	forward-add.frag.cg
+program	Shader Forge/GlitchTesting	1	-	blit.vert.cg	glitch-testing.frag.cg	blend=SrcAlpha:OneMinusSrcAlpha blend_alpha=Zero:One
+program	Shader Forge/AimLaser	0	-	unlit-tex-vcolor.vert.cg	aim-laser.frag.cg
+program	Shader Forge/BlackHole	1	-	forward-lit.vert.cg	black-hole.frag.cg	blend=SrcAlpha:OneMinusSrcAlpha blend_alpha=Zero:One
+program	Shader Forge/ScrollingPBR	0	-	standard-fwd.vert.cg	standard-fwd.frag.cg
+program	Shader Forge/ScrollingPBR	1	-	forward-add.vert.cg	forward-add.frag.cg
+program	Shader Forge/VertexFog	0	-	standard-fwd.vert.cg	standard-fwd.frag.cg
+program	Shader Forge/VertexFog	1	-	forward-add.vert.cg	forward-add.frag.cg
+program	Shader Forge/WallFloorTri	0	-	standard-fwd.vert.cg	standard-fwd.frag.cg
+program	Shader Forge/WallFloorTri	1	-	forward-add.vert.cg	forward-add.frag.cg
+program	Shader Forge/RampAndDissolveTut	0	-	forward-lit.vert.cg	gradual-burn.frag.cg
+program	StylizedWater/Desktop	1	-	forward-lit.vert.cg	stylized-water.frag.cg	blend=SrcAlpha:OneMinusSrcAlpha blend_alpha=Zero:One
+program	UCLA Game Lab/Wireframe/Single-Sided	0	-	unlit-tex-vcolor.vert.cg	unlit-tex-vcolor.frag.cg
+program	UCLA Game Lab/Wireframe/Single-Sided Cutout	0	-	unlit-tex-vcolor.vert.cg	unlit-tex-vcolor.frag.cg
+program	UCLA Game Lab/Wireframe/Double-Sided Cutout	0	-	unlit-tex-vcolor.vert.cg	unlit-tex-vcolor.frag.cg
+program	Skybox/Cubemap	0	-	skybox.vert.cg	skybox-cubemap.frag.cg
+program	Alan Zucconi/Iridescence/CD-ROM	0	-	standard-fwd.vert.cg	standard-fwd.frag.cg
+program	Alan Zucconi/Iridescence/CD-ROM	1	-	forward-add.vert.cg	forward-add.frag.cg
+program	Sprites/Sprite Color FX/Sprite Color Blend Additive	0	-	unlit-tex-vcolor.vert.cg	unlit-tex-vcolor.frag.cg
+program	Sprites/Sprite Color FX/Sprite Color Blend Dodge	0	-	unlit-tex-vcolor.vert.cg	unlit-tex-vcolor.frag.cg
+program	Sprites/Sprite Color FX/Sprite Color Blend Dodge	1	-	unlit-tex-vcolor.vert.cg	unlit-tex-vcolor.frag.cg
+program	Sprites/Sprite Color FX/Sprite Color Dissolve Normal	0	-	unlit-tex-vcolor.vert.cg	sprite-dissolve.frag.cg
+program	Sprites/Sprite Color FX/Sprite Color Glass	0	-	unlit-tex-vcolor.vert.cg	unlit-tex-vcolor.frag.cg
+program	Sprites/AlwaysOnTop	0	-	unlit-tex-vcolor.vert.cg	unlit-tex-vcolor.frag.cg
+program	DynamicFog/Image Effect/Basic	0	-	blit.vert.cg	post-room-fog.frag.cg
+program	DynamicFog/Image Effect/Desktop	0	-	blit.vert.cg	post-copy.frag.cg
+program	DynamicFog/Image Effect/Desktop Plus	0	-	blit.vert.cg	post-copy.frag.cg
+program	DynamicFog/Image Effect/Desktop Plus Orthogonal	0	-	blit.vert.cg	post-copy.frag.cg
+program	DynamicFog/Image Effect/Fog And Sky	0	-	blit.vert.cg	post-copy.frag.cg
+program	DynamicFog/Image Effect/Only Fog	0	-	blit.vert.cg	post-copy.frag.cg
+program	DynamicFog/Image Effect/Orthogonal	0	-	blit.vert.cg	post-copy.frag.cg
+program	DynamicFog/Image Effect/Orthographic Basic	0	-	blit.vert.cg	post-copy.frag.cg
+program	DynamicFog/Image Effect/Orthographic Desktop	0	-	blit.vert.cg	post-copy.frag.cg
+program	DynamicFog/Image Effect/Orthographic Desktop Plus	0	-	blit.vert.cg	post-copy.frag.cg
+program	DynamicFog/Image Effect/Orthographic Desktop Plus Orthogonal	0	-	blit.vert.cg	post-copy.frag.cg
+program	DynamicFog/Image Effect/Orthographic Fog And Sky	0	-	blit.vert.cg	post-copy.frag.cg
+program	DynamicFog/Image Effect/Orthographic Only Fog	0	-	blit.vert.cg	post-copy.frag.cg
+program	DynamicFog/Image Effect/Orthographic Orthogonal	0	-	blit.vert.cg	post-copy.frag.cg
+program	DynamicFog/Image Effect/Orthographic Simple	0	-	blit.vert.cg	post-copy.frag.cg
+program	DynamicFog/Image Effect/Simple	0	-	blit.vert.cg	post-copy.frag.cg
+program	DynamicFog/Opaque/Standard Shader	0	-	standard-fwd.vert.cg	standard-fwd.frag.cg
+program	DynamicFog/Opaque/Standard Shader	1	-	forward-add.vert.cg	forward-add.frag.cg
+program	DynamicFog/Opaque/Lambert	0	-	standard-fwd.vert.cg	standard-fwd.frag.cg
+program	DynamicFog/Opaque/Lambert	1	-	forward-add.vert.cg	forward-add.frag.cg
+program	DynamicFog/Opaque/Unlit	0	-	unlit-tex-vcolor.vert.cg	unlit-tex-vcolor.frag.cg
+program	DynamicFog/Reflections/Standard Shader	0	-	standard-fwd.vert.cg	standard-fwd.frag.cg
+program	DynamicFog/Reflections/Standard Shader	1	-	forward-add.vert.cg	forward-add.frag.cg
+program	DynamicFog/Reflections/Lambert	0	-	standard-fwd.vert.cg	standard-fwd.frag.cg
+program	DynamicFog/Reflections/Lambert	1	-	forward-add.vert.cg	forward-add.frag.cg
+program	DynamicFog/Reflections/Unlit	0	-	unlit-tex-vcolor.vert.cg	unlit-tex-vcolor.frag.cg
+
+# --- Heavy-Scene Custom & Third-Party Shaders (ROT_Rotfront, BOS_Adler, LAB_Labyrinth, RES_Residential) ---
+program	UBER - Metallic Setup/ POM Advanced	0	-	standard-fwd.vert.cg	standard-fwd.frag.cg
+program	UBER - Metallic Setup/ POM Advanced	1	-	forward-add.vert.cg	forward-add.frag.cg
+program	Amplify/ChrysalisPumping	0	-	standard-fwd.vert.cg	standard-fwd.frag.cg
+program	Amplify/ChrysalisPumping	1	-	forward-add.vert.cg	forward-add.frag.cg
+program	ASESampleShaders/Triplanar Simple	0	-	standard-fwd.vert.cg	standard-fwd.frag.cg
+program	ASESampleShaders/Triplanar Simple	1	-	forward-add.vert.cg	forward-add.frag.cg
+program	StylizedWater/Particle/Desktop	0	-	toon-fwd.vert.cg	toon-fwd.frag.cg
+program	StylizedWater/Particle/Desktop	1	-	forward-add.vert.cg	forward-add.frag.cg
+program	Particles/Priority Additive (Soft)	0	-	unlit-tex-vcolor.vert.cg	unlit-tex-vcolor.frag.cg
+program	AmplyDissolve	0	-	forward-lit.vert.cg	enemy-ampli.frag.cg
+program	AmplyDissolve	1	-	forward-add.vert.cg	forward-add.frag.cg
+program	GradualBurnIsa	0	-	forward-lit.vert.cg	gradual-burn.frag.cg
+program	GradualBurnIsa	1	-	forward-add.vert.cg	forward-add.frag.cg
+program	Unlit/UnlitFadeableShader	0	-	unlit-tex-vcolor.vert.cg	unlit-kelp.frag.cg
+program	Unlit/UnlitFadeableShader	1	-	pos-only.vert.cg	transparent-zero.frag.cg
+program	Sprites/DodgeTest	0	-	unlit-tex-vcolor.vert.cg	unlit-tex-vcolor.frag.cg
+program	Sprites/Diffuse	0	-	unlit-tex-vcolor.vert.cg	unlit-tex-vcolor.frag.cg
+program	Sprites/Diffuse	1	-	pos-only.vert.cg	transparent-zero.frag.cg
+program	EXCTriplanar	0	-	standard-fwd.vert.cg	standard-fwd.frag.cg
+program	EXCTriplanar	1	-	forward-add.vert.cg	forward-add.frag.cg
+program	EXCTriplanar_NoPara	0	-	standard-fwd.vert.cg	standard-fwd.frag.cg
+program	EXCTriplanar_NoPara	1	-	forward-add.vert.cg	forward-add.frag.cg
+program	SFHologram/HologramShader	0	-	unlit-tex-vcolor.vert.cg	unlit-tex-vcolor.frag.cg
+program	Custom/InteriorMapping - 2D Atlas Code	0	-	unlit-tex-vcolor.vert.cg	unlit-tex-vcolor.frag.cg
+program	UBER - Metallic Setup/2 Sided/ Triplanar Selective	0	-	standard-fwd.vert.cg	standard-fwd.frag.cg
+program	UBER - Metallic Setup/2 Sided/ Triplanar Selective	1	-	forward-add.vert.cg	forward-add.frag.cg
+program	BlendModes/Extra/GlassDistortion	1	-	unlit-tex-vcolor.vert.cg	frosted-glass.frag.cg	blend=SrcAlpha:OneMinusSrcAlpha blend_alpha=Zero:One
+program	ASESampleShaders/XRay	1	-	unlit-tex-vcolor.vert.cg	unlit-tex-vcolor.frag.cg
+program	ASESampleShaders/SnowAccum	0	-	standard-fwd.vert.cg	standard-fwd.frag.cg

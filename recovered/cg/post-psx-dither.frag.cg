@@ -1,0 +1,27 @@
+// Cleanroom Jazz/PSX Dither 1-pass FP16 ordered dither + color quantization for PS Vita GXM.
+uniform sampler2D _MainTex;
+uniform sampler2D _DitherPattern;
+#ifdef HAS__Colors
+uniform float _Colors;
+#else
+#define _Colors 32.0
+#endif
+#ifdef HAS__MainTex_TexelSize
+uniform float4 _MainTex_TexelSize;
+#else
+#define _MainTex_TexelSize float4(1.0 / 960.0, 1.0 / 544.0, 960.0, 544.0)
+#endif
+#ifdef HAS__DitherPattern_TexelSize
+uniform float4 _DitherPattern_TexelSize;
+#else
+#define _DitherPattern_TexelSize float4(0.125, 0.125, 8.0, 8.0)
+#endif
+
+half4 main(float2 uv : TEXCOORD0) : COLOR {
+    half4 c = (half4)tex2D(_MainTex, uv);
+    float2 dither_uv = uv * (_MainTex_TexelSize.zw * _DitherPattern_TexelSize.xy);
+    half threshold = (half)tex2D(_DitherPattern, dither_uv).r - half(0.5);
+    half levels = max((half)_Colors, half(2.0));
+    half3 q = floor(saturate(c.rgb + threshold / levels) * levels + half(0.5)) / levels;
+    return half4(q, c.a);
+}

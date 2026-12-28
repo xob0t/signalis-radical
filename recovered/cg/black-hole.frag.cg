@@ -1,0 +1,19 @@
+// Cleanroom Shader Forge/BlackHole pass 1 FP16 fragment program for PS Vita GXM (no GrabPass).
+#ifdef HAS__FresnelExponent
+uniform float _FresnelExponent;
+#else
+#define _FresnelExponent 2.0
+#endif
+#ifdef HAS__WorldSpaceCameraPos
+uniform float3 _WorldSpaceCameraPos;
+#else
+#define _WorldSpaceCameraPos float3(0.0, 0.0, 0.0)
+#endif
+
+half4 main(half4 wnormal : TEXCOORD2, float4 wpos : TEXCOORD3) : COLOR {
+    float3 to_eye = _WorldSpaceCameraPos - wpos.xyz;
+    half3 v = (half3)(to_eye * rsqrt(max(dot(to_eye, to_eye), 1e-6)));
+    half ndv = saturate(abs(dot(wnormal.xyz, v)));
+    half rim = pow(half(1.0) - ndv, max((half)_FresnelExponent, half(0.25)));
+    return half4(half3(0.04, 0.03, 0.06) * rim, saturate(half(0.75) * (half(1.0) - rim)));
+}

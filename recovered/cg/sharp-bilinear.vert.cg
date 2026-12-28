@@ -1,0 +1,41 @@
+// Cleanroom Sharp-Bilinear upscaling vertex program for PS Vita GXM (CRT/Blur pass 0).
+// Passes source texel coordinates, inverse texture dimensions, and raw UVs to sharp-bilinear.frag.cg.
+#ifdef HAS_glstate_matrix_mvp
+uniform float4 glstate_matrix_mvp[4];
+#else
+uniform float4 unity_ObjectToWorld[4];
+uniform float4 unity_MatrixVP[4];
+#endif
+#ifdef HAS__MainTex_TexelSize
+uniform float4 _MainTex_TexelSize;
+#endif
+
+void main(float3 position : POSITION, float2 texcoord : TEXCOORD0,
+          out float4 o_position : POSITION,
+          out float2 o_texel : TEXCOORD0,
+          out float2 o_inv_size : TEXCOORD1,
+          out float2 o_uv : TEXCOORD2) {
+#ifdef HAS_glstate_matrix_mvp
+    float4 c = glstate_matrix_mvp[0] * position.x;
+    c = glstate_matrix_mvp[1] * position.y + c;
+    c = glstate_matrix_mvp[2] * position.z + c;
+    o_position = c + glstate_matrix_mvp[3];
+#else
+    float4 w = unity_ObjectToWorld[0] * position.x;
+    w = unity_ObjectToWorld[1] * position.y + w;
+    w = unity_ObjectToWorld[2] * position.z + w;
+    w = w + unity_ObjectToWorld[3];
+    float4 c = unity_MatrixVP[0] * w.x;
+    c = unity_MatrixVP[1] * w.y + c;
+    c = unity_MatrixVP[2] * w.z + c;
+    o_position = unity_MatrixVP[3] * w.w + c;
+#endif
+#ifdef HAS__MainTex_TexelSize
+    o_texel = texcoord * _MainTex_TexelSize.zw - 0.5;
+    o_inv_size = _MainTex_TexelSize.xy;
+#else
+    o_texel = texcoord * float2(640.0, 360.0) - 0.5;
+    o_inv_size = float2(1.0 / 640.0, 1.0 / 360.0);
+#endif
+    o_uv = texcoord;
+}

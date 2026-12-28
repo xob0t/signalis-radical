@@ -1,0 +1,4972 @@
+// PS Vita runtime optimizations, Rewired fast-path, and rear-touch L2/R2 controller glue for SIGNALIS (C# 5).
+//
+// Vita-specific hooks are guarded by IsVita() (Radical.Runtime.Target() == "vita"), except GetJoystickNames()
+// which maps "PS Vita" -> "Xbox 360 Controller" so both real PS Vita hardware and PC scripted tests using
+// `frame -1 connect joystick1 "PS Vita"` exercise Rewired's 1:1 MicrosoftXbox360 fallback_Windows map.
+// Compiled into FmodCompat alongside Radical's shared FMOD runtime (zero compile-time dependency on
+// Assembly-CSharp or FMODUnity).
+
+using System;
+using System.Reflection;
+using System.Runtime.CompilerServices;
+using UnityEngine;
+using UnityEngine.SceneManagement;
+
+namespace Radical
+{
+    public static partial class Input
+    {
+        [MethodImpl(MethodImplOptions.InternalCall)]
+        public static extern bool BackTouchSupported();
+
+        [MethodImpl(MethodImplOptions.InternalCall)]
+        public static extern int BackTouchCount();
+
+        [MethodImpl(MethodImplOptions.InternalCall)]
+        public static extern bool GetBackTouch(
+            int index, out int fingerId, out float x, out float y, out int phase);
+    }
+}
+
+namespace Signalis
+{
+    public static class VitaRuntime
+    {
+        const string VitaJoystickName = "PS Vita";
+        const string RewiredXbox360Name = "Xbox 360 Controller";
+
+        // Configurable rear-touch deadzone steps (-1 = Off/disabled, 10..40 = outer border % on [0,1]).
+        const string RearDeadzonePrefKey = "VitaRearDeadzonePct";
+        const int DefaultRearDeadzoneStep = 2; // 15%
+        const float FrontTouchMargin = 0.06f;
+        static readonly int[] s_RearDeadzoneSteps = new int[] { -1, 10, 15, 20, 25, 30, 35, 40 };
+        static int s_RearDeadzoneStep = DefaultRearDeadzoneStep;
+        static int s_RearDeadzonePct = 15;
+
+        static bool s_TargetChecked;
+        static bool s_IsVita;
+        static bool s_Installed;
+        static bool s_BackTouchAvailable = true;
+        static bool s_BackTouchSupportChecked;
+        static bool s_BackTouchSupported;
+
+        // Pre-cached Unity axis names for the 6 physical Vita axes on Joystick 0 (0-based indices 0,1,3,4,5,6 ->
+        // Unity 1-based Joy1Axis{1,2,4,5,6,7}). Avoids 21 dead axis polls and per-axis UnityInputHelper dispatch.
+        static readonly string[] s_VitaPhysicalAxisNames = new string[]
+        {
+            "Joy1Axis1", "Joy1Axis2", "Joy1Axis4", "Joy1Axis5", "Joy1Axis6", "Joy1Axis7"
+        };
+        static readonly int[] s_VitaPhysicalAxisIndices = new int[] { 0, 1, 3, 4, 5, 6 };
+
+        static int s_BackTouchFrame = -1;
+        static uint s_ValidLeftFingerMask;
+        static uint s_ValidRightFingerMask;
+        static bool s_RearL2;
+        static bool s_RearR2;
+
+        static int s_FrontTouchFrame = -1;
+        static uint s_ValidFrontLeftMask;
+        static uint s_ValidFrontRightMask;
+        static bool s_FrontL;
+        static bool s_FrontR;
+        static bool s_RebindMenuOpen;
+        static bool s_RebindListening;
+        static bool s_NonRebindMenuOpen;
+
+        static bool s_ShadowCascadesLookedUp;
+        static PropertyInfo s_ShadowCascadesProp;
+
+        static bool s_GlyphLookedUp;
+        static FieldInfo s_DesiredIconTypeField;
+        static FieldInfo s_UsingControllerField;
+        static FieldInfo s_ControllerTypeField;
+
+        static bool s_GameTogglesLookedUp;
+        static MethodInfo s_SetEnemyFxMethod;
+        static FieldInfo s_ComplexEnemyFxField;
+        static MethodInfo s_SetFogMethod;
+        static MethodInfo s_SetMirrorsMethod;
+        static FieldInfo s_FogEnabledField;
+        static FieldInfo s_MirrorsEnabledField;
+        static FieldInfo s_UseDecalLaserField;
+        static FieldInfo s_SettingsVeilField;
+        static FieldInfo s_SettingsFogField;
+        static FieldInfo s_SettingsMirrorField;
+        static FieldInfo s_SettingsNoiseField;
+        static FieldInfo s_SettingsJtacField;
+        static Type s_DebugButtonType;
+        static FieldInfo s_DebugGrainField;
+        static FieldInfo s_DebugNoGrainField;
+        static MethodInfo s_DebugToggleGrainMethod;
+
+        static bool s_WaterFieldsLookedUp;
+        static FieldInfo s_WaterUseReflection;
+        static FieldInfo s_WaterUseRefractionCam;
+        static FieldInfo s_WaterShowReflection;
+        static FieldInfo s_WaterEnableMask;
+        static FieldInfo s_WaterEnableShadows;
+
+        static bool s_OverlayIntensityLookedUp;
+        static FieldInfo s_OverlayIntensityField;
+        static bool s_EasyDecalBakedLookedUp;
+        static FieldInfo s_EasyDecalBakedField;
+        static bool s_EnemyNodeTaggerLookedUp;
+        static FieldInfo s_EnemyNodeTaggerCycleField;
+        static bool s_VlbDepthBlendLookedUp;
+        static FieldInfo s_VlbDepthBlendField;
+        static bool s_AiPathRepathLookedUp;
+        static FieldInfo s_AiPathRepathField;
+        static bool s_RvoSimLookedUp;
+        static FieldInfo s_RvoSimFpsField;
+
+        const byte KindIgnore = 0;
+        const byte KindHeavyPostFx = 1;
+        const byte KindNonCriticalLight = 2;
+        const byte KindStylizedWater = 3;
+        const byte KindScreenOverlay = 4;
+        const byte KindEasyDecal = 5;
+        const byte KindEnemyNodeTagger = 6;
+        const byte KindVolumetricLightBeam = 7;
+        const byte KindCustomImageEffect = 8;
+        const byte KindAIPath = 9;
+        const byte KindRVOSimulator = 10;
+        const byte KindEnemyIk = 11;
+
+        static System.Collections.Generic.Dictionary<string, byte> s_BehaviourKindByName;
+        static readonly System.Collections.Generic.Dictionary<Type, byte> s_BehaviourKindCache =
+            new System.Collections.Generic.Dictionary<Type, byte>();
+
+        // Configurable high-water delta for door-transition GC gating on Vita
+        // (SIGNALIS_VITA_DOOR_GC_MB: default 16 MiB, 0 = always collect, <0 = never collect on door).
+        const string DoorGcEnvVar = "SIGNALIS_VITA_DOOR_GC_MB";
+        const int DefaultDoorGcThresholdMb = 16;
+        const long BytesPerMiB = 1024L * 1024L;
+        static bool s_DoorGcWatermarkInit;
+        static long s_LastDoorGcMemBytes;
+        static int s_DoorGcSkippedCount;
+        static int s_DoorGcTriggeredCount;
+        internal static Func<long> s_DoorGcMemoryProvider;
+        internal static Action s_DoorGcCollectAction;
+
+        static readonly string[] HeavyPostFxTypes =
+        {
+            "VolumetricFogAndMist.VolumetricFogPreT",
+            "VolumetricFogAndMist.VolumetricFogPosT",
+            "VolumetricFogAndMist.VolumetricFog",
+            "DynamicFogAndMist.DynamicFog",
+            "VolumetricLightRenderer",
+            "VLB.DynamicOcclusion",
+            "VLB.VolumetricDustParticles",
+            "EnableDepthInForwardCamera",
+            "EnableCameraDepthInForward",
+            "UnityStandardAssets.ImageEffects.ScreenSpaceAmbientOcclusion",
+            "UnityStandardAssets.ImageEffects.VignetteAndChromaticAberration",
+            "VignetteAndChromaticAberration",
+            "UnityStandardAssets.ImageEffects.DepthOfField",
+            "UnityStandardAssets.ImageEffects.BloomOptimized",
+            "UnityStandardAssets.ImageEffects.BlurOptimized",
+            "UnityStandardAssets.ImageEffects.TiltShift",
+            "UnityStandardAssets.ImageEffects.NoiseAndScratches",
+            "UnityStandardAssets.ImageEffects.NoiseAndGrain",
+            "UnityStandardAssets.ImageEffects.Fisheye",
+            "UnityStandardAssets.ImageEffects.Vortex",
+            "NoiseAndGrain",
+            "UnityEngine.PostProcessing.PostProcessingBehaviour",
+            "Kino.Bokeh",
+            "Kino.DigitalGlitch",
+            "Kino.DigitalGlitchMesh",
+            "Kino.AnalogGlitch",
+            "Kino.Fog",
+            "Kino.Binary",
+            "Kino.Vignette",
+            "Kino.Fringe",
+            "DigitalGlitch",
+            "DigitalGlitchMesh",
+            "AnalogGlitch",
+            "GlitchEffect",
+            "FogVolume",
+            "FogVolumeRenderer",
+            "FogVolumeScreen",
+            "FogVolumeTAA",
+            "cakeslice.OutlineEffect",
+            "postVHSPro",
+            "CRT",
+            "CRTFlicker",
+            "CRTEffect",
+            "GradientFog",
+            "ColorSuite",
+            "CommandBufferBlur",
+            "DisableBlurBuffer",
+            "MirrorCameraScript",
+            "MirrorReflectionScript",
+            "StylizedWater.EnableDepthBuffer",
+            "LightFlicker",
+            "ch.sycoforge.Decal.DecalRoot",
+            "LlockhamIndustries.Decals.DynamicDecals",
+        };
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        static string QueryTarget()
+        {
+            return Radical.Runtime.Target();
+        }
+
+        public static bool IsVita()
+        {
+            if (!s_TargetChecked)
+            {
+                s_TargetChecked = true;
+                try
+                {
+                    s_IsVita = string.Equals(QueryTarget(), "vita", StringComparison.OrdinalIgnoreCase);
+                }
+                catch
+                {
+                    s_IsVita = false;
+                }
+            }
+            return s_IsVita;
+        }
+
+        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.BeforeSceneLoad)]
+        static void OnBeforeSceneLoad()
+        {
+            EnsureInitialized();
+        }
+
+        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
+        static void OnAfterSceneLoad()
+        {
+            if (!IsVita()) return;
+            ApplyQualitySettings();
+            ApplyLowSpecGameToggles();
+            ForcePlayStationGlyphsAndController();
+            OptimizeScenePostFx(SceneManager.GetActiveScene().name);
+            EnsureCameraMonitor();
+            ResetDoorGcWatermark();
+        }
+
+        public static void EnsureInitialized()
+        {
+            TryInstallBenchDriver();
+            if (s_Installed) return;
+            s_Installed = true;
+            SceneManager.sceneLoaded += OnSceneLoaded;
+            if (!IsVita()) return;
+
+            // Prevent Vita front touchscreen taps from synthesizing mouse clicks on UI colliders.
+            try { UnityEngine.Input.simulateMouseWithTouches = false; }
+            catch { }
+            ReloadRearDeadzoneFromPrefs();
+
+            ApplyQualitySettings();
+            ApplyLowSpecGameToggles();
+            ForcePlayStationGlyphsAndController();
+            ResetDoorGcWatermark();
+
+            Debug.Log("SIGNALIS_VITA: 60fps Vita runtime initialized (EnemyFX=off, Fog/Mirrors=imposter, camera-layers=tight, PS glyphs, Xbox360->PS4 pad, rear/front touch zones, rearDeadzone=" + FormatRearDeadzoneStep(s_RearDeadzoneStep) + ")");
+        }
+
+        static long ReadManagedMemoryBytes()
+        {
+            return s_DoorGcMemoryProvider != null ? s_DoorGcMemoryProvider() : GC.GetTotalMemory(false);
+        }
+
+        static void InvokeGcCollect()
+        {
+            if (s_DoorGcCollectAction != null) s_DoorGcCollectAction();
+            else GC.Collect();
+        }
+
+        internal static void ResetDoorGcWatermark()
+        {
+            s_LastDoorGcMemBytes = ReadManagedMemoryBytes();
+            s_DoorGcWatermarkInit = true;
+        }
+
+        internal static void SetDoorGcHooksForTest(Func<long> memoryProvider, Action collectAction)
+        {
+            s_DoorGcMemoryProvider = memoryProvider;
+            s_DoorGcCollectAction = collectAction;
+        }
+
+        internal static void ResetDoorGcStateForTest()
+        {
+            s_DoorGcWatermarkInit = false;
+            s_LastDoorGcMemBytes = 0L;
+            s_DoorGcSkippedCount = 0;
+            s_DoorGcTriggeredCount = 0;
+        }
+
+        internal static int DoorGcSkippedCount { get { return s_DoorGcSkippedCount; } }
+        internal static int DoorGcTriggeredCount { get { return s_DoorGcTriggeredCount; } }
+
+        // Replaces unconditional System.GC.Collect() in PlayerState::EnterRoom(Room).
+        // PC preserves vanilla behavior; Vita avoids ~430-540 ms STW freezes on every door unless
+        // managed heap growth since the last collection/scene load reaches SIGNALIS_VITA_DOOR_GC_MB.
+        public static void MaybeCollectOnEnterRoom()
+        {
+            if (!IsVita())
+            {
+                InvokeGcCollect();
+                return;
+            }
+
+            int thresholdMb = ReadEnvInt(DoorGcEnvVar, DefaultDoorGcThresholdMb);
+            if (thresholdMb < 0)
+            {
+                s_DoorGcSkippedCount++;
+                Debug.Log("SIGNALIS_VITA: door GC skipped #" + s_DoorGcSkippedCount +
+                          " (disabled via " + DoorGcEnvVar + "=" + thresholdMb + ")");
+                return;
+            }
+
+            long nowBytes = ReadManagedMemoryBytes();
+            if (!s_DoorGcWatermarkInit)
+            {
+                s_LastDoorGcMemBytes = nowBytes;
+                s_DoorGcWatermarkInit = true;
+            }
+
+            if (thresholdMb == 0)
+            {
+                InvokeGcCollect();
+                long afterBytes = ReadManagedMemoryBytes();
+                s_LastDoorGcMemBytes = afterBytes;
+                s_DoorGcTriggeredCount++;
+                Debug.Log("SIGNALIS_VITA: door GC triggered #" + s_DoorGcTriggeredCount +
+                          " (skipped=" + s_DoorGcSkippedCount + ", before=" + (nowBytes / BytesPerMiB) +
+                          "MiB, after=" + (afterBytes / BytesPerMiB) + "MiB, thresh=0MiB)");
+                return;
+            }
+
+            long deltaBytes = nowBytes - s_LastDoorGcMemBytes;
+            if (deltaBytes < 0L)
+            {
+                // Re-anchor floor if automatic/incremental GC shrank the heap since the last watermark.
+                s_LastDoorGcMemBytes = nowBytes;
+                deltaBytes = 0L;
+            }
+
+            long thresholdBytes = (long)thresholdMb * BytesPerMiB;
+            if (deltaBytes >= thresholdBytes)
+            {
+                InvokeGcCollect();
+                long afterBytes = ReadManagedMemoryBytes();
+                s_LastDoorGcMemBytes = afterBytes;
+                s_DoorGcTriggeredCount++;
+                Debug.Log("SIGNALIS_VITA: door GC triggered #" + s_DoorGcTriggeredCount +
+                          " (skipped=" + s_DoorGcSkippedCount + ", delta=" + (deltaBytes / BytesPerMiB) +
+                          "MiB, before=" + (nowBytes / BytesPerMiB) + "MiB, after=" +
+                          (afterBytes / BytesPerMiB) + "MiB, thresh=" + thresholdMb + "MiB)");
+            }
+            else
+            {
+                s_DoorGcSkippedCount++;
+                Debug.Log("SIGNALIS_VITA: door GC skipped #" + s_DoorGcSkippedCount +
+                          " (delta=" + (deltaBytes / 1024L) + "KiB, thresh=" + thresholdMb + "MiB)");
+            }
+        }
+
+        static bool s_CamMonitorInstalled;
+        static VitaCameraMonitor s_CamMonitor;
+
+        // Hardware V-Sync FPS cap persisted in PlayerPrefs (0 = 60 FPS / vSyncCount=1, 1 = 30 FPS / vSyncCount=2).
+        const string VitaFpsCapPrefKey = "VitaFpsCap";
+        static int s_ActiveFpsCap;
+        static int s_SavedFpsCap;
+        static bool s_FpsCapLoaded;
+
+        internal static int ActiveFpsCap { get { return s_ActiveFpsCap; } }
+        internal static int SavedFpsCap { get { return s_SavedFpsCap; } }
+        internal static bool IsFpsCapLoaded { get { return s_FpsCapLoaded; } }
+
+        internal static int NormalizeFpsCap(int value)
+        {
+            return value == 1 ? 1 : 0;
+        }
+
+        internal static void ApplyFpsCap(int mode)
+        {
+            if (!IsVita()) return;
+            int norm = NormalizeFpsCap(mode);
+            s_ActiveFpsCap = norm;
+            try
+            {
+                QualitySettings.vSyncCount = (norm == 1) ? 2 : 1;
+                Application.targetFrameRate = -1;
+            }
+            catch { }
+        }
+
+        internal static void LoadAndApplyFpsCap()
+        {
+            if (!IsVita()) return;
+            int saved = 0;
+            try { saved = NormalizeFpsCap(PlayerPrefs.GetInt(VitaFpsCapPrefKey, 0)); }
+            catch { saved = 0; }
+            s_SavedFpsCap = saved;
+            s_FpsCapLoaded = true;
+            ApplyFpsCap(saved);
+        }
+
+        internal static void SaveAndApplyFpsCap(int mode)
+        {
+            if (!IsVita()) return;
+            int norm = NormalizeFpsCap(mode);
+            ApplyFpsCap(norm);
+            if (s_FpsCapLoaded && s_SavedFpsCap == norm)
+                return;
+            try
+            {
+                int persisted = NormalizeFpsCap(PlayerPrefs.GetInt(VitaFpsCapPrefKey, 0));
+                if (persisted == norm)
+                {
+                    s_SavedFpsCap = norm;
+                    s_FpsCapLoaded = true;
+                    return;
+                }
+                PlayerPrefs.SetInt(VitaFpsCapPrefKey, norm);
+                PlayerPrefs.Save();
+                s_SavedFpsCap = norm;
+                s_FpsCapLoaded = true;
+            }
+            catch (Exception ex)
+            {
+                Debug.LogWarning("SIGNALIS_VITA: SaveAndApplyFpsCap error: " + ex.Message);
+            }
+        }
+
+        internal static void RevertFpsCapToSaved()
+        {
+            if (!IsVita()) return;
+            if (!s_FpsCapLoaded)
+            {
+                LoadAndApplyFpsCap();
+                return;
+            }
+            ApplyFpsCap(s_SavedFpsCap);
+        }
+
+        internal static void EnforceFpsCap()
+        {
+            if (!IsVita()) return;
+            if (!s_FpsCapLoaded)
+            {
+                LoadAndApplyFpsCap();
+                return;
+            }
+            ApplyFpsCap(s_ActiveFpsCap);
+        }
+
+        // Cached RenderCam presentation state for Sharp-Bilinear (Mode 0) and 480x272 2x integer (Mode 1).
+        static int s_ActiveFitMode = 1;
+        static int s_ActiveRenderMode;
+        static Func<int> s_LiveFitModeProvider;
+
+        internal static int ActiveRenderMode { get { return s_ActiveRenderMode; } }
+
+        internal static void SetLiveFitModeProvider(Func<int> provider)
+        {
+            s_LiveFitModeProvider = provider;
+        }
+
+        internal static void SetDisplayModes(int fitMode, int renderMode)
+        {
+            s_ActiveFitMode = (fitMode >= 0 && fitMode <= 2) ? fitMode : 1;
+            s_ActiveRenderMode = (renderMode >= 0 && renderMode <= 2) ? renderMode : 0;
+            NotifyDisplayModeChanged();
+        }
+
+        static int QueryLiveFitMode()
+        {
+            if (s_LiveFitModeProvider != null)
+            {
+                try { return s_LiveFitModeProvider(); }
+                catch { }
+            }
+            return s_ActiveFitMode;
+        }
+
+        static Transform s_RenderScreenTr;
+        static Renderer s_RenderScreenRenderer;
+        static RenderTexture s_RenderMainTex;
+        static Material s_OrigSharedMat;
+        static Material s_OwnedScreenMat;
+        static Shader s_SharpBilinearShader;
+        static bool s_SharpShaderLookedUp;
+        static Vector3 s_BaseScreenScale;
+        static bool s_HasBaseScreenScale;
+        static bool s_LastAppliedSplit1;
+        static int s_LastAppliedFit = -1;
+        static RenderTexture s_LastAppliedTex;
+        static float s_LastScaleX = -1f;
+        static float s_LastScaleY = -1f;
+
+        static void RestoreAndDestroyOwnedScreenMat()
+        {
+            try
+            {
+                if (s_RenderScreenRenderer != null && s_OrigSharedMat != null &&
+                    !ReferenceEquals(s_RenderScreenRenderer.sharedMaterial, s_OrigSharedMat))
+                    s_RenderScreenRenderer.sharedMaterial = s_OrigSharedMat;
+            }
+            catch { }
+            if (s_OwnedScreenMat != null)
+            {
+                try { UnityEngine.Object.Destroy(s_OwnedScreenMat); }
+                catch { }
+                s_OwnedScreenMat = null;
+            }
+        }
+
+        static Material EnsureOwnedScreenMat()
+        {
+            if (s_RenderScreenRenderer == null || s_OrigSharedMat == null) return null;
+            if (s_OwnedScreenMat == null)
+            {
+                s_OwnedScreenMat = new Material(s_OrigSharedMat);
+                s_OwnedScreenMat.name = "VitaMainScreenOwned";
+            }
+            if (!ReferenceEquals(s_RenderScreenRenderer.sharedMaterial, s_OwnedScreenMat))
+                s_RenderScreenRenderer.sharedMaterial = s_OwnedScreenMat;
+            return s_OwnedScreenMat;
+        }
+
+        internal static void NotifyDisplayModeChanged()
+        {
+            if (!IsVita()) return;
+            if (s_CamMonitor != null)
+                s_CamMonitor.OnDisplayModeChanged();
+            if (!SyncRenderCamPresentation() && s_CamMonitor != null && s_CamMonitor.ActiveWorldRt != null)
+                s_CamMonitor.OnPresentationBindFailed();
+        }
+
+        internal static void ApplyRenderCamPresentation(Component scalePP, Transform screenTr, RenderTexture mainScreenTex)
+        {
+            if (!IsVita() || screenTr == null || mainScreenTex == null) return;
+            if (!ReferenceEquals(screenTr, s_RenderScreenTr))
+            {
+                // Restore previous presentation rig and destroy owned material clone before binding new rig.
+                RestoreAndDestroyOwnedScreenMat();
+                s_RenderScreenTr = screenTr;
+                s_RenderScreenRenderer = screenTr.gameObject != null
+                    ? screenTr.gameObject.GetComponent<Renderer>()
+                    : screenTr.GetComponent<Renderer>();
+                s_OrigSharedMat = s_RenderScreenRenderer != null ? s_RenderScreenRenderer.sharedMaterial : null;
+                s_LastAppliedSplit1 = false;
+                s_LastAppliedFit = -1;
+                s_LastAppliedTex = null;
+                s_LastScaleX = -1f;
+                s_LastScaleY = -1f;
+            }
+            s_RenderMainTex = mainScreenTex;
+            if (!s_LastAppliedSplit1)
+            {
+                s_BaseScreenScale = screenTr.localScale;
+                s_HasBaseScreenScale = true;
+            }
+            if (!SyncRenderCamPresentation() && s_CamMonitor != null && s_CamMonitor.ActiveWorldRt != null)
+                s_CamMonitor.OnPresentationBindFailed();
+        }
+
+        internal static bool SyncRenderCamPresentation()
+        {
+            if (!IsVita()) return false;
+            RenderTexture worldRt = s_CamMonitor != null ? s_CamMonitor.ActiveWorldRt : null;
+            if (worldRt != null)
+            {
+                if (s_RenderScreenTr == null || s_RenderMainTex == null ||
+                    s_RenderScreenRenderer == null || s_OrigSharedMat == null)
+                    return false;
+                try
+                {
+                    Shader origShader = s_OrigSharedMat.shader;
+                    if (origShader == null)
+                    {
+                        RestoreAndDestroyOwnedScreenMat();
+                        return false;
+                    }
+                    Material owned = EnsureOwnedScreenMat();
+                    if (owned == null)
+                        return false;
+                    if (!s_LastAppliedSplit1 || !ReferenceEquals(s_LastAppliedTex, worldRt) ||
+                        !ReferenceEquals(owned.shader, origShader) ||
+                        !ReferenceEquals(owned.mainTexture, worldRt))
+                    {
+                        if (!ReferenceEquals(owned.shader, origShader))
+                            owned.shader = origShader;
+                        if (!ReferenceEquals(owned.mainTexture, worldRt))
+                            owned.mainTexture = worldRt;
+                    }
+                    if (!ReferenceEquals(s_RenderScreenRenderer.sharedMaterial, owned) ||
+                        !ReferenceEquals(owned.shader, origShader) ||
+                        !ReferenceEquals(owned.mainTexture, worldRt))
+                    {
+                        RestoreAndDestroyOwnedScreenMat();
+                        return false;
+                    }
+                    if (worldRt.filterMode != FilterMode.Point)
+                        worldRt.filterMode = FilterMode.Point;
+                    float sw = Screen.width > 0 ? (float)Screen.width * 0.1f : 96f;
+                    float sh = Screen.height > 0 ? (float)Screen.height * 0.1f : 54.4f;
+                    Vector3 curScale = s_RenderScreenTr.localScale;
+                    if (Mathf.Abs(curScale.x - sw) > 0.001f || Mathf.Abs(curScale.y - sh) > 0.001f || curScale.z != 1f)
+                        s_RenderScreenTr.localScale = new Vector3(sw, sh, 1f);
+                    s_LastAppliedSplit1 = true;
+                    s_LastAppliedTex = worldRt;
+                    s_LastAppliedFit = -1;
+                    s_LastScaleX = -1f;
+                    s_LastScaleY = -1f;
+                    return true;
+                }
+                catch
+                {
+                    try
+                    {
+                        if (s_RenderScreenTr != null && s_HasBaseScreenScale)
+                            s_RenderScreenTr.localScale = s_BaseScreenScale;
+                    }
+                    catch { }
+                    RestoreAndDestroyOwnedScreenMat();
+                    return false;
+                }
+            }
+
+            if (s_RenderScreenTr == null || s_RenderMainTex == null) return false;
+            try
+            {
+                if (s_LastAppliedSplit1 && s_HasBaseScreenScale)
+                    s_RenderScreenTr.localScale = s_BaseScreenScale;
+
+                int fit = QueryLiveFitMode();
+                bool sharp = (fit != 0);
+                FilterMode wantFilter = sharp ? FilterMode.Bilinear : FilterMode.Point;
+                if (s_RenderMainTex.filterMode != wantFilter)
+                    s_RenderMainTex.filterMode = wantFilter;
+
+                if (s_RenderScreenRenderer != null && s_OrigSharedMat != null)
+                {
+                    if (sharp)
+                    {
+                        if (!s_SharpShaderLookedUp)
+                        {
+                            s_SharpShaderLookedUp = true;
+                            s_SharpBilinearShader = Shader.Find("CRT/Blur");
+                        }
+                        if (s_SharpBilinearShader != null)
+                        {
+                            Material owned = EnsureOwnedScreenMat();
+                            if (owned != null)
+                            {
+                                if (s_LastAppliedSplit1 || !ReferenceEquals(s_LastAppliedTex, s_RenderMainTex))
+                                    owned.mainTexture = s_RenderMainTex;
+                                if (!ReferenceEquals(owned.shader, s_SharpBilinearShader))
+                                    owned.shader = s_SharpBilinearShader;
+                                float texW = s_RenderMainTex.width > 0 ? (float)s_RenderMainTex.width : 640f;
+                                float texH = s_RenderMainTex.height > 0 ? (float)s_RenderMainTex.height : 360f;
+                                Vector3 ls = s_RenderScreenTr.localScale;
+                                float sx = ls.x > 1f ? Mathf.Max(ls.x * 10f / texW, 1f) : 1.5f;
+                                float sy = ls.y > 1f ? Mathf.Max(ls.y * 10f / texH, 1f) : 1.5f;
+                                if (s_LastAppliedSplit1 || s_LastAppliedFit != fit ||
+                                    Mathf.Abs(sx - s_LastScaleX) > 0.0005f || Mathf.Abs(sy - s_LastScaleY) > 0.0005f)
+                                {
+                                    // Negative sentinel activates sharp-bilinear in CRT/Blur while leaving
+                                    // FrostedGlass_blurOnly (pixelSizeX/Y == 0.0) on exact passthrough.
+                                    owned.SetFloat("pixelSizeX", -sx);
+                                    owned.SetFloat("pixelSizeY", -sy);
+                                    s_LastScaleX = sx;
+                                    s_LastScaleY = sy;
+                                }
+                            }
+                        }
+                        else
+                        {
+                            RestoreAndDestroyOwnedScreenMat();
+                        }
+                    }
+                    else
+                    {
+                        RestoreAndDestroyOwnedScreenMat();
+                        s_LastScaleX = -1f;
+                        s_LastScaleY = -1f;
+                    }
+                }
+                s_LastAppliedSplit1 = false;
+                s_LastAppliedFit = fit;
+                s_LastAppliedTex = s_RenderMainTex;
+                return true;
+            }
+            catch { return false; }
+        }
+
+        internal static void ResetRenderCamPresentation()
+        {
+            try
+            {
+                if (s_RenderScreenTr != null && s_HasBaseScreenScale)
+                    s_RenderScreenTr.localScale = s_BaseScreenScale;
+                if (s_RenderMainTex != null && s_RenderMainTex.filterMode != FilterMode.Point)
+                    s_RenderMainTex.filterMode = FilterMode.Point;
+                RestoreAndDestroyOwnedScreenMat();
+            }
+            catch { }
+            s_RenderScreenTr = null;
+            s_RenderScreenRenderer = null;
+            s_RenderMainTex = null;
+            s_OrigSharedMat = null;
+            s_HasBaseScreenScale = false;
+            s_LastAppliedSplit1 = false;
+            s_LastAppliedFit = -1;
+            s_LastAppliedTex = null;
+            s_LastScaleX = -1f;
+            s_LastScaleY = -1f;
+        }
+
+        static void EnsureCameraMonitor()
+        {
+            if (s_CamMonitorInstalled && s_CamMonitor != null) return;
+            s_CamMonitorInstalled = true;
+            var go = new GameObject("__SignalisVitaCamMonitor");
+            UnityEngine.Object.DontDestroyOnLoad(go);
+            s_CamMonitor = go.AddComponent<VitaCameraMonitor>();
+        }
+
+        // The main camera uses VolumetricFogPosT, not RenderSettings fog.
+        // Reuse a single blit shader without starting the depth/noise controllers.
+        sealed class RoomAtmosphere : MonoBehaviour
+        {
+            Material _material;
+            Behaviour _overlay;
+            Color _tint;
+            float _visibility;
+
+            public void Configure(Color tint)
+            {
+                if (_material == null)
+                {
+                    Shader shader = Shader.Find("DynamicFog/Image Effect/Basic");
+                    if (shader == null)
+                    {
+                        Debug.LogWarning("SIGNALIS_VITA: room fog shader unavailable");
+                        enabled = false;
+                        return;
+                    }
+                    _material = new Material(shader);
+                }
+                Type overlay = FindGameType("UnityStandardAssets.ImageEffects.ScreenOverlay");
+                _overlay = overlay == null ? null : gameObject.GetComponent(overlay) as Behaviour;
+                if (_overlay != null) EnsureOverlayIntensity(overlay);
+                _tint = tint;
+                _visibility = -1f;
+                enabled = true;
+            }
+
+            void OnRenderImage(RenderTexture source, RenderTexture destination)
+            {
+                if (_material == null)
+                {
+                    Graphics.Blit(source, destination);
+                    return;
+                }
+
+                // MainFader's overlay has already darkened the source. Fade the
+                // additive haze with it, preserving the shaft width in alpha.
+                float intensity = 0f;
+                if (_overlay != null && _overlay.enabled && s_OverlayIntensityField != null)
+                    intensity = (float)s_OverlayIntensityField.GetValue(_overlay);
+                if (intensity >= 0.999f)
+                {
+                    Graphics.Blit(source, destination);
+                    return;
+                }
+                float visibility = Mathf.Clamp01(1f - intensity);
+                if (visibility != _visibility)
+                {
+                    _material.SetColor("_FogColor", new Color(_tint.r * visibility, _tint.g * visibility,
+                                                            _tint.b * visibility, _tint.a));
+                    _visibility = visibility;
+                }
+                Graphics.Blit(source, destination, _material, 0);
+            }
+
+            void OnDestroy()
+            {
+                if (_material != null) UnityEngine.Object.Destroy(_material);
+            }
+        }
+
+        // Syncs EKGCam with Inventory Camera, keeps merged/killed cameras and PixelPerfectCameras disabled,
+        // and throttles all decorative in-world CRT/TV monitor cameras.
+        sealed class VitaCameraMonitor : MonoBehaviour
+        {
+            Camera _roomCamera;
+            Component _lastRoom;
+            FieldInfo _currentRoom;
+            RoomAtmosphere _atmosphere;
+
+            void SyncAtmosphere()
+            {
+                if (_roomCamera == null || _currentRoom == null) return;
+                Component room = _currentRoom.GetValue(null) as Component;
+                if (object.ReferenceEquals(room, _lastRoom)) return;
+                _lastRoom = room;
+                if (_atmosphere != null) _atmosphere.enabled = false;
+                if (room == null) return;
+
+                // Both scenes have RenderSettings.fog off. Approximate the warm
+                // spot-lit mist only in the two verified room/scene pairs.
+                string scene = room.gameObject.scene.name;
+                Color tint;
+                if (scene == "BOS_Adler" && room.gameObject.name == "Arena")
+                    tint = new Color(0.31f, 0.18f, 0.08f, 1.65f);
+                else if (scene == "LAB_Labyrinth" && room.gameObject.name == "Sacrifice")
+                    tint = new Color(0.17f, 0.09f, 0.015f, 7f);
+                else return;
+                if (_atmosphere == null)
+                    _atmosphere = _roomCamera.gameObject.AddComponent<RoomAtmosphere>();
+                _atmosphere.Configure(tint);
+            }
+
+            Camera _invCam;
+            Camera _ekgCam;
+            Camera _itemCam;
+            Camera _mapCam;
+            float _mapDepth;
+            bool _mapRequested, _mapMoved;
+            Transform _invMask, _radioMask, _boxMask;
+            FieldInfo _inspectField, _dialogItemField;
+            bool _itemSuppressed;
+            RenderTexture _emptyItemTarget;
+            int _screen;
+            Camera _inventoryOutput;
+            Camera[] _worldCams;
+            bool[] _suppressed;
+            Component _inventory;
+            Behaviour _inventoryFade;
+            bool _fadeSuppressed;
+            GameObject _inventoryCanvas;
+            FieldInfo _openField, _screenField;
+            bool _covered;
+            PauseCover _pause;
+
+            // Split 3D resolution state (Mode 1: 480x272 2x integer; Mode 2: 960x544 native).
+            Camera _mainCam;
+            Camera _uiCam;
+            Camera _renderCam;
+            RenderTexture _mainScreenRt;
+            Camera[] _otherMainScreenCams;
+            Camera[] _activeCamBuf = new Camera[16];
+            RenderTexture _worldRt;
+            int _activeSplitMode;
+
+            // Transactional rollback state (restored independently of _activeSplitMode on any error).
+            bool _mutatedMainTarget;
+            RenderTexture _savedMainTarget;
+            bool _mutatedUiTarget;
+            RenderTexture _savedUiTarget;
+            bool _mutatedUiDepth;
+            float _savedUiDepth;
+            bool _mutatedUiClearFlags;
+            CameraClearFlags _savedUiClearFlags;
+            bool _renderCamSuppressed;
+
+            // Fallback state bindings (PlayerState cutscene/pause + SaveManager UI panels).
+            static bool s_FallbackStateLookedUp;
+            static FieldInfo s_PlayerCutsceneField;
+            static FieldInfo s_PlayerPausedField;
+            static FieldInfo s_PlayerPauseMenuField;
+            GameObject _saveUiGroup;
+            GameObject _saveUiPanel;
+            GameObject _saveConfirmPanel;
+
+            struct UiCanvasEntry
+            {
+                public Canvas Canvas;
+                public float OrigCanvasScale;
+                public Component Scaler;
+                public float OrigScalerScale;
+                public bool NeedsRestore;
+            }
+            UiCanvasEntry[] _uiCanvases;
+            bool _uiCanvasesScaled;
+
+            // Canvas uses direct UnityEngine.UIModule properties (zero reflection); only optional
+            // UnityEngine.UI.CanvasScaler uses guarded reflection.
+            static bool s_CanvasScalerLookedUp;
+            static Type s_CanvasScalerType;
+            static PropertyInfo s_CanvasScalerModeProp;
+            static PropertyInfo s_CanvasScalerScaleProp;
+
+            internal RenderTexture ActiveWorldRt
+            {
+                get { return (_activeSplitMode == 1) ? _worldRt : null; }
+            }
+
+            static void EnsureFallbackStateLookups()
+            {
+                if (s_FallbackStateLookedUp) return;
+                s_FallbackStateLookedUp = true;
+                const BindingFlags anyStatic = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static;
+                Type psType = FindGameType("PlayerState");
+                if (psType != null)
+                {
+                    s_PlayerCutsceneField = psType.GetField("cutscene", anyStatic);
+                    s_PlayerPausedField = psType.GetField("paused", anyStatic);
+                    s_PlayerPauseMenuField = psType.GetField("pauseMenu", anyStatic);
+                }
+            }
+
+            void BindSaveUi()
+            {
+                _saveUiGroup = _saveUiPanel = _saveConfirmPanel = null;
+                Type smType = FindGameType("SaveManager");
+                if (smType == null) return;
+                try
+                {
+                    UnityEngine.Object[] objs = Resources.FindObjectsOfTypeAll(smType);
+                    for (int i = 0; i < objs.Length; i++)
+                    {
+                        Component sm = objs[i] as Component;
+                        if (sm == null || sm.gameObject == null || !sm.gameObject.scene.IsValid()) continue;
+                        FieldInfo fGroup = FindInstanceField(smType, "_saveUIGroup");
+                        FieldInfo fPanel = FindInstanceField(smType, "_saveUI");
+                        FieldInfo fConf = FindInstanceField(smType, "SaveConfirmation");
+                        if (fGroup != null) _saveUiGroup = fGroup.GetValue(sm) as GameObject;
+                        if (fPanel != null) _saveUiPanel = fPanel.GetValue(sm) as GameObject;
+                        if (fConf != null) _saveConfirmPanel = fConf.GetValue(sm) as GameObject;
+                        if (_saveUiGroup != null || _saveUiPanel != null || _saveConfirmPanel != null) break;
+                    }
+                }
+                catch { }
+            }
+
+            bool IsCutsceneOrSaveUiActive()
+            {
+                EnsureFallbackStateLookups();
+                try
+                {
+                    if (s_PlayerCutsceneField != null && (bool)s_PlayerCutsceneField.GetValue(null)) return true;
+                    if (s_PlayerPausedField != null && (bool)s_PlayerPausedField.GetValue(null)) return true;
+                    if (s_PlayerPauseMenuField != null && (bool)s_PlayerPauseMenuField.GetValue(null)) return true;
+                }
+                catch { }
+                if ((_saveUiGroup != null && _saveUiGroup.activeInHierarchy) ||
+                    (_saveUiPanel != null && _saveUiPanel.activeInHierarchy) ||
+                    (_saveConfirmPanel != null && _saveConfirmPanel.activeInHierarchy))
+                    return true;
+                return false;
+            }
+
+            static void EnsureCanvasScalerLookups()
+            {
+                if (s_CanvasScalerLookedUp) return;
+                s_CanvasScalerLookedUp = true;
+                const BindingFlags pubInst = BindingFlags.Public | BindingFlags.Instance;
+                s_CanvasScalerType = FindUnityType("UnityEngine.UI.CanvasScaler");
+                if (s_CanvasScalerType != null)
+                {
+                    s_CanvasScalerModeProp = s_CanvasScalerType.GetProperty("uiScaleMode", pubInst);
+                    s_CanvasScalerScaleProp = s_CanvasScalerType.GetProperty("scaleFactor", pubInst);
+                }
+            }
+
+            void CollectUiCanvases(Camera uiCam)
+            {
+                // Preserve any still-unrestored entries across Rescan() so their true original
+                // baseline is never overwritten with a scaled value before retry restoration succeeds.
+                var pending = new System.Collections.Generic.List<UiCanvasEntry>();
+                if (_uiCanvasesScaled && _uiCanvases != null)
+                {
+                    for (int i = 0; i < _uiCanvases.Length; i++)
+                    {
+                        UiCanvasEntry prev = _uiCanvases[i];
+                        if (prev.NeedsRestore && prev.Canvas != null)
+                            pending.Add(prev);
+                    }
+                }
+                if (uiCam == null)
+                {
+                    _uiCanvases = pending.Count > 0 ? pending.ToArray() : null;
+                    _uiCanvasesScaled = pending.Count > 0;
+                    return;
+                }
+                EnsureCanvasScalerLookups();
+                try
+                {
+                    var list = new System.Collections.Generic.List<UiCanvasEntry>(pending);
+                    Canvas[] canvases = Resources.FindObjectsOfTypeAll<Canvas>();
+                    for (int i = 0; i < canvases.Length; i++)
+                    {
+                        Canvas canvas = canvases[i];
+                        if (canvas == null || canvas.gameObject == null || !canvas.gameObject.scene.IsValid()) continue;
+                        if (!canvas.isRootCanvas) continue;
+                        if (canvas.renderMode != RenderMode.ScreenSpaceCamera) continue;
+                        if (canvas.worldCamera != uiCam) continue;
+
+                        bool alreadyPending = false;
+                        for (int p = 0; p < pending.Count; p++)
+                        {
+                            if (pending[p].Canvas == canvas)
+                            {
+                                alreadyPending = true;
+                                break;
+                            }
+                        }
+                        if (alreadyPending) continue;
+
+                        Component scaler = null;
+                        float origScalerScale = 1f;
+                        if (s_CanvasScalerType != null)
+                        {
+                            scaler = canvas.gameObject.GetComponent(s_CanvasScalerType);
+                            if (scaler != null)
+                            {
+                                // Leave ScaleWithScreenSize / ConstantPhysicalSize scalers untouched.
+                                if (s_CanvasScalerModeProp != null &&
+                                    Convert.ToInt32(s_CanvasScalerModeProp.GetValue(scaler, null)) != 0)
+                                    continue;
+                                if (s_CanvasScalerScaleProp != null)
+                                    origScalerScale = (float)s_CanvasScalerScaleProp.GetValue(scaler, null);
+                            }
+                        }
+
+                        float origCanvasScale = canvas.scaleFactor;
+                        if (origCanvasScale <= 0f) origCanvasScale = 1f;
+                        if (origScalerScale <= 0f) origScalerScale = 1f;
+                        list.Add(new UiCanvasEntry
+                        {
+                            Canvas = canvas,
+                            OrigCanvasScale = origCanvasScale,
+                            Scaler = scaler,
+                            OrigScalerScale = origScalerScale,
+                            NeedsRestore = false,
+                        });
+                    }
+                    _uiCanvases = list.ToArray();
+                    _uiCanvasesScaled = pending.Count > 0;
+                }
+                catch
+                {
+                    _uiCanvases = pending.Count > 0 ? pending.ToArray() : null;
+                    _uiCanvasesScaled = pending.Count > 0;
+                }
+            }
+
+            void ApplyUiCanvasScale(bool scaled)
+            {
+                if (!scaled)
+                {
+                    if (!_uiCanvasesScaled) return;
+                    if (_uiCanvases == null || _uiCanvases.Length == 0)
+                    {
+                        _uiCanvasesScaled = false;
+                        return;
+                    }
+                    bool allRestored = true;
+                    for (int i = 0; i < _uiCanvases.Length; i++)
+                    {
+                        UiCanvasEntry e = _uiCanvases[i];
+                        if (e.Canvas == null)
+                        {
+                            _uiCanvases[i].NeedsRestore = false;
+                            continue;
+                        }
+                        bool entryRestored = true;
+                        if (e.Scaler != null && s_CanvasScalerScaleProp != null && s_CanvasScalerScaleProp.CanWrite)
+                        {
+                            try { s_CanvasScalerScaleProp.SetValue(e.Scaler, e.OrigScalerScale, null); }
+                            catch { entryRestored = false; allRestored = false; }
+                        }
+                        try { e.Canvas.scaleFactor = e.OrigCanvasScale; }
+                        catch { entryRestored = false; allRestored = false; }
+                        _uiCanvases[i].NeedsRestore = !entryRestored;
+                    }
+                    _uiCanvasesScaled = !allRestored;
+                    return;
+                }
+                if (_uiCanvases == null || _uiCanvases.Length == 0)
+                {
+                    _uiCanvasesScaled = true;
+                    return;
+                }
+                float uiScale = 1f;
+                if (Screen.width > 0 && Screen.height > 0)
+                    uiScale = Mathf.Max(Mathf.Min((float)Screen.width / 640f, (float)Screen.height / 360f), 1f);
+                // Mark mutated before touching entries so rollback restores partial updates if an entry throws.
+                _uiCanvasesScaled = true;
+                for (int i = 0; i < _uiCanvases.Length; i++)
+                {
+                    UiCanvasEntry e = _uiCanvases[i];
+                    if (e.Canvas == null) continue;
+                    _uiCanvases[i].NeedsRestore = true;
+                    if (e.Scaler != null && s_CanvasScalerScaleProp != null && s_CanvasScalerScaleProp.CanWrite)
+                        s_CanvasScalerScaleProp.SetValue(e.Scaler, e.OrigScalerScale * uiScale, null);
+                    e.Canvas.scaleFactor = e.OrigCanvasScale * uiScale;
+                }
+            }
+
+            void ReleaseWorldRt()
+            {
+                if (_worldRt == null) return;
+                try
+                {
+                    if (_mainCam != null && _mainCam.targetTexture == _worldRt)
+                        _mainCam.targetTexture = _mainScreenRt;
+                    if (_worldRt.IsCreated())
+                        _worldRt.Release();
+                    UnityEngine.Object.Destroy(_worldRt);
+                }
+                catch { }
+                _worldRt = null;
+            }
+
+            bool EnsureWorldRt()
+            {
+                int w = Screen.width >= 640 ? (Screen.width / 2) : 480;
+                int h = Screen.height >= 360 ? (Screen.height / 2) : 272;
+                if (_worldRt != null)
+                {
+                    if (_worldRt.IsCreated() && _worldRt.width == w && _worldRt.height == h)
+                        return true;
+                    ReleaseWorldRt();
+                }
+                var rt = new RenderTexture(w, h, 24, RenderTextureFormat.ARGB32);
+                rt.name = "VitaWorldRT";
+                rt.filterMode = FilterMode.Point;
+                bool ok = false;
+                try
+                {
+                    ok = rt.Create() && rt.IsCreated() && rt.width == w && rt.height == h;
+                }
+                catch { ok = false; }
+                if (!ok)
+                {
+                    try { if (rt.IsCreated()) rt.Release(); }
+                    catch { }
+                    try { UnityEngine.Object.Destroy(rt); }
+                    catch { }
+                    return false;
+                }
+                _worldRt = rt;
+                return true;
+            }
+
+            bool AnyOtherMainScreenCamActive()
+            {
+                if (_mainScreenRt == null) return false;
+                if (_otherMainScreenCams != null)
+                {
+                    for (int i = 0; i < _otherMainScreenCams.Length; i++)
+                    {
+                        Camera c = _otherMainScreenCams[i];
+                        if (c != null && c.enabled &&
+                            c.gameObject.activeInHierarchy && c.targetTexture == _mainScreenRt)
+                            return true;
+                    }
+                }
+                // Detect runtime-created or dynamically retargeted cameras targeting MainScreen
+                // (zero managed allocation: reuses _activeCamBuf; Radical builds a native vector per call).
+                // Includes cullingMask == 0 cameras because Radical still executes clear-only / image-effect passes.
+                // Ordinary Minimap cameras target their own "Minimap" RT and remain unaffected.
+                try
+                {
+                    int n = Camera.allCamerasCount;
+                    if (n > 0)
+                    {
+                        if (_activeCamBuf == null || _activeCamBuf.Length < n)
+                            _activeCamBuf = new Camera[n];
+                        int got = Camera.GetAllCameras(_activeCamBuf);
+                        for (int i = 0; i < got; i++)
+                        {
+                            Camera c = _activeCamBuf[i];
+                            _activeCamBuf[i] = null;
+                            if (c == null || c == _mainCam || c == _uiCam || c == _renderCam) continue;
+                            if (c.enabled && c.gameObject.activeInHierarchy && c.targetTexture == _mainScreenRt)
+                                return true;
+                        }
+                    }
+                }
+                catch { }
+                return false;
+            }
+
+            bool ShouldUseSplitMode(int wantMode, bool inventory)
+            {
+                if (wantMode != 1 && wantMode != 2) return false;
+                if (_mainCam == null || _uiCam == null || _renderCam == null || _mainScreenRt == null) return false;
+                if (!_mainCam.enabled || !_mainCam.gameObject.activeInHierarchy) return false;
+                if (!_uiCam.enabled || !_uiCam.gameObject.activeInHierarchy) return false;
+                if (inventory) return false;
+                if (_pause != null && _pause.IsMenuOpen()) return false;
+                if (IsCutsceneOrSaveUiActive()) return false;
+                if (AnyOtherMainScreenCamActive()) return false;
+                return true;
+            }
+
+            void RollbackSplitMutations(bool releaseWorldRt)
+            {
+                bool hadChanges = (_activeSplitMode != 0) || _mutatedMainTarget || _mutatedUiTarget ||
+                                  _mutatedUiDepth || _mutatedUiClearFlags || _renderCamSuppressed || _uiCanvasesScaled;
+                _activeSplitMode = 0;
+                if (_mutatedMainTarget)
+                {
+                    try { if (_mainCam != null) _mainCam.targetTexture = _savedMainTarget; }
+                    catch { }
+                    _mutatedMainTarget = false;
+                    _savedMainTarget = null;
+                }
+                if (_mutatedUiTarget)
+                {
+                    try { if (_uiCam != null) _uiCam.targetTexture = _savedUiTarget; }
+                    catch { }
+                    _mutatedUiTarget = false;
+                    _savedUiTarget = null;
+                }
+                if (_mutatedUiDepth)
+                {
+                    try { if (_uiCam != null) _uiCam.depth = _savedUiDepth; }
+                    catch { }
+                    _mutatedUiDepth = false;
+                }
+                if (_mutatedUiClearFlags)
+                {
+                    try { if (_uiCam != null) _uiCam.clearFlags = _savedUiClearFlags; }
+                    catch { }
+                    _mutatedUiClearFlags = false;
+                }
+                if (_renderCamSuppressed)
+                {
+                    try { if (_renderCam != null) _renderCam.enabled = true; }
+                    catch { }
+                    _renderCamSuppressed = false;
+                }
+                if (_uiCanvasesScaled)
+                    ApplyUiCanvasScale(false);
+                if (releaseWorldRt)
+                    ReleaseWorldRt();
+                if (hadChanges)
+                    SyncRenderCamPresentation();
+            }
+
+            void ExitSplitMode(bool releaseWorldRt)
+            {
+                RollbackSplitMutations(releaseWorldRt);
+            }
+
+            internal void OnPresentationBindFailed()
+            {
+                if (_activeSplitMode == 1 || _worldRt != null)
+                    RollbackSplitMutations(true);
+            }
+
+            void EnterSplitMode(int mode)
+            {
+                if (_activeSplitMode == mode)
+                {
+                    if (mode == 1 && !SyncRenderCamPresentation())
+                        RollbackSplitMutations(true);
+                    return;
+                }
+                if (_mainCam == null || _uiCam == null || _renderCam == null || _mainScreenRt == null) return;
+                if (mode != 1 && mode != 2) return;
+
+                // Allocate and verify VitaWorldRT BEFORE mutating any camera or canvas state.
+                if (mode == 1 && !EnsureWorldRt())
+                    return;
+
+                try
+                {
+                    if (mode == 1)
+                    {
+                        if (!_mutatedMainTarget)
+                        {
+                            _savedMainTarget = _mainCam.targetTexture;
+                            _mutatedMainTarget = true;
+                        }
+                        _mainCam.targetTexture = _worldRt;
+                        if (_renderCamSuppressed && _renderCam != null)
+                        {
+                            _renderCam.enabled = true;
+                            _renderCamSuppressed = false;
+                        }
+                    }
+                    else
+                    {
+                        ReleaseWorldRt();
+                        if (!_mutatedMainTarget)
+                        {
+                            _savedMainTarget = _mainCam.targetTexture;
+                            _mutatedMainTarget = true;
+                        }
+                        _mainCam.targetTexture = null;
+                        if (_renderCam.enabled)
+                        {
+                            _renderCam.enabled = false;
+                            _renderCamSuppressed = true;
+                        }
+                    }
+
+                    if (!_mutatedUiTarget)
+                    {
+                        _savedUiTarget = _uiCam.targetTexture;
+                        _mutatedUiTarget = true;
+                    }
+                    _uiCam.targetTexture = null;
+
+                    if (!_mutatedUiDepth)
+                    {
+                        _savedUiDepth = _uiCam.depth;
+                        _mutatedUiDepth = true;
+                    }
+                    _uiCam.depth = 100f;
+
+                    if (!_mutatedUiClearFlags)
+                    {
+                        _savedUiClearFlags = _uiCam.clearFlags;
+                        _mutatedUiClearFlags = true;
+                    }
+                    _uiCam.clearFlags = CameraClearFlags.Depth;
+
+                    ApplyUiCanvasScale(true);
+                    _activeSplitMode = mode;
+                    if (mode == 1)
+                    {
+                        if (!SyncRenderCamPresentation())
+                            RollbackSplitMutations(true);
+                    }
+                    else
+                    {
+                        SyncRenderCamPresentation();
+                    }
+                }
+                catch
+                {
+                    RollbackSplitMutations(true);
+                }
+            }
+
+            internal void OnDisplayModeChanged()
+            {
+                int wantMode = s_ActiveRenderMode;
+                if (wantMode == 0)
+                {
+                    ExitSplitMode(true);
+                    return;
+                }
+                if (_activeSplitMode != 0 && _activeSplitMode != wantMode)
+                    ExitSplitMode(wantMode != 1);
+            }
+
+            // The persistent UI rig owns the menu, while each level supplies its own
+            // world camera. Only the merged Vita UI draws Darkneer onto MainScreen.
+            sealed class PauseCover
+            {
+                Camera main, ui;
+                Behaviour pause, blur, mainFade, uiFade;
+                SpriteRenderer backdrop;
+                Sprite black;
+                GameObject menu, home, options, manual, quit, cutscenePause, controlsMenu, binds;
+                FieldInfo cutscenePauseFlag;
+
+                GameObject Panel(string name)
+                {
+                    FieldInfo field = FindInstanceField(pause.GetType(), name);
+                    return field == null ? null : field.GetValue(pause) as GameObject;
+                }
+
+                static Behaviour Fade(Camera camera)
+                {
+                    Type type = FindGameType("MainFader");
+                    if (type == null) return null;
+                    Component fader = camera.GetComponent(type);
+                    FieldInfo so = FindInstanceField(type, "so");
+                    // Main Camera has several ScreenOverlays. Only MainFader.so
+                    // tracks the transition, so taking the first one is unsafe.
+                    return fader == null || so == null ? null : so.GetValue(fader) as Behaviour;
+                }
+
+                public static PauseCover Bind(Camera main, Camera ui)
+                {
+                    if (main == null || ui == null || ui.transform.parent == null) return null;
+                    Transform root = ui.transform.parent.Find("PauseMenu");
+                    Type type = FindGameType("PauseMenu");
+                    Type blurType = FindGameType("CommandBufferBlur");
+                    if (root == null || type == null || blurType == null) return null;
+                    var cover = new PauseCover();
+                    cover.main = main;
+                    cover.ui = ui;
+                    cover.pause = root.gameObject.GetComponent(type) as Behaviour;
+                    if (cover.pause == null) return null;
+                    cover.menu = cover.Panel("MenuObject");
+                    if (cover.menu == null) return null;
+                    Transform dark = cover.menu.transform.Find("Darkneer");
+                    if (dark == null) return null;
+                    cover.backdrop = dark.gameObject.GetComponent<SpriteRenderer>();
+                    if (cover.backdrop == null) return null;
+                    cover.black = cover.backdrop.sprite;
+                    if (cover.black == null || cover.black.name != "BlackPixel") return null;
+                    cover.home = cover.Panel("BaseMenu");
+                    cover.options = cover.Panel("OptionsMenu");
+                    cover.manual = cover.Panel("manual");
+                    cover.quit = cover.Panel("areYouSure");
+                    cover.cutscenePause = cover.Panel("CutscenePause");
+                    cover.controlsMenu = cover.Panel("ControlsMenu");
+                    cover.cutscenePauseFlag = FindInstanceField(type, "cutscenePause");
+                    if (cover.options != null)
+                    {
+                        Transform bindsTr = cover.options.transform.Find("Binds");
+                        if (bindsTr != null) cover.binds = bindsTr.gameObject;
+                    }
+                    cover.blur = main.GetComponent(blurType) as Behaviour;
+                    cover.mainFade = Fade(main);
+                    cover.uiFade = Fade(ui);
+                    if (cover.mainFade == null || cover.uiFade == null) return null;
+                    EnsureOverlayIntensity(cover.mainFade.GetType());
+                    return cover;
+                }
+
+                static bool Active(GameObject panel)
+                {
+                    return panel != null && panel.activeInHierarchy;
+                }
+
+                public bool IsMenuOpen()
+                {
+                    if (s_RebindMenuOpen || Active(menu) || Active(options) || Active(home) || Active(manual) ||
+                        Active(quit) || Active(cutscenePause) || Active(controlsMenu) || Active(binds))
+                        return true;
+                    if (pause != null && cutscenePauseFlag != null)
+                    {
+                        try { if ((bool)cutscenePauseFlag.GetValue(pause)) return true; }
+                        catch { }
+                    }
+                    return false;
+                }
+
+                public bool IsAnyNonRebindMenuOpen()
+                {
+                    if (s_RebindMenuOpen || Active(controlsMenu) || Active(binds)) return false;
+                    return Active(menu) || Active(options) || Active(home) || Active(manual) || Active(quit);
+                }
+
+                public bool CoversWorld()
+                {
+                    // Options is a sibling of MenuObject. Opening it from another
+                    // screen or pausing a cutscene must never hide gameplay.
+                    if (!Active(menu) || Time.timeScale != 0f || pause == null || !pause.enabled ||
+                        !(Active(home) || Active(options) || Active(manual) || Active(quit) ||
+                          Active(controlsMenu) || Active(binds))) return false;
+                    if (main == null || ui == null || !ui.enabled || !Active(ui.gameObject) ||
+                        ui.targetTexture == null || ui.targetTexture != main.targetTexture ||
+                        (blur != null && blur.enabled) || backdrop == null || !backdrop.enabled ||
+                        !Active(backdrop.gameObject) || (ui.cullingMask & (1 << backdrop.gameObject.layer)) == 0 ||
+                        black == null || backdrop.sprite != black || backdrop.color.a != 1f) return false;
+                    // The UI rig is axis-aligned. BlackPixel is 1x1 at ten pixels
+                    // per unit. Allow for rounding of the two serialized centers.
+                    Vector3 size = backdrop.transform.lossyScale;
+                    Vector3 offset = backdrop.transform.position - ui.transform.position;
+                    float height = ui.orthographicSize;
+                    float aspect = ui.aspect;
+                    return ui.orthographic && height > 0f && aspect > 0f && offset.z > 0f &&
+                           size.x * 0.05f + 0.0001f >= height * aspect + Mathf.Abs(offset.x) &&
+                           size.y * 0.05f + 0.0001f >= height + Mathf.Abs(offset.y) &&
+                           mainFade != null && uiFade != null && s_OverlayIntensityField != null &&
+                           (float)s_OverlayIntensityField.GetValue(mainFade) == 0f &&
+                           (float)s_OverlayIntensityField.GetValue(uiFade) == 0f;
+                }
+            }
+
+            void BindInventory()
+            {
+                _inventory = _inventoryFade = null;
+                _inventoryOutput = null;
+                _inventoryCanvas = null;
+                _itemCam = null;
+                _mapCam = null;
+                _invMask = _radioMask = _boxMask = null;
+                _inspectField = _dialogItemField = null;
+                if (_invCam == null) return;
+                Type inventory = FindGameType("InventoryBase");
+                Type overlay = FindGameType("UnityStandardAssets.ImageEffects.ScreenOverlay");
+                if (inventory == null || overlay == null) return;
+                Transform parent = _invCam.transform.parent;
+                if (parent == null) return;
+                _inventory = parent.gameObject.GetComponent(inventory);
+                _inventoryFade = _invCam.GetComponent(overlay) as Behaviour;
+                if (_inventory == null || _inventoryFade == null) return;
+                _openField = FindInstanceField(inventory, "inventoryOpen");
+                _screenField = inventory.GetField("Screen", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+                EnsureOverlayIntensity(overlay);
+                FieldInfo output = FindInstanceField(inventory, "InventoryRenTexCam");
+                FieldInfo canvas = FindInstanceField(inventory, "InventoryCanvas");
+                if (output != null) _inventoryOutput = output.GetValue(_inventory) as Camera;
+                if (canvas != null) _inventoryCanvas = canvas.GetValue(_inventory) as GameObject;
+                if (_inventoryCanvas == null) return;
+                Transform root = _inventoryCanvas.transform;
+                _invMask = root.Find("Inv Mask");
+                _radioMask = root.Find("Radio Diagnostics Mask");
+                _boxMask = root.Find("Box Mask");
+                FieldInfo item = FindInstanceField(inventory, "ItemCamera");
+                if (item != null) _itemCam = item.GetValue(_inventory) as Camera;
+                _inspectField = FindInstanceField(inventory, "InspectObj");
+                Type dialogue = FindGameType("BlackSleekGuiSubs");
+                if (dialogue != null)
+                    _dialogItemField = dialogue.GetField("itemView", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+                Transform ui = parent.parent;
+                if (ui == null || ui.name != "UI") return;
+                Transform map = ui.Find("Minimap Persistent/CameraPivot/Gimbal/Camera");
+                if (map == null) return;
+                _mapCam = map.gameObject.GetComponent<Camera>();
+            }
+
+            void SyncMapOrder(bool map)
+            {
+                // The map normally splits two MainScreen draws (RenTexCamInventory
+                // at 4, Diag/Effects at 50), forcing a GXM store and reload. Keep
+                // it AFTER Inventory Camera so its RawImage samples the same frame.
+                if (_mapRequested == map || _mapCam == null) return;
+                _mapRequested = map;
+                try
+                {
+                    if (map)
+                    {
+                        if (_mapCam.targetTexture == null || _mapCam.targetTexture.name != "Minimap" ||
+                            _inventoryOutput.targetTexture == null || _inventoryOutput.targetTexture.name != "MainScreen" ||
+                            _invCam.depth != 0f || _inventoryOutput.depth != 4f) return;
+                        _mapDepth = _mapCam.depth;
+                        if (_mapDepth <= 4f || _mapDepth >= 50f) return;
+                        _mapCam.depth = 2f;
+                    }
+                    else if (_mapMoved && _mapCam.depth == 2f)
+                        _mapCam.depth = _mapDepth;
+                    _mapMoved = map;
+                }
+                catch { }
+            }
+
+            bool InventoryCoversWorld()
+            {
+                if (_invCam == null || !_invCam.enabled || !_invCam.gameObject.activeInHierarchy ||
+                    _inventoryOutput == null || !_inventoryOutput.enabled || !_inventoryOutput.gameObject.activeInHierarchy ||
+                    _inventoryCanvas == null || !_inventoryCanvas.activeInHierarchy ||
+                    _inventory == null || _inventoryFade == null || _openField == null ||
+                    _screenField == null || s_OverlayIntensityField == null) return false;
+                _screen = (int)_screenField.GetValue(null);
+                // FadeIn finishes at zero. FadeOut raises intensity before ToggleInventory closes.
+                return _screen >= 0 && _screen <= 2 && (bool)_openField.GetValue(_inventory) &&
+                       (float)s_OverlayIntensityField.GetValue(_inventoryFade) == 0f;
+            }
+
+            // SlidingInventoryScreens moves 320/340-high masks 450 units apart on
+            // the 360-high canvas. Screen changes at the START of the slide.
+            static bool Offscreen(Transform mask)
+            {
+                return mask != null && Mathf.Abs(mask.localPosition.y) >= 400f;
+            }
+
+            void SyncPreviews(bool opaque)
+            {
+                SyncMapOrder(opaque && _screen == 0);
+                bool hideEkg = false, hideItem = false;
+                RenderTexture empty = null;
+                if (opaque)
+                {
+                    try
+                    {
+                        bool hidden = _screen != 1 && Offscreen(_invMask) && Offscreen(_boxMask);
+                        hideEkg = hidden && _screen == 0 && Offscreen(_radioMask);
+                        if (_itemCam != null && (_itemCam.enabled || _itemSuppressed) &&
+                            _itemCam.gameObject.activeInHierarchy && _itemCam.targetTexture != null &&
+                            _dialogItemField != null && !(bool)_dialogItemField.GetValue(null))
+                        {
+                            hideItem = hidden;
+                            // Render one clear after removing an item, including when
+                            // returning from a hidden tab. Never cache a live model.
+                            if (_screen == 1 && _inspectField != null &&
+                                (Transform)_inspectField.GetValue(_inventory) == null)
+                            {
+                                empty = _itemCam.targetTexture;
+                                hideItem = empty == _emptyItemTarget;
+                            }
+                        }
+                    }
+                    catch { hideEkg = hideItem = false; }
+                }
+                _emptyItemTarget = empty;
+                bool open = _invCam != null && _invCam.enabled && _invCam.gameObject.activeInHierarchy;
+                if (_ekgCam != null && _invCam != null && _ekgCam.enabled != (open && !hideEkg))
+                    _ekgCam.enabled = open && !hideEkg;
+                if (_itemCam != null)
+                {
+                    if (hideItem && _itemCam.enabled)
+                    {
+                        _itemCam.enabled = false;
+                        _itemSuppressed = true;
+                    }
+                    // ToggleInventory and ResetInventory disable both cameras on
+                    // close. Do not undo that write or take over dialogue previews.
+                    else if (!hideItem && _itemSuppressed && open) _itemCam.enabled = true;
+                }
+                if (!hideItem) _itemSuppressed = false;
+            }
+
+            void SetWorldCovered(bool inventory, bool paused)
+            {
+                SyncPreviews(inventory);
+                bool covered = inventory || paused;
+                if (_worldCams == null || (!covered && !_covered)) return;
+                // The inventory ScreenOverlay otherwise blits a zero-intensity
+                // BlackPixel every frame. Its coroutine writes intensity even
+                // while disabled, so restore it on the very first fade frame.
+                if (_inventoryFade != null)
+                {
+                    if (inventory && _inventoryFade.enabled)
+                    {
+                        _inventoryFade.enabled = false;
+                        _fadeSuppressed = true;
+                    }
+                    else if (!inventory && _fadeSuppressed) _inventoryFade.enabled = true;
+                }
+                if (!inventory) _fadeSuppressed = false;
+                _covered = covered;
+                for (int i = 0; i < _worldCams.Length; i++)
+                {
+                    Camera c = _worldCams[i];
+                    if (c == null) continue;
+                    if (covered && c.enabled && c.gameObject.activeInHierarchy)
+                    {
+                        _suppressed[i] = true;
+                        c.enabled = false;
+                    }
+                    else if (!covered && _suppressed[i])
+                    {
+                        // ToggleInventory already owns the active camera. Never enable
+                        // a camera that the monitor found disabled.
+                        c.enabled = true;
+                        _suppressed[i] = false;
+                    }
+                }
+            }
+
+            void Update()
+            {
+                s_Frame = Time.frameCount;
+                // Quality presets or stray scripts may touch QualitySettings after sceneLoaded.
+                if ((s_Frame & 31) == 0)
+                {
+                    if (QualitySettings.pixelLightCount > s_PixelLights)
+                        QualitySettings.pixelLightCount = s_PixelLights;
+                    int wantVsync = (s_ActiveFpsCap == 1) ? 2 : 1;
+                    if (QualitySettings.vSyncCount != wantVsync)
+                    {
+                        QualitySettings.vSyncCount = wantVsync;
+                        Application.targetFrameRate = -1;
+                    }
+                }
+            }
+            void OnDisable()
+            {
+                s_Frame = -1;
+                s_NonRebindMenuOpen = false;
+                ExitSplitMode(true);
+                ResetRenderCamPresentation();
+                SetWorldCovered(false, false);
+            }
+            Camera[] _pcCams;
+            Camera[] _killedCams;
+            Behaviour[] _ppcBehaviours;
+            bool _initialSynced;
+            int _scanCounter;
+
+            public void Rescan()
+            {
+                ExitSplitMode(true);
+                SetWorldCovered(false, false);
+                _mapRequested = _mapMoved = false;
+                _pause = null;
+                _mainCam = null;
+                _uiCam = null;
+                _renderCam = null;
+                _mainScreenRt = null;
+                _otherMainScreenCams = null;
+                _saveUiGroup = _saveUiPanel = _saveConfirmPanel = null;
+                Camera main = null, ui = null, renderCam = null;
+                if (_atmosphere != null) _atmosphere.enabled = false;
+                _roomCamera = null;
+                _atmosphere = null;
+                _lastRoom = null;
+                var world = new System.Collections.Generic.List<Camera>();
+                _invCam = null;
+                _ekgCam = null;
+                bool mergeVhsUi = ReadEnvInt("RADICAL_GAME_VITA_MERGE_VHS_UI", 1) != 0;
+                var pcList = new System.Collections.Generic.List<Camera>();
+                var killList = new System.Collections.Generic.List<Camera>();
+                var ppcB = new System.Collections.Generic.List<Behaviour>();
+                var otherMainScreenList = new System.Collections.Generic.List<Camera>();
+                Camera[] allCams = null;
+
+                try
+                {
+                    Camera[] cams = Resources.FindObjectsOfTypeAll<Camera>();
+                    allCams = cams;
+                    for (int i = 0; i < cams.Length; i++)
+                    {
+                        Camera c = cams[i];
+                        if (c == null || c.gameObject == null || !c.gameObject.scene.IsValid()) continue;
+                        string n = c.name;
+                        if (mergeVhsUi && n == "Diag/Effects Camera" && c.transform.parent != null &&
+                            c.transform.parent.name == "UI") ui = c;
+                        else if (n == "Camera" && c.transform.parent != null &&
+                                 c.transform.parent.name == "RenderCam") renderCam = c;
+                        // Exclude cutscene, map, diagnostic, item and presentation cameras.
+                        if ((n == "Main Camera" && c.transform.parent != null && c.transform.parent.name == "LocalSpace") ||
+                            (n == "Enemy FX Camera" && c.transform.parent != null && c.transform.parent.name == "Main Camera"))
+                        {
+                            // Cutscenes can contain their own LocalSpace/Main Camera.
+                            Transform rig = n == "Main Camera" ? c.transform.parent : c.transform.parent.parent;
+                            if (rig != null && rig.parent != null && rig.parent.name == "Angled Camera Rig")
+                            {
+                                world.Add(c);
+                                if (n == "Main Camera") main = c;
+                                string scene = c.gameObject.scene.name;
+                                if (n == "Main Camera" && (scene == "BOS_Adler" || scene == "LAB_Labyrinth"))
+                                {
+                                    _roomCamera = c;
+                                    _atmosphere = c.GetComponent<RoomAtmosphere>();
+                                    Type state = FindGameType("PlayerState");
+                                    if (state != null) _currentRoom = state.GetField("currentRoom",
+                                        BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static);
+                                }
+                            }
+                        }
+                        if (n == "Inventory Camera") _invCam = c;
+                        else if (n == "EKGCam") _ekgCam = c;
+                        else if (n == "DistortionCam" ||
+                                 (mergeVhsUi && n == "UI Overlay Camera" &&
+                                  c.transform.parent != null && c.transform.parent.name == "Diag/Effects Camera") ||
+                                 (mergeVhsUi && n == "VHS UI") ||
+                                 (n == "UICamera" && c.transform.parent != null && c.transform.parent.name == "Kolibri"))
+                        {
+                            c.cullingMask = 0;
+                            c.enabled = false;
+                            killList.Add(c);
+                        }
+                        else if (c.cullingMask != 0 && c.targetTexture != null)
+                        {
+                            string rtn = c.targetTexture.name;
+                            if (rtn.StartsWith("PC", StringComparison.Ordinal) ||
+                                rtn == "TinyPCScreen" ||
+                                rtn == "RadioStationSmall" ||
+                                rtn == "Oszilloscope")
+                            {
+                                pcList.Add(c);
+                            }
+                        }
+                    }
+
+                    // Resolve MainScreen RT and any other cameras targeting it (Inventory, Map, EventCamera*, etc.).
+                    if (main != null && main.targetTexture != null && main.targetTexture.name == "MainScreen")
+                        _mainScreenRt = main.targetTexture;
+                    else if (ui != null && ui.targetTexture != null && ui.targetTexture.name == "MainScreen")
+                        _mainScreenRt = ui.targetTexture;
+                    if (_mainScreenRt != null && allCams != null)
+                    {
+                        for (int i = 0; i < allCams.Length; i++)
+                        {
+                            Camera c = allCams[i];
+                            if (c == null || c == main || c == ui || c == renderCam || killList.Contains(c)) continue;
+                            if (c.gameObject == null || !c.gameObject.scene.IsValid()) continue;
+                            if (c.targetTexture == _mainScreenRt)
+                                otherMainScreenList.Add(c);
+                        }
+                    }
+
+                    // Run AdjustSize() once on PixelPerfectCamera{,Local} so orthoSize is cleanly set for the
+                    // fixed Vita 640x360 RT, then disable the behaviours to skip per-frame Update/OnPreRender/OnPostRender.
+                    CollectAndDisablePixelPerfect(FindGameType("PixelPerfectCamera"), ppcB);
+                    CollectAndDisablePixelPerfect(FindGameType("PixelPerfectCameraLocal"), ppcB);
+                }
+                catch { }
+
+                _mainCam = main;
+                _uiCam = ui;
+                _renderCam = renderCam;
+                _otherMainScreenCams = otherMainScreenList.ToArray();
+                _worldCams = world.ToArray();
+                _suppressed = new bool[_worldCams.Length];
+                try { BindInventory(); }
+                catch { _inventory = null; }
+                CollectUiCanvases(_uiCam);
+                BindSaveUi();
+                try { _pause = PauseCover.Bind(main, ui); }
+                catch { _pause = null; }
+                _pcCams = pcList.ToArray();
+                _killedCams = killList.ToArray();
+                _ppcBehaviours = ppcB.ToArray();
+                _initialSynced = true;
+                SyncPreviews(false);
+                SyncOnce();
+            }
+
+            void LateUpdate()
+            {
+                if (!_initialSynced)
+                {
+                    Rescan();
+                    return;
+                }
+                // Check every frame, independently of the six-frame decorative camera tick.
+                int wantMode = s_ActiveRenderMode;
+                bool inventory = false, paused = false;
+                try
+                {
+                    SyncAtmosphere();
+                    inventory = InventoryCoversWorld();
+                    s_NonRebindMenuOpen = _pause != null && _pause.IsAnyNonRebindMenuOpen();
+                    // Exit split mode BEFORE PauseCover.CoversWorld() when Pause/Options/Inventory/Cutscene/
+                    // SaveUI/EventCam activates so Main Camera and Diag/Effects Camera both target MainScreen again.
+                    if (_activeSplitMode != 0 && (!ShouldUseSplitMode(wantMode, inventory) || _activeSplitMode != wantMode))
+                        ExitSplitMode(wantMode != 1);
+                    paused = _pause != null && _pause.CoversWorld();
+                }
+                catch
+                {
+                    // A stale scene binding must leave the world visible and
+                    // let the decorative camera tick run during transitions.
+                    ExitSplitMode(wantMode != 1);
+                    inventory = paused = false;
+                }
+                SetWorldCovered(inventory, paused);
+                try
+                {
+                    if (!inventory && !paused && ShouldUseSplitMode(wantMode, false))
+                        EnterSplitMode(wantMode);
+                    else if (_activeSplitMode != 0 || _uiCanvasesScaled)
+                        ExitSplitMode(wantMode != 1);
+                    else if (wantMode != 1 && _worldRt != null)
+                        ReleaseWorldRt();
+                }
+                catch
+                {
+                    ExitSplitMode(true);
+                }
+                int phase = Frame % 6;
+                if (phase != 0)
+                {
+                    // Turn decorative PC/CRT monitor cameras back off after their 10 Hz tick frame.
+                    if (phase == 1 && _pcCams != null && _pcCams.Length > 0)
+                    {
+                        for (int i = 0; i < _pcCams.Length; i++)
+                        {
+                            Camera c = _pcCams[i];
+                            if (c != null && c.enabled) c.enabled = false;
+                        }
+                    }
+                    return;
+                }
+                if (_ekgCam == null && (_scanCounter++ & 15) == 0)
+                    Rescan();
+                SyncOnce();
+            }
+
+            void SyncOnce()
+            {
+                if (_killedCams != null)
+                {
+                    for (int i = 0; i < _killedCams.Length; i++)
+                    {
+                        Camera c = _killedCams[i];
+                        if (c != null && c.enabled) c.enabled = false;
+                    }
+                }
+                if (_ppcBehaviours != null)
+                {
+                    for (int i = 0; i < _ppcBehaviours.Length; i++)
+                    {
+                        Behaviour b = _ppcBehaviours[i];
+                        if (b != null && b.enabled) b.enabled = false;
+                    }
+                }
+                if (_pcCams != null && _pcCams.Length > 0)
+                {
+                    // Render decorative in-world CRT/TV monitor cameras at 10 Hz (every 6th frame).
+                    bool tick = !_covered && (Frame % 6) == 0;
+                    for (int i = 0; i < _pcCams.Length; i++)
+                    {
+                        Camera c = _pcCams[i];
+                        if (c == null) continue;
+                        if (c.enabled != tick) c.enabled = tick;
+                    }
+                }
+            }
+        }
+
+        public static void FinishVitaSetup(Behaviour self, bool enemyWalk)
+        {
+            if (!IsVita() || self == null) return;
+            if (enemyWalk)
+            {
+                // Start has reset both feet, their weights and the IKwalk flag.
+                if (ReadEnvInt("RADICAL_GAME_VITA_ENEMY_IK", 0) != 0) return;
+                Type enemy = FindGameType("EnemyController");
+                if (enemy == null || !HasEnemyParent(self.transform, enemy)) return;
+            }
+            self.enabled = false;
+        }
+
+        static bool HasEnemyParent(Transform tr, Type enemy)
+        {
+            for (Transform p = tr; p != null; p = p.parent)
+                if (p.GetComponent(enemy) != null) return true;
+            return false;
+        }
+
+        public static void SetSlidePosition(Transform panel, Vector3 next, Vector3 previous)
+        {
+            if (!IsVita() || previous.x != next.x || previous.y != next.y || previous.z != next.z)
+                panel.localPosition = next;
+        }
+
+        public static void PassthroughAndDisable(Behaviour self, RenderTexture src, RenderTexture dst)
+        {
+            if (src != null) Graphics.Blit(src, dst);
+            if (self != null && self.enabled) self.enabled = false;
+        }
+
+        static int s_Frame = -1;
+        static int Frame { get { return s_Frame < 0 ? Time.frameCount : s_Frame; } }
+
+        public static bool ShouldSkipPeriodic(int period)
+        {
+            return IsVita() && (Frame % period) != 0;
+        }
+
+        struct Sight
+        {
+            public int id, frame;
+            public bool visible, valid;
+        }
+        static readonly Sight[] s_Sight = new Sight[128];
+
+        // Collisions only evict a result. Never use a different enemy's sight.
+        public static bool TrySight(int id, out bool visible)
+        {
+            Sight entry = s_Sight[id & (s_Sight.Length - 1)];
+            int frame = Frame;
+            visible = entry.visible;
+            return entry.valid && entry.id == id && (uint)(frame - entry.frame) < 4 &&
+                   (frame == entry.frame || ((frame + id) & 3) != 0);
+        }
+
+        public static bool StoreSight(bool visible, int id)
+        {
+            if (id == 0) return visible;
+            s_Sight[id & (s_Sight.Length - 1)] =
+                new Sight { id = id, frame = Frame, visible = visible, valid = true };
+            return visible;
+        }
+
+        public static void ForgetSight(int id)
+        {
+            int slot = id & (s_Sight.Length - 1);
+            if (s_Sight[slot].id == id) s_Sight[slot].valid = false;
+            if (s_StopBox[slot].id == id) s_StopBox[slot].valid = false;
+        }
+
+        struct StopBox
+        {
+            public int id, frame;
+            public Vector3 center;
+            public bool blocked, valid;
+        }
+        static readonly StopBox[] s_StopBox = new StopBox[128];
+
+        // Stagger EnemyController::Movement's 6.4m cube stopping BoxCast to 1/3 frames per enemy
+        // on Vita while the enemy has moved <= 0.20 m since its last cast. Exact pass-through on PC.
+        public static bool TryStopBoxCast(int id, Vector3 center, out bool blocked)
+        {
+            StopBox entry = s_StopBox[id & (s_StopBox.Length - 1)];
+            int frame = Frame;
+            blocked = entry.blocked;
+            return id != 0 && entry.valid && entry.id == id && (uint)(frame - entry.frame) < 3u &&
+                   (frame == entry.frame || ((frame + id) % 3) != 0) &&
+                   (center - entry.center).sqrMagnitude <= 0.04f;
+        }
+
+        public static bool StoreStopBoxCast(bool blocked, int id, Vector3 center)
+        {
+            if (id != 0)
+                s_StopBox[id & (s_StopBox.Length - 1)] =
+                    new StopBox { id = id, frame = Frame, center = center, blocked = blocked, valid = true };
+            return blocked;
+        }
+
+        struct DuplicateBarsCache
+        {
+            public Transform[] Key;
+            public float[] BarY;
+            public float[] GhostY;
+        }
+        static readonly DuplicateBarsCache[] s_DupBarsCache = new DuplicateBarsCache[4];
+        static int s_DupBarsNext;
+
+        static DuplicateBarsCache GetOrCreateDupBarsCache(Transform[] bars, int n)
+        {
+            for (int i = 0; i < s_DupBarsCache.Length; i++)
+            {
+                if (ReferenceEquals(s_DupBarsCache[i].Key, bars) &&
+                    s_DupBarsCache[i].BarY != null && s_DupBarsCache[i].BarY.Length >= n)
+                    return s_DupBarsCache[i];
+            }
+            var entry = new DuplicateBarsCache
+            {
+                Key = bars,
+                BarY = new float[n],
+                GhostY = new float[n],
+            };
+            for (int i = 0; i < n; i++)
+            {
+                entry.BarY[i] = float.NaN;
+                entry.GhostY[i] = float.NaN;
+            }
+            int slot = s_DupBarsNext++ & (s_DupBarsCache.Length - 1);
+            s_DupBarsCache[slot] = entry;
+            return entry;
+        }
+
+        // Single-pass, dirty-checked replacement for DuplicateBars::Update on Vita when the radio
+        // spectrum is visible. Skips completely if the bar hierarchy is inactive; otherwise caches
+        // last written bar/ghost Y scales per array so only src.localScale is read (1 icall/bar
+        // instead of 3) and unchanged Transform.localScale writes are skipped.
+        public static void UpdateDuplicateBars(Transform[] bars, Transform[] ghosts, Transform[] sourceBars,
+                                               float scale, float ghostSpeed)
+        {
+            if (bars == null || ghosts == null || sourceBars == null) return;
+            int n = bars.Length;
+            if (ghosts.Length < n) n = ghosts.Length;
+            if (sourceBars.Length < n) n = sourceBars.Length;
+            if (n <= 0) return;
+            for (int i = 0; i < n; i++)
+            {
+                if (bars[i] != null)
+                {
+                    if (!bars[i].gameObject.activeInHierarchy) return;
+                    break;
+                }
+            }
+            DuplicateBarsCache cache = GetOrCreateDupBarsCache(bars, n);
+            float[] barCache = cache.BarY;
+            float[] ghostCache = cache.GhostY;
+            float step = ghostSpeed * Time.unscaledDeltaTime;
+            float decay = step > 0f ? step : 0f;
+            for (int i = 0; i < n; i++)
+            {
+                Transform bar = bars[i];
+                Transform ghost = ghosts[i];
+                Transform src = sourceBars[i];
+                if (bar == null || ghost == null || src == null) continue;
+                float barY = src.localScale.y * scale;
+                float prevBarY = barCache[i];
+                if (prevBarY != barY)
+                {
+                    bar.localScale = new Vector3(1f, barY, 1f);
+                    barCache[i] = barY;
+                }
+                float curGhostY = ghostCache[i];
+                if (float.IsNaN(curGhostY))
+                {
+                    curGhostY = ghost.localScale.y;
+                    ghostCache[i] = curGhostY;
+                }
+                float nextGhostY = curGhostY < barY
+                    ? barY
+                    : (step >= 0f && curGhostY - barY <= step ? barY : curGhostY - decay);
+                if (curGhostY != nextGhostY)
+                {
+                    ghost.localScale = new Vector3(1f, nextGhostY, 1f);
+                    ghostCache[i] = nextGhostY;
+                }
+            }
+        }
+
+        // Per-frame cached Time.deltaTime for hot Vita scripts (avoids repeated icalls in a frame).
+        static int s_DtFrame = -1;
+        static float s_DtValue;
+
+        public static float CachedDeltaTime()
+        {
+            int frame = Frame;
+            if (s_DtFrame != frame)
+            {
+                s_DtFrame = frame;
+                s_DtValue = Time.deltaTime;
+            }
+            return s_DtValue;
+        }
+
+        // Per-instance staggered periodic skip on Vita (spreads work evenly across `period` frames).
+        public static bool ShouldSkipStaggered(int instanceId, int period)
+        {
+            if (!IsVita() || period <= 1) return false;
+            return ((Frame + instanceId) % period) != 0;
+        }
+
+        // Per-frame Transform.position cache for shared targets (e.g. AudioDistanceBased::player).
+        static int s_CachedPosFrame = -1;
+        static Transform s_CachedPosTr;
+        static Vector3 s_CachedPosVal;
+
+        public static Vector3 GetCachedTransformPos(Transform tr)
+        {
+            if (tr == null) return Vector3.zero;
+            int frame = Frame;
+            if (s_CachedPosFrame == frame && ReferenceEquals(s_CachedPosTr, tr))
+                return s_CachedPosVal;
+            Vector3 p = tr.position;
+            s_CachedPosFrame = frame;
+            s_CachedPosTr = tr;
+            s_CachedPosVal = p;
+            return p;
+        }
+
+        // Cached Transform.localPosition.y = 0 snap for EnemyController::UpdateDataBlock.
+        // Replaces 3x get_transform() + 2x get_localPosition() + unconditional set_localPosition()
+        // with 1 cached Transform + 1 get_localPosition() + dirty-checked write.
+        public static void SnapLocalYZero(ref Transform cachedTr, Component self)
+        {
+            Transform tr = cachedTr;
+            if (tr == null)
+            {
+                if (self == null) return;
+                tr = self.transform;
+                cachedTr = tr;
+            }
+            Vector3 lp = tr.localPosition;
+            if (lp.y != 0f)
+                tr.localPosition = new Vector3(lp.x, 0f, lp.z);
+        }
+
+        // State-cached GameObject.SetActive (0 = unknown, 1 = false, 2 = true) for EnemyController
+        // owned child GameObjects (hurtbox, downedHitbox) to skip redundant SetActive icalls.
+        public static void SetActiveCached(GameObject go, bool active, ref byte state)
+        {
+            byte want = active ? (byte)2 : (byte)1;
+            if (state == want) return;
+            state = want;
+            if (go != null) go.SetActive(active);
+        }
+
+        // State-cached Animator.SetBool(int, bool) (0 = unknown, 1 = false, 2 = true).
+        public static void SetBoolCached(Animator anim, int id, bool value, ref byte state)
+        {
+            byte want = value ? (byte)2 : (byte)1;
+            if (state == want) return;
+            state = want;
+            if (anim != null) anim.SetBool(id, value);
+        }
+
+        // Dirty-check for AraNestLidUndistort::Update: returns true if reference.localRotation
+        // is bit-identical to the last observed rotation (skipping eulerAngles + set_localScale).
+        public static bool IsLocalRotUnchanged(ref byte valid, ref Quaternion lastRot, Transform reference)
+        {
+            if (reference == null) return false;
+            Quaternion q = reference.localRotation;
+            if (valid != 0 && q.x == lastRot.x && q.y == lastRot.y && q.z == lastRot.z && q.w == lastRot.w)
+                return true;
+            valid = 1;
+            lastRot = q;
+            return false;
+        }
+
+        // Dirty-check for AudioDistanceBased::Update FMOD parameter writes (tolerance 1e-4f).
+        public static bool IsFloatUnchanged(ref byte sent, ref float lastVal, float nextVal)
+        {
+            if (sent != 0 && Math.Abs(nextVal - lastVal) <= 1e-4f)
+                return true;
+            sent = 1;
+            lastVal = nextVal;
+            return false;
+        }
+
+        // Dirty-check for AudioDistanceBased::Update AudioSource.volume writes (tolerance 1e-4f).
+        public static void SetAudioVolumeCached(AudioSource src, float nextVal, ref byte sent, ref float lastVal)
+        {
+            if (sent != 0 && Math.Abs(nextVal - lastVal) <= 1e-4f)
+                return;
+            sent = 1;
+            lastVal = nextVal;
+            if (src != null) src.volume = nextVal;
+        }
+
+        // Pure-managed ZXY Euler delta quaternion matching UnityEngine.Quaternion.Euler(x, y, z)
+        // in degrees, with fast single-axis paths (1 sin + 1 cos, 0 native FromEulerRad icalls).
+        const float Deg2RadHalf = 0.008726646259971648f; // (pi / 180) * 0.5
+
+        public static Quaternion EulerDegToQuaternion(float ex, float ey, float ez)
+        {
+            bool nx = ex != 0f, ny = ey != 0f, nz = ez != 0f;
+            if (ny && !nx && !nz)
+            {
+                float a = ey * Deg2RadHalf;
+                return new Quaternion(0f, (float)Math.Sin(a), 0f, (float)Math.Cos(a));
+            }
+            if (nz && !nx && !ny)
+            {
+                float a = ez * Deg2RadHalf;
+                return new Quaternion(0f, 0f, (float)Math.Sin(a), (float)Math.Cos(a));
+            }
+            if (nx && !ny && !nz)
+            {
+                float a = ex * Deg2RadHalf;
+                return new Quaternion((float)Math.Sin(a), 0f, 0f, (float)Math.Cos(a));
+            }
+            // Unity's Euler order is Z, then X, then Y: q = qY * qX * qZ
+            float hx = ex * Deg2RadHalf;
+            float hy = ey * Deg2RadHalf;
+            float hz = ez * Deg2RadHalf;
+            float sx = (float)Math.Sin(hx), cx = (float)Math.Cos(hx);
+            float sy = (float)Math.Sin(hy), cy = (float)Math.Cos(hy);
+            float sz = (float)Math.Sin(hz), cz = (float)Math.Cos(hz);
+            return new Quaternion(
+                cy * sx * cz + sy * cx * sz,
+                sy * cx * cz - cy * sx * sz,
+                cy * cx * sz - sy * sx * cz,
+                cy * cx * cz + sy * sx * sz);
+        }
+
+        // Vita replacement for AutoRotate::Update: caches Transform and per-frame deltaTime,
+        // skips zero-rotation instances, and avoids Quaternion.Internal_FromEulerRad_Injected.
+        public static void AutoRotateUpdate(ref Transform cachedTr, Component self, Vector3 rotation, bool world)
+        {
+            if (rotation.x == 0f && rotation.y == 0f && rotation.z == 0f) return;
+            float dt = CachedDeltaTime();
+            if (dt == 0f) return;
+            Transform tr = cachedTr;
+            if (tr == null)
+            {
+                if (self == null) return;
+                tr = self.transform;
+                cachedTr = tr;
+            }
+            Quaternion dq = EulerDegToQuaternion(rotation.x * dt, rotation.y * dt, rotation.z * dt);
+            if (!world)
+                tr.localRotation = tr.localRotation * dq;
+            else
+                tr.rotation = dq * tr.rotation;
+        }
+
+        // Vita replacement for ImprovedAnchor::Update: 1 cached Transform + 1 get_localPosition()
+        // + single dirty-checked set_localPosition() only if a locked axis actually differs.
+        public static void ImprovedAnchorUpdate(ref Transform cachedTr, Component self, Vector3 offset,
+                                                bool lockX, bool lockY, bool lockZ)
+        {
+            if (!lockX && !lockY && !lockZ) return;
+            Transform tr = cachedTr;
+            if (tr == null)
+            {
+                if (self == null) return;
+                tr = self.transform;
+                cachedTr = tr;
+            }
+            Vector3 lp = tr.localPosition;
+            float nx = lockX ? offset.x : lp.x;
+            float ny = lockY ? offset.y : lp.y;
+            float nz = lockZ ? offset.z : lp.z;
+            if (nx != lp.x || ny != lp.y || nz != lp.z)
+                tr.localPosition = new Vector3(nx, ny, nz);
+        }
+
+        // Vita replacement for Anchor::Update: 1 cached Transform + dirty-checked set_localPosition().
+        public static void AnchorUpdate(ref Transform cachedTr, Component self, bool anchored, ref Vector3 anchor)
+        {
+            Transform tr = cachedTr;
+            if (tr == null)
+            {
+                if (self == null) return;
+                tr = self.transform;
+                cachedTr = tr;
+            }
+            Vector3 lp = tr.localPosition;
+            if (!anchored)
+            {
+                anchor = lp;
+            }
+            else if (lp.x != anchor.x || lp.y != anchor.y || lp.z != anchor.z)
+            {
+                tr.localPosition = anchor;
+            }
+        }
+
+        // Dirty-check for FMODUnity.RuntimeManager attachedInstances 3D-attribute updates on Vita.
+        // Returns true when position, rotation, and velocity are unchanged since the last push,
+        // skipping To3DAttributes (forward/up) and EventInstance.set3DAttributes (which dirties FmodInstance).
+        public static bool IsAttachedPoseUnchanged(ref byte valid, ref Vector3 lastPos, ref Quaternion lastRot,
+                                                   ref Vector3 lastVel, Transform tr, Rigidbody rb, Rigidbody2D rb2d)
+        {
+            if (ReferenceEquals(tr, null) || tr == null) return false;
+            Vector3 p = tr.position;
+            Quaternion r = tr.rotation;
+            Vector3 v = Vector3.zero;
+            if (!ReferenceEquals(rb, null) && rb != null)
+            {
+                v = rb.velocity;
+            }
+            else if (!ReferenceEquals(rb2d, null) && rb2d != null)
+            {
+                Vector2 v2 = rb2d.velocity;
+                v = new Vector3(v2.x, v2.y, 0f);
+            }
+            if (valid != 0 &&
+                p.x == lastPos.x && p.y == lastPos.y && p.z == lastPos.z &&
+                r.x == lastRot.x && r.y == lastRot.y && r.z == lastRot.z && r.w == lastRot.w &&
+                v.x == lastVel.x && v.y == lastVel.y && v.z == lastVel.z)
+                return true;
+            valid = 1;
+            lastPos = p;
+            lastRot = r;
+            lastVel = v;
+            return false;
+        }
+
+        // Cached Component.transform getter (checks Unity lifetime so destroyed wrappers refresh cleanly).
+        public static Transform GetCachedTransform(ref Transform cache, Component self)
+        {
+            Transform tr = cache;
+            if (!ReferenceEquals(tr, null) && tr != null) return tr;
+            tr = self.transform;
+            cache = tr;
+            return tr;
+        }
+
+        // Cached GameObject.transform getter for singleton GameObjects (e.g. PlayerState.player).
+        static GameObject s_CachedGo;
+        static Transform s_CachedGoTr;
+
+        public static Transform GetCachedGoTransform(GameObject go)
+        {
+            if (ReferenceEquals(go, null)) return go.transform;
+            Transform tr = s_CachedGoTr;
+            if (ReferenceEquals(go, s_CachedGo) && !ReferenceEquals(tr, null) && tr != null)
+                return tr;
+            tr = go.transform;
+            s_CachedGo = go;
+            s_CachedGoTr = tr;
+            return tr;
+        }
+
+        // Dirty-checked GameObject.SetActive (avoids native SetActive churn when already in desired state).
+        public static void SetActiveIfChanged(GameObject go, bool active)
+        {
+            if (ReferenceEquals(go, null)) { go.SetActive(active); return; }
+            if (go.activeSelf != active) go.SetActive(active);
+        }
+
+        // Dirty-checked Transform.localScale write (avoids transform/physics3d dirtying when unchanged).
+        public static void SetLocalScaleIfChanged(Transform tr, Vector3 scale)
+        {
+            if (ReferenceEquals(tr, null)) { tr.localScale = scale; return; }
+            Vector3 cur = tr.localScale;
+            if (cur.x != scale.x || cur.y != scale.y || cur.z != scale.z)
+                tr.localScale = scale;
+        }
+
+        // Per-instance cached GetInstanceID() preserving bit-exact unchecked (Frame + id) % period parity
+        // across all 2^32 int32 values (including negative IDs, 0, int.MinValue, and int.MaxValue)
+        // using a single non-zero bit-32 sentinel in a long field with 1 icall per instance.
+        public static bool ShouldSkipStaggeredCached(ref long cachedId, UnityEngine.Object self, int period)
+        {
+            if (!IsVita() || period <= 1) return false;
+            long packed = cachedId;
+            if (packed == 0L)
+            {
+                int rawId = !ReferenceEquals(self, null) ? self.GetInstanceID() : 0;
+                packed = ((long)(uint)rawId) | (1L << 32);
+                cachedId = packed;
+            }
+            int id = unchecked((int)(uint)packed);
+            return (unchecked(Frame + id) % period) != 0;
+        }
+
+        // 32-entry open-addressed cache for Collider2D -> Interaction lookups inside Interactor::Update.
+        // Caches only live non-null Interaction references; destroyed objects fail the Unity != null check.
+        struct InterCacheEntry
+        {
+            public Component Key;
+            public Component Value;
+        }
+        static readonly InterCacheEntry[] s_InterCache = new InterCacheEntry[32];
+
+        public static bool TryGetCachedInteraction(Component col, out Component result)
+        {
+            if (!ReferenceEquals(col, null))
+            {
+                int idx = RuntimeHelpers.GetHashCode(col) & 31;
+                if (ReferenceEquals(s_InterCache[idx].Key, col))
+                {
+                    Component v = s_InterCache[idx].Value;
+                    if (!ReferenceEquals(v, null) && v != null)
+                    {
+                        result = v;
+                        return true;
+                    }
+                    s_InterCache[idx].Key = null;
+                    s_InterCache[idx].Value = null;
+                }
+            }
+            result = null;
+            return false;
+        }
+
+        public static void StoreCachedInteraction(Component col, Component value)
+        {
+            if (ReferenceEquals(col, null) || ReferenceEquals(value, null) || value == null) return;
+            int idx = RuntimeHelpers.GetHashCode(col) & 31;
+            s_InterCache[idx].Key = col;
+            s_InterCache[idx].Value = value;
+        }
+
+        static void ClearManagedCaches()
+        {
+            s_CachedGo = null;
+            s_CachedGoTr = null;
+            for (int i = 0; i < s_InterCache.Length; i++)
+            {
+                s_InterCache[i].Key = null;
+                s_InterCache[i].Value = null;
+            }
+            ResetRewiredIdle();
+        }
+
+        static object s_Finder;
+        static int s_FinderFrame;
+        static Vector3 s_FinderPosition;
+
+        public static bool ReuseWallCheck(object finder, Vector3 position)
+        {
+            if (!IsVita()) return false;
+            int frame = Frame;
+            if (ReferenceEquals(finder, s_Finder) && (uint)(frame - s_FinderFrame) < 12 &&
+                (position - s_FinderPosition).sqrMagnitude <= 0.01f) return true;
+            s_Finder = finder;
+            s_FinderFrame = frame;
+            s_FinderPosition = position;
+            return false;
+        }
+
+        static object s_MapRoom, s_MapSet, s_MapFloor, s_Coord;
+        static GameObject s_MapCamera;
+        static int s_MapIndex;
+        static Vector3 s_MapPosition;
+        static float s_CoordX, s_CoordY;
+
+        public static bool MapIdle(int screen, int state, bool noData, GameObject camera,
+                                   UnityEngine.Object room, GameObject set, UnityEngine.Object floor, int index)
+        {
+            if (screen != 0 || state != 3 || noData || camera == null || !camera.activeSelf ||
+                room == null || set == null || floor == null)
+            {
+                s_MapCamera = null;
+                return false;
+            }
+            Vector3 p = camera.transform.position;
+            bool same = ReferenceEquals(camera, s_MapCamera) && ReferenceEquals(room, s_MapRoom) &&
+                        ReferenceEquals(set, s_MapSet) && ReferenceEquals(floor, s_MapFloor) &&
+                        index == s_MapIndex && p.x == s_MapPosition.x && p.y == s_MapPosition.y;
+            s_MapCamera = camera;
+            s_MapRoom = room;
+            s_MapSet = set;
+            s_MapFloor = floor;
+            s_MapIndex = index;
+            s_MapPosition = p;
+            return same;
+        }
+
+        public static bool CoordinatesUnchanged(object label, float x, float y)
+        {
+            if (!IsVita()) return false;
+            if (ReferenceEquals(label, s_Coord) && x == s_CoordX && y == s_CoordY) return true;
+            s_Coord = label;
+            s_CoordX = x;
+            s_CoordY = y;
+            return false;
+        }
+
+        // Keep both clocks per component. Only carry a skipped sample into the
+        // immediately following frame, never across a gap in updates.
+        public static bool HalfRate(ref int pendingFrame, ref float pending, ref float pendingReal,
+                                    ref float dt, ref float real)
+        {
+            int frame = Frame;
+            if ((frame & 1) != 0)
+            {
+                pendingFrame = frame;
+                pending = dt;
+                pendingReal = real;
+                return true;
+            }
+            if (pendingFrame == frame - 1)
+            {
+                dt += pending;
+                real += pendingReal;
+            }
+            pendingFrame = 0;
+            return false;
+        }
+
+        public static bool TrailHidden(Camera camera)
+        {
+            return camera != null && !camera.enabled && camera.name == "EKGCam";
+        }
+
+        public static void FixAtZeroUpdate(Component comp, float targetZ)
+        {
+            if (comp == null) return;
+            Transform tr = comp.transform;
+            Vector3 p = tr.position;
+            float dz = p.z - targetZ;
+            if (dz > 0.0001f || dz < -0.0001f)
+            {
+                p.z = targetZ;
+                tr.position = p;
+            }
+            if (IsVita())
+            {
+                Behaviour b = comp as Behaviour;
+                if (b != null) b.enabled = false;
+            }
+        }
+
+        static string[] s_CachedNoRotNames;
+        static int[] s_CachedNoRotHashes;
+
+        public static bool IsNoRotationPlayerAnim(Animator anim, string[] names)
+        {
+            if (anim == null || names == null || names.Length == 0) return false;
+            if (!object.ReferenceEquals(s_CachedNoRotNames, names))
+            {
+                int[] hashes = new int[names.Length];
+                for (int i = 0; i < names.Length; i++)
+                    hashes[i] = Animator.StringToHash("Base Layer." + names[i]);
+                s_CachedNoRotHashes = hashes;
+                s_CachedNoRotNames = names;
+            }
+            int curHash = anim.GetCurrentAnimatorStateInfo(0).fullPathHash;
+            int[] arr = s_CachedNoRotHashes;
+            for (int i = 0; i < arr.Length; i++)
+                if (arr[i] == curHash) return true;
+            return false;
+        }
+
+        static bool s_BenchInstalled;
+
+        static void TryInstallBenchDriver()
+        {
+            if (s_BenchInstalled) return;
+            s_BenchInstalled = true;
+            string benchScene = Environment.GetEnvironmentVariable("RADICAL_GAME_BENCH_SCENE");
+            if (string.IsNullOrEmpty(benchScene))
+                benchScene = Environment.GetEnvironmentVariable("SIGNALIS_BENCH_SCENE");
+            if (string.IsNullOrEmpty(benchScene)) return;
+            var go = new GameObject("__SignalisBenchDriver");
+            UnityEngine.Object.DontDestroyOnLoad(go);
+            var drv = go.AddComponent<BenchDriverBehaviour>();
+            drv.TargetScene = benchScene;
+            drv.TargetRoom = Environment.GetEnvironmentVariable("RADICAL_GAME_BENCH_ROOM")
+                ?? Environment.GetEnvironmentVariable("SIGNALIS_BENCH_ROOM");
+            if (!string.IsNullOrEmpty(drv.TargetRoom))
+                drv.TargetRoom = drv.TargetRoom.Replace('_', ' ');
+            drv.TargetPos = Environment.GetEnvironmentVariable("RADICAL_GAME_BENCH_POS")
+                ?? Environment.GetEnvironmentVariable("SIGNALIS_BENCH_POS");
+            drv.TargetEnable = Environment.GetEnvironmentVariable("RADICAL_GAME_BENCH_ENABLE");
+            drv.TargetMenu = Environment.GetEnvironmentVariable("RADICAL_GAME_BENCH_MENU");
+        }
+
+        sealed class BenchDriverBehaviour : MonoBehaviour
+        {
+            public string TargetScene;
+            public string TargetRoom;
+            public string TargetPos;
+            public string TargetEnable;
+            public string TargetMenu;
+            bool _loaded;
+            bool _positioned;
+            bool _menuOpened;
+            int _afterLoadFrames;
+            int _afterPosFrames;
+            FieldInfo _hp;
+            FieldInfo _inviTimer;
+            int _protectedFrame = -15;
+            static readonly object FullHealth = 100;
+            static readonly object ProtectionSeconds = 2f;
+
+            // Both HurtElster and HurtElsterHug test inviTimer before damage.
+            // This component exists only for an explicit benchmark scene.
+            void ProtectBenchmarkPlayer()
+            {
+                // Until the Vita monitor starts (and on desktop), protect on every tick.
+                if (s_Frame >= 0 && (uint)(s_Frame - _protectedFrame) < 15) return;
+                if (_hp == null)
+                {
+                    Type state = FindGameType("PlayerState");
+                    if (state == null) return;
+                    _hp = state.GetField("hp", Static);
+                    _inviTimer = state.GetField("inviTimer", Static);
+                }
+                if (_hp != null) _hp.SetValue(null, FullHealth);
+                if (_inviTimer != null) _inviTimer.SetValue(null, ProtectionSeconds);
+                _protectedFrame = s_Frame;
+            }
+
+            void Update()
+            {
+                if (!_loaded)
+                {
+                    // Wait until StartupPC has run its DontDestroyOnLoad setup and switched off StartupPC.
+                    if (Time.frameCount < 15) return;
+                    _loaded = true;
+                    Debug.Log("SIGNALIS_BENCH: loading scene '" + TargetScene + "'");
+                    SceneManager.LoadScene(TargetScene);
+                    return;
+                }
+                if (string.IsNullOrEmpty(TargetScene) ||
+                    !string.Equals(SceneManager.GetActiveScene().name, TargetScene, StringComparison.OrdinalIgnoreCase))
+                    return;
+                ProtectBenchmarkPlayer();
+                if (!_positioned)
+                {
+                    _afterLoadFrames++;
+                    if (_afterLoadFrames < 5) return;
+                    _positioned = true;
+                    PositionInRoom();
+                    return;
+                }
+                if (!_menuOpened && !string.IsNullOrEmpty(TargetMenu))
+                {
+                    _afterPosFrames++;
+                    if (_afterPosFrames < 15) return;
+                    _menuOpened = true;
+                    OpenRequestedMenu(TargetMenu.Trim());
+                }
+            }
+
+            const BindingFlags Instance = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance;
+            const BindingFlags Static = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static;
+
+            static object Read(Component component, string field)
+            {
+                if (component == null) return null;
+                FieldInfo f = component.GetType().GetField(field, Instance);
+                return f != null ? f.GetValue(component) : null;
+            }
+
+            static void Call(Component component, string method)
+            {
+                if (component == null) return;
+                MethodInfo m = component.GetType().GetMethod(method, Instance, null, Type.EmptyTypes, null);
+                if (m != null) m.Invoke(component, null);
+            }
+
+            static int MatchName(string name, string wanted)
+            {
+                if (string.IsNullOrEmpty(name)) return 0;
+                if (string.Equals(name, wanted, StringComparison.OrdinalIgnoreCase)) return 3;
+                name = name.Replace('_', ' ');
+                if (string.Equals(name, wanted, StringComparison.OrdinalIgnoreCase)) return 2;
+                return name.IndexOf(wanted, StringComparison.OrdinalIgnoreCase) >= 0 ? 1 : 0;
+            }
+
+            GameObject FindRoom(out Component room)
+            {
+                // Awake detaches rooms from their original floor. A slash can also be
+                // part of a real room name, so try the whole name before a path suffix.
+                room = null;
+                Type type = FindGameType("Room");
+                string scene = SceneManager.GetActiveScene().name;
+                int slash = TargetRoom.IndexOf('/');
+                string leaf = slash > 0 ? TargetRoom.Substring(slash + 1) : TargetRoom;
+                if (type != null)
+                {
+                    UnityEngine.Object[] rooms = Resources.FindObjectsOfTypeAll(type);
+                    int best = 0;
+                    bool bestByName = false;
+                    for (int i = 0; i < rooms.Length; i++)
+                    {
+                        Component candidate = rooms[i] as Component;
+                        if (candidate == null || candidate.gameObject == null || !candidate.gameObject.scene.IsValid() ||
+                            candidate.gameObject.scene.name != scene) continue;
+                        string name = candidate.gameObject.name;
+                        string label = Read(candidate, "roomName") as string;
+                        int byName = MatchName(name, TargetRoom);
+                        int byLabel = MatchName(label, TargetRoom);
+                        if (slash > 0 && byName == 0 && byLabel == 0)
+                        {
+                            if (MatchName(name, leaf) > 1) byName = 1;
+                            if (MatchName(label, leaf) > 1) byLabel = 1;
+                        }
+                        // Several rooms share a map label. Prefer the GameObject on ties.
+                        int score = Math.Max(byName, byLabel);
+                        if (score == 0 || score < best || (score == best && (bestByName || byName < score))) continue;
+                        best = score;
+                        bestByName = byName == score;
+                        room = candidate;
+                    }
+                    if (room != null) return room.gameObject;
+                }
+
+                // Some benchmark targets are scenery without a Room script.
+                Transform[] all = Resources.FindObjectsOfTypeAll<Transform>();
+                GameObject partial = null;
+                for (int i = 0; i < all.Length; i++)
+                {
+                    Transform tr = all[i];
+                    if (tr == null || tr.gameObject == null || !tr.gameObject.scene.IsValid() ||
+                        tr.gameObject.scene.name != scene) continue;
+                    int match = MatchName(tr.name, TargetRoom);
+                    if (match > 1) return tr.gameObject;
+                    if (slash > 0 && MatchName(tr.name, leaf) > 1)
+                    {
+                        for (Transform p = tr.parent; p != null; p = p.parent)
+                            if (MatchName(p.name, TargetRoom.Substring(0, slash)) > 1) return tr.gameObject;
+                    }
+                    if (match == 1 && partial == null) partial = tr.gameObject;
+                }
+                return partial;
+            }
+
+            static Component FindUnder(GameObject root, string typeName)
+            {
+                Type type = FindGameType(typeName);
+                if (type == null || root == null) return null;
+                foreach (UnityEngine.Object obj in Resources.FindObjectsOfTypeAll(type))
+                {
+                    Component component = obj as Component;
+                    if (component == null) continue;
+                    for (Transform p = component.transform; p != null; p = p.parent)
+                        if (p == root.transform) return component;
+                }
+                return null;
+            }
+
+            static void StopCutscenes(bool roomEntry)
+            {
+                Type type = FindGameType("CutsceneManager");
+                if (type == null) return;
+                foreach (UnityEngine.Object obj in Resources.FindObjectsOfTypeAll(type))
+                {
+                    MonoBehaviour manager = obj as MonoBehaviour;
+                    if (manager == null || !manager.gameObject.activeInHierarchy || Read(manager, "cutscene") == null) continue;
+                    // The scene intro (e.g. Vineta) owns both the delayed dialogue
+                    // and a coroutine enforcing gameState=cutscene. Don't dispatch
+                    // its completion events into a different room. For an intro
+                    // started by EnterRoom, Skip runs the fight setup (Mynah).
+                    if (roomEntry) Call(manager, "Skip");
+                    else Call(manager, "StopAllCoroutines");
+                    manager.gameObject.SetActive(false);
+                    Debug.Log("SIGNALIS_BENCH: stopped cutscene '" + manager.name + "'");
+                }
+            }
+
+            static void ActivateHierarchy(Transform tr)
+            {
+                for (; tr != null; tr = tr.parent)
+                    if (!tr.gameObject.activeSelf) tr.gameObject.SetActive(true);
+            }
+
+            static Vector3 RoomPosition(Component room, GameObject roomGo)
+            {
+                Transform spawn = Read(room, "gotoSpawn") as Transform;
+                Component catcher = Read(room, "cameraCatcher") as Component;
+                if (catcher == null) return spawn != null ? spawn.position : roomGo.transform.position;
+
+                // Room-local views for the combat suite. Entry doors can be a full
+                // screen away from the encounter. Keep Z on the gameplay plane and
+                // let the catcher clamp the view to its authored limits.
+                Vector3 anchor = catcher.transform.position;
+                switch (roomGo.name)
+                {
+                    case "Surgery Mynah": return anchor + new Vector3(12f, -13f, 0f);
+                    case "STCR Dorm (Music Hater)": return anchor + new Vector3(0f, -69f, 0f);
+                    case "STCR/KNCR Dorm": return anchor + new Vector3(30f, 30f, 0f);
+                    case "Combat Room": return anchor + new Vector3(-10f, 0f, 0f);
+                    case "Sacrifice": return anchor + new Vector3(0f, 10f, 0f);
+                    case "Surgery": return anchor + new Vector3(0f, -11f, 0f);
+                    case "Glass Cage Room": return anchor + new Vector3(-13f, -5f, 0f);
+                    case "Arena": return anchor + new Vector3(-9f, -12f, 0f);
+                }
+                // Bounds include off-plane props, effects and disabled enemy meshes.
+                return spawn != null ? spawn.position : anchor;
+            }
+
+            static void LightDarkRoom(GameObject player)
+            {
+                Component flashlight = FindUnder(player, "ElsterFlashLight");
+                GameObject holder = Read(flashlight, "FlashLightHolder") as GameObject;
+                if (holder == null) return;
+                // Direct loading bypasses the pickup. Use the player's light rig
+                // without granting inventory or switching on the enemy detection
+                // cone (its Vector25.Angle is unrecovered). The VLB beam also has
+                // an unrecovered Start, independent of the actual Unity lights.
+                foreach (Behaviour effect in holder.GetComponentsInChildren<Behaviour>(true))
+                    if (effect != null && effect.GetType().FullName == "VLB.VolumetricLightBeam") effect.enabled = false;
+                holder.SetActive(true);
+                Debug.Log("SIGNALIS_BENCH: enabled player flashlight");
+            }
+
+            static void SetPlayState(Type state)
+            {
+                if (state == null) return;
+                FieldInfo gs = state.GetField("gameState", Static);
+                if (gs == null) return;
+                gs.SetValue(null, gs.FieldType.IsEnum ? Enum.ToObject(gs.FieldType, 0) : (object)0);
+            }
+
+            static void Warp(GameObject roomGo, Component room, Vector3 target)
+            {
+                Type state = FindGameType("PlayerState");
+                FieldInfo current = state != null ? state.GetField("currentRoom", Static) : null;
+                Component old = current != null ? (current.GetValue(null) as Component) : null;
+                if (roomGo != null)
+                {
+                    StopCutscenes(false);
+                    ActivateHierarchy(roomGo.transform);
+                }
+                if (room != null && old != room)
+                {
+                    if (old != null)
+                    {
+                        Call(old, "LeaveRoom");
+                        // LeaveRoom normally delays unloading for two seconds. A
+                        // paused benchmark would otherwise keep the old chunk.
+                        MethodInfo setChunk = old.GetType().GetMethod("SetChunkStatus", Instance, null, new Type[] { typeof(bool) }, null);
+                        if (setChunk != null) setChunk.Invoke(old, new object[] { false });
+                    }
+                    // Enter before teleporting, as at a door. EnemyManager.Enter
+                    // tries to reroute nearby patrols, even those with no waypoints.
+                    // EnterRoom enables the chunks, calls OnEnter and registers
+                    // currentRoom before dispatching the room events.
+                    Behaviour catcher = Read(room, "cameraCatcher") as Behaviour;
+                    if (catcher != null) { catcher.gameObject.SetActive(true); catcher.enabled = true; }
+                    Call(room, "EnterRoom");
+                    StopCutscenes(true);
+                    if (current != null && (current.GetValue(null) as Component) != room)
+                        throw new InvalidOperationException("EnterRoom did not select " + roomGo.name);
+                }
+                if (roomGo != null)
+                {
+                    Type subsType = FindGameType("BlackSleekGuiSubs");
+                    MethodInfo cancelDlg = subsType != null ? subsType.GetMethod("CancelDialogue", Static, null, Type.EmptyTypes, null) : null;
+                    if (cancelDlg != null) cancelDlg.Invoke(null, null);
+                    Type barsType = FindGameType("BlackBars");
+                    MethodInfo barsOff = barsType != null ? barsType.GetMethod("Off", Static, null, Type.EmptyTypes, null) : null;
+                    if (barsOff != null) barsOff.Invoke(null, null);
+                    DisableCoveringCutsceneCameras();
+                }
+                SetPlayState(state);
+                FieldInfo camMainF = state != null ? state.GetField("cameraMain", Static) : null;
+                FieldInfo camActiveF = state != null ? state.GetField("cameraActive", Static) : null;
+                Camera main = camMainF != null ? (camMainF.GetValue(null) as Camera) : null;
+                if (main != null)
+                {
+                    if (camActiveF != null) camActiveF.SetValue(null, main);
+                    main.enabled = true;
+                }
+                FieldInfo playerF = state != null ? state.GetField("player", Static) : null;
+                GameObject player = playerF != null ? (playerF.GetValue(null) as GameObject) : null;
+                if (player == null)
+                {
+                    Type pcType = FindGameType("PlayerController8") ?? FindGameType("PlayerControl");
+                    Component controller = pcType != null ? UnityEngine.Object.FindObjectOfType(pcType) as Component : null;
+                    if (controller != null) player = controller.gameObject;
+                }
+                if (player != null)
+                {
+                    Vector3 delta = target - player.transform.position;
+                    player.transform.position = target;
+                    if (room == null && main != null) main.transform.position += delta;
+                    Debug.Log("SIGNALIS_BENCH: moved player '" + player.name + "' to " + target);
+                }
+                if (room != null)
+                {
+                    // Focus moves the pivot used by AngledCamControl. Its child
+                    // Enemy FX camera follows automatically in LateUpdate.
+                    Call(room, "FocusRoom");
+                    if (FindUnder(roomGo, "DarknessInteraction") != null) LightDarkRoom(player);
+                    Component boss = FindUnder(roomGo, "END_Boss");
+                    // Show Falke in her opening stance. Forcing StartBattle here
+                    // calls the unrecovered Vector25.Angle from FaceElster.
+                    if (boss != null) boss.gameObject.SetActive(true);
+                }
+                Type faderType = FindGameType("MainFader");
+                if (main != null && faderType != null) Call(main.GetComponent(faderType), "FadeIn");
+            }
+
+            void PositionInRoom()
+            {
+                try
+                {
+                    Vector3 target = Vector3.zero;
+                    bool hasTarget = false;
+
+                    if (!string.IsNullOrEmpty(TargetPos))
+                    {
+                        string[] parts = TargetPos.Split(',');
+                        float px, py, pz;
+                        if (parts.Length == 3 &&
+                            float.TryParse(parts[0], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out px) &&
+                            float.TryParse(parts[1], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out py) &&
+                            float.TryParse(parts[2], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out pz))
+                        {
+                            target = new Vector3(px, py, pz);
+                            hasTarget = true;
+                        }
+                    }
+
+                    GameObject roomGo = null;
+                    Component room = null;
+                    if (!string.IsNullOrEmpty(TargetRoom))
+                    {
+                        roomGo = FindRoom(out room);
+                        if (roomGo == null)
+                            Debug.Log("SIGNALIS_BENCH: room '" + TargetRoom + "' not found in scene '" + TargetScene + "'");
+                        else if (!hasTarget)
+                        {
+                            target = RoomPosition(room, roomGo);
+                            hasTarget = true;
+                        }
+                    }
+                    if (hasTarget)
+                    {
+                        Warp(roomGo, room, target);
+                        if (roomGo != null)
+                            Debug.Log("SIGNALIS_BENCH: activated room '" + roomGo.name + "' (RoomComp=" + (room != null) + ") at (" +
+                                      target.x.ToString("F1") + "," + target.y.ToString("F1") + "," + target.z.ToString("F1") + ")");
+                    }
+
+                    if (!string.IsNullOrEmpty(TargetEnable))
+                    {
+                        string[] names = TargetEnable.Split(',');
+                        Transform[] all = Resources.FindObjectsOfTypeAll<Transform>();
+                        for (int n = 0; n < names.Length; n++)
+                        {
+                            string want = names[n].Trim();
+                            if (want.Length == 0) continue;
+                            for (int i = 0; i < all.Length; i++)
+                            {
+                                Transform tr = all[i];
+                                if (tr == null || tr.gameObject == null || !tr.gameObject.scene.IsValid()) continue;
+                                if (string.Equals(tr.name, want, StringComparison.OrdinalIgnoreCase) ||
+                                    string.Equals(tr.name.Replace(' ', '_'), want.Replace(' ', '_'), StringComparison.OrdinalIgnoreCase))
+                                {
+                                    ActivateHierarchy(tr);
+                                    Debug.Log("SIGNALIS_BENCH: activated '" + tr.name + "'");
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Debug.Log("SIGNALIS_BENCH: positioning error: " + ex);
+                }
+            }
+
+            static void DisableCoveringCutsceneCameras()
+            {
+                Camera[] cams = Resources.FindObjectsOfTypeAll<Camera>();
+                for (int i = 0; i < cams.Length; i++)
+                {
+                    Camera c = cams[i];
+                    if (c == null || c.gameObject == null || !c.gameObject.scene.IsValid()) continue;
+                    if (!c.enabled || !c.gameObject.activeInHierarchy) continue;
+                    bool isCutsceneCam = c.name == "Camera_full" || c.name == "Camera_1";
+                    if (!isCutsceneCam)
+                    {
+                        for (Transform p = c.transform.parent; p != null; p = p.parent)
+                        {
+                            string pn = p.name;
+                            if (pn.IndexOf("Cutscene", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                string.Equals(pn, "Eye Closeup", StringComparison.OrdinalIgnoreCase))
+                            {
+                                isCutsceneCam = true;
+                                break;
+                            }
+                        }
+                    }
+                    if (isCutsceneCam)
+                    {
+                        c.enabled = false;
+                        Debug.Log("SIGNALIS_BENCH: disabled cutscene camera '" + c.name + "'");
+                    }
+                }
+            }
+
+            void OpenRequestedMenu(string mode)
+            {
+                try
+                {
+                    const BindingFlags statFlags = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static;
+                    const BindingFlags instFlags = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance;
+                    string m = mode.ToLowerInvariant();
+                    if (m == "inventory" || m == "map" || m == "radio")
+                    {
+                        Type psType = FindGameType("PlayerState");
+                        if (psType != null)
+                        {
+                            SetPlayState(psType);
+                            FieldInfo camF = psType.GetField("cameraActive", statFlags);
+                            if (camF != null && camF.GetValue(null) == null)
+                            {
+                                Camera[] cams = Resources.FindObjectsOfTypeAll<Camera>();
+                                for (int i = 0; i < cams.Length; i++)
+                                {
+                                    if (cams[i] != null && cams[i].name == "Main Camera" && cams[i].gameObject.scene.IsValid())
+                                    {
+                                        camF.SetValue(null, cams[i]);
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                        if (m == "radio")
+                        {
+                            Type rmType = FindGameType("RadioManager");
+                            if (rmType != null)
+                            {
+                                FieldInfo modF = rmType.GetField("moduleInstalled", statFlags);
+                                if (modF != null) modF.SetValue(null, true);
+                                FieldInfo tunF = rmType.GetField("tuner", statFlags);
+                                if (tunF != null) tunF.SetValue(null, true);
+                            }
+                        }
+                        Type invType = FindGameType("InventoryBase");
+                        if (invType != null)
+                        {
+                            Component inv = UnityEngine.Object.FindObjectOfType(invType) as Component;
+                            if (inv == null)
+                            {
+                                UnityEngine.Object[] allInv = Resources.FindObjectsOfTypeAll(invType);
+                                for (int i = 0; i < allInv.Length; i++)
+                                {
+                                    Component c = allInv[i] as Component;
+                                    if (c != null && c.gameObject.scene.IsValid()) { inv = c; break; }
+                                }
+                            }
+                            if (inv != null)
+                            {
+                                FieldInfo scrF = invType.GetField("Screen", statFlags);
+                                int scrVal = (m == "map") ? 0 : (m == "radio" ? 2 : 1);
+                                if (scrF != null) scrF.SetValue(null, scrVal);
+                                FieldInfo oldF = invType.GetField("oldState", instFlags);
+                                if (oldF != null && oldF.FieldType == typeof(int)) oldF.SetValue(inv, 0);
+                                MethodInfo tog = invType.GetMethod("ToggleInventory", instFlags, null, Type.EmptyTypes, null);
+                                if (tog != null) tog.Invoke(inv, null);
+                                Debug.Log("SIGNALIS_BENCH: opened menu '" + m + "' (Screen=" + scrVal + ")");
+                                return;
+                            }
+                        }
+                    }
+                    else if (m == "quickradio")
+                    {
+                        Type rmType = FindGameType("RadioManager");
+                        if (rmType != null)
+                        {
+                            // Kolibri can power the tuner even without the module.
+                            // Install the module and tune it for a live spectrum.
+                            FieldInfo modF = rmType.GetField("moduleInstalled", statFlags);
+                            if (modF != null) modF.SetValue(null, true);
+                            FieldInfo qrF = rmType.GetField("quickRadio", statFlags);
+                            if (qrF != null) qrF.SetValue(null, true);
+                            FieldInfo tunF = rmType.GetField("tuner", statFlags);
+                            if (tunF != null) tunF.SetValue(null, true);
+                            FieldInfo instF = rmType.GetField("instance", statFlags);
+                            Component radio = instF != null ? (instF.GetValue(null) as Component) : null;
+                            FieldInfo freqF = rmType.GetField("_frequency", instFlags);
+                            if (radio != null && freqF != null) freqF.SetValue(radio, 100f);
+                            Debug.Log("SIGNALIS_BENCH: opened menu 'quickradio'");
+                            return;
+                        }
+                    }
+                    else if (m == "pause" || m == "options")
+                    {
+                        if (m == "options" && string.Equals(TargetScene, "MainMenu", StringComparison.OrdinalIgnoreCase))
+                        {
+                            Type mmType = FindGameType("NewMainMenu");
+                            Component mm = mmType != null ? (UnityEngine.Object.FindObjectOfType(mmType) as Component) : null;
+                            MethodInfo openOpt = mmType != null ? mmType.GetMethod("openOptions", instFlags, null, Type.EmptyTypes, null) : null;
+                            if (mm != null && openOpt != null)
+                            {
+                                openOpt.Invoke(mm, null);
+                                Debug.Log("SIGNALIS_BENCH: opened MainMenu options");
+                                return;
+                            }
+                        }
+                        Type pmType = FindGameType("PauseMenu");
+                        if (pmType != null)
+                        {
+                            FieldInfo instF = pmType.GetField("instance", statFlags);
+                            Component pm = instF != null ? (instF.GetValue(null) as Component) : null;
+                            if (pm == null) pm = UnityEngine.Object.FindObjectOfType(pmType) as Component;
+                            if (pm != null)
+                            {
+                                MethodInfo setP = pmType.GetMethod("setPause", instFlags, null, new Type[] { typeof(bool) }, null);
+                                if (setP != null) setP.Invoke(pm, new object[] { true });
+                                if (m == "options")
+                                {
+                                    FieldInfo baseF = pmType.GetField("BaseMenu", instFlags);
+                                    FieldInfo optF = pmType.GetField("OptionsMenu", instFlags);
+                                    GameObject baseGo = baseF != null ? (baseF.GetValue(pm) as GameObject) : null;
+                                    GameObject optGo = optF != null ? (optF.GetValue(pm) as GameObject) : null;
+                                    if (baseGo != null) baseGo.SetActive(false);
+                                    if (optGo != null) optGo.SetActive(true);
+                                }
+                                Debug.Log("SIGNALIS_BENCH: opened menu '" + m + "'");
+                                return;
+                            }
+                        }
+                    }
+                    Debug.Log("SIGNALIS_BENCH: could not open menu '" + m + "'");
+                }
+                catch (Exception ex)
+                {
+                    Debug.Log("SIGNALIS_BENCH: open menu '" + mode + "' err: " + ex.Message);
+                }
+            }
+        }
+
+        static void OnSceneLoaded(Scene scene, LoadSceneMode mode)
+        {
+            ClearManagedCaches();
+            if (!IsVita())
+            {
+                // Radical's D3D11 path has no hull/domain stages. LabRoomTest emits
+                // SV_POSITION only in its domain shader. The game ships the same
+                // properties on a vertex/pixel variant. Vita has its own Cg programs.
+                Shader fallback = null;
+                foreach (Material material in Resources.FindObjectsOfTypeAll(typeof(Material)))
+                {
+                    if (material == null) continue;
+                    Shader shader = material.shader;
+                    if (shader == null || shader.name != "Shader Forge/LabRoomTest") continue;
+                    if (fallback == null)
+                    {
+                        fallback = Shader.Find("Shader Forge/LabRoomTestNoTess");
+                        if (fallback == null)
+                        {
+                            Debug.LogWarning("SIGNALIS: LabRoomTestNoTess shader unavailable");
+                            return;
+                        }
+                    }
+                    material.shader = fallback;
+                }
+                return;
+            }
+            Array.Clear(s_Sight, 0, s_Sight.Length);
+            s_MapRoom = s_MapSet = s_MapFloor = s_Coord = s_Finder = null;
+            s_MapCamera = null;
+            ApplyQualitySettings();
+            ApplyLowSpecGameToggles();
+            ForcePlayStationGlyphsAndController();
+            OptimizeScenePostFx(scene.name);
+            EnsureCameraMonitor();
+            if (s_CamMonitor != null) s_CamMonitor.Rescan();
+            ResetDoorGcWatermark();
+        }
+
+        static int ReadEnvInt(string name, int fallback)
+        {
+            string v = Environment.GetEnvironmentVariable(name);
+            int parsed;
+            return !string.IsNullOrEmpty(v) && int.TryParse(v, out parsed) ? parsed : fallback;
+        }
+
+        static void ApplyQualitySettings()
+        {
+            try
+            {
+                EnforceFpsCap();
+                ApplyPixelLightLimit();
+                QualitySettings.shadowDistance = (float)ReadEnvInt("RADICAL_GAME_VITA_SHADOW_DIST", 35);
+                if (!s_ShadowCascadesLookedUp)
+                {
+                    s_ShadowCascadesLookedUp = true;
+                    s_ShadowCascadesProp = typeof(QualitySettings).GetProperty(
+                        "shadowCascades", BindingFlags.Public | BindingFlags.Static);
+                }
+                if (s_ShadowCascadesProp != null && s_ShadowCascadesProp.CanWrite)
+                    s_ShadowCascadesProp.SetValue(null, 0, null);
+            }
+            catch
+            {
+                // Ignore if a stripped player lacks an optional QualitySettings setter.
+            }
+        }
+
+        static int s_PixelLights = 2;
+        static void ApplyPixelLightLimit()
+        {
+            s_PixelLights = Math.Max(0, Math.Min(3, ReadEnvInt("RADICAL_GAME_VITA_PIXEL_LIGHTS", 2)));
+            QualitySettings.pixelLightCount = s_PixelLights;
+        }
+
+        internal static void ApplyLowSpecGameToggles()
+        {
+            try
+            {
+                if (!s_GameTogglesLookedUp)
+                {
+                    s_GameTogglesLookedUp = true;
+                    const BindingFlags statFlags = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static;
+
+                    Type efx = FindGameType("EnemyFXOption");
+                    if (efx != null)
+                    {
+                        s_ComplexEnemyFxField = efx.GetField("ComplexEnemyFX", statFlags);
+                        s_SetEnemyFxMethod = efx.GetMethod("setEnemyFX", statFlags);
+                    }
+
+                    Type fmm = FindGameType("FogMirrorManager");
+                    if (fmm != null)
+                    {
+                        s_FogEnabledField = fmm.GetField("fogEnabled", statFlags);
+                        s_MirrorsEnabledField = fmm.GetField("mirrorsEnabled", statFlags);
+                        s_SetFogMethod = fmm.GetMethod("setFog", statFlags);
+                        s_SetMirrorsMethod = fmm.GetMethod("setMirrors", statFlags);
+                    }
+
+                    Type al = FindGameType("AimLaser");
+                    if (al != null)
+                        s_UseDecalLaserField = al.GetField("useDecalLaser", statFlags);
+
+                    Type sf = FindGameType("SettingsFile");
+                    if (sf != null)
+                    {
+                        s_SettingsVeilField = sf.GetField("veil", statFlags);
+                        s_SettingsFogField = sf.GetField("fog", statFlags);
+                        s_SettingsMirrorField = sf.GetField("mirror", statFlags);
+                        s_SettingsNoiseField = sf.GetField("noise", statFlags);
+                        s_SettingsJtacField = sf.GetField("jtac", statFlags);
+                    }
+
+                    const BindingFlags instFlags = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance;
+                    Type db = FindGameType("DebugButton");
+                    if (db != null)
+                    {
+                        s_DebugButtonType = db;
+                        s_DebugGrainField = db.GetField("grain", statFlags);
+                        s_DebugNoGrainField = db.GetField("nograin", instFlags);
+                        s_DebugToggleGrainMethod = db.GetMethod("ToggleGrain", instFlags);
+                    }
+                }
+
+                // Prevent OptionsMenu.Load() / SaveChanges() from flipping EnemyFX/Fog/Mirrors/Grain/DecalLasers back on.
+                if (s_SettingsVeilField != null) s_SettingsVeilField.SetValue(null, false);
+                if (s_SettingsFogField != null) s_SettingsFogField.SetValue(null, false);
+                if (s_SettingsMirrorField != null) s_SettingsMirrorField.SetValue(null, false);
+                if (s_SettingsNoiseField != null) s_SettingsNoiseField.SetValue(null, false);
+                if (s_SettingsJtacField != null) s_SettingsJtacField.SetValue(null, false);
+
+                // Disable actual film grain controller (DebugButton.grain + live DebugButton instances) so
+                // OptionsMenu.Defaults()/SaveChanges() cannot re-enable NoiseAndGrain or save SettingsFile.noise=true.
+                // Isolate failures per controller and roll back nograin if ToggleGrain() throws mid-call (since
+                // ToggleGrain() flips nograin before touching invFlicker/invVHS/ppb) so subsequent controllers
+                // still run and incomplete controllers remain recoverable on retry.
+                if (s_DebugButtonType != null && s_DebugToggleGrainMethod != null)
+                {
+                    UnityEngine.Object[] dbs = null;
+                    try { dbs = Resources.FindObjectsOfTypeAll(s_DebugButtonType); }
+                    catch { }
+                    if (dbs != null)
+                    {
+                        for (int i = 0; i < dbs.Length; i++)
+                        {
+                            object inst = dbs[i];
+                            if (inst == null) continue;
+                            bool prevNoGrain = false;
+                            try
+                            {
+                                prevNoGrain = s_DebugNoGrainField != null && (bool)s_DebugNoGrainField.GetValue(inst);
+                                if (!prevNoGrain)
+                                    s_DebugToggleGrainMethod.Invoke(inst, null);
+                            }
+                            catch
+                            {
+                                if (!prevNoGrain && s_DebugNoGrainField != null)
+                                {
+                                    try { s_DebugNoGrainField.SetValue(inst, false); }
+                                    catch { }
+                                }
+                            }
+                        }
+                    }
+                }
+                if (s_DebugGrainField != null)
+                    s_DebugGrainField.SetValue(null, false);
+
+                // Disable secondary full-scene Enemy FX Camera pass (Enemy layer renders cleanly on Main Camera).
+                if (s_ComplexEnemyFxField != null)
+                    s_ComplexEnemyFxField.SetValue(null, false);
+                if (s_SetEnemyFxMethod != null)
+                    s_SetEnemyFxMethod.Invoke(null, new object[] { false });
+
+                // Use SIGNALIS's built-in imposter fogs and disable planar mirror Camera.Render() passes.
+                if (s_FogEnabledField != null)
+                    s_FogEnabledField.SetValue(null, false);
+                if (s_MirrorsEnabledField != null)
+                    s_MirrorsEnabledField.SetValue(null, false);
+                if (s_SetFogMethod != null)
+                    s_SetFogMethod.Invoke(null, new object[] { false });
+                if (s_SetMirrorsMethod != null)
+                    s_SetMirrorsMethod.Invoke(null, new object[] { false });
+
+                if (s_UseDecalLaserField != null)
+                    s_UseDecalLaserField.SetValue(null, false);
+            }
+            catch
+            {
+                // Non-fatal if scene managers are not yet instantiated.
+            }
+        }
+
+        static void ForcePlayStationGlyphsAndController()
+        {
+            try
+            {
+                if (!s_GlyphLookedUp)
+                {
+                    s_GlyphLookedUp = true;
+                    const BindingFlags statFlags = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static;
+                    Type ig = FindGameType("InputGlyphs");
+                    if (ig != null)
+                        s_DesiredIconTypeField = ig.GetField("desiredIconType", statFlags);
+                    Type ic = FindGameType("InputControl");
+                    if (ic != null)
+                        s_UsingControllerField = ic.GetField("usingController", statFlags);
+                    Type cce = FindGameType("ControllerConnectEvent");
+                    if (cce != null)
+                        s_ControllerTypeField = cce.GetField("controllerType", statFlags);
+                }
+
+                // InputGlyphs.iconType: xbox = 0, ds = 1 (DualShock / PlayStation glyphs).
+                if (s_DesiredIconTypeField != null)
+                {
+                    object dsVal = Enum.ToObject(s_DesiredIconTypeField.FieldType, 1);
+                    s_DesiredIconTypeField.SetValue(null, dsVal);
+                }
+                if (s_UsingControllerField != null)
+                {
+                    s_UsingControllerField.SetValue(null, true);
+                }
+                // ControllerConnectEvent.ControllerType: Generic = 0, PS4 = 1.
+                if (s_ControllerTypeField != null)
+                {
+                    object ps4Val = s_ControllerTypeField.FieldType.IsEnum
+                        ? Enum.ToObject(s_ControllerTypeField.FieldType, 1)
+                        : (object)1;
+                    s_ControllerTypeField.SetValue(null, ps4Val);
+                }
+            }
+            catch
+            {
+                // Non-fatal if game types are not yet loaded.
+            }
+        }
+
+        static void DisableWaterExtraPasses(Behaviour b, Type t)
+        {
+            if (!s_WaterFieldsLookedUp)
+            {
+                s_WaterFieldsLookedUp = true;
+                const BindingFlags instFlags = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance;
+                s_WaterUseReflection = t.GetField("useReflection", instFlags);
+                s_WaterUseRefractionCam = t.GetField("useRefractionCam", instFlags);
+                s_WaterShowReflection = t.GetField("showReflection", instFlags);
+                s_WaterEnableMask = t.GetField("enableMaskRendering", instFlags);
+                s_WaterEnableShadows = t.GetField("enableShadows", instFlags);
+            }
+            try
+            {
+                if (s_WaterUseReflection != null) s_WaterUseReflection.SetValue(b, false);
+                if (s_WaterUseRefractionCam != null) s_WaterUseRefractionCam.SetValue(b, false);
+                if (s_WaterShowReflection != null) s_WaterShowReflection.SetValue(b, false);
+                if (s_WaterEnableMask != null) s_WaterEnableMask.SetValue(b, false);
+                if (s_WaterEnableShadows != null) s_WaterEnableShadows.SetValue(b, false);
+            }
+            catch
+            {
+            }
+        }
+
+        public static void SyncOverlayEnabled(Behaviour so, float intensity)
+        {
+            if (so == null) return;
+            bool want = intensity > 0.001f;
+            if (so.enabled != want) so.enabled = want;
+        }
+
+        static FieldInfo FindInstanceField(Type t, string name)
+        {
+            const BindingFlags instFlags = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.DeclaredOnly;
+            for (Type cur = t; cur != null; cur = cur.BaseType)
+            {
+                FieldInfo fi = cur.GetField(name, instFlags);
+                if (fi != null) return fi;
+            }
+            return null;
+        }
+
+        static void EnsureOverlayIntensity(Type overlay)
+        {
+            if (s_OverlayIntensityLookedUp) return;
+            s_OverlayIntensityField = FindInstanceField(overlay, "intensity");
+            s_OverlayIntensityLookedUp = true;
+        }
+
+        static void WarnScenePhase(string phase, Exception error)
+        {
+            Debug.LogWarning("SIGNALIS_VITA: " + phase + " failed (" +
+                             (error.InnerException ?? error).GetType().Name + ")");
+        }
+
+        static bool IsMinimapCamera(Transform camera)
+        {
+            Transform parent = camera.parent;
+            if (parent == null) return false;
+            if (parent.name == "Gimbal" && parent.parent != null && parent.parent.name == "CameraPivot")
+                parent = parent.parent;
+            else if (parent.name != "Minimap Preview") return false;
+            return parent.parent != null && parent.parent.name == "Minimap Persistent";
+        }
+
+        static bool TryGetSceneGameObject(Component c, out GameObject go)
+        {
+            if (c == null)
+            {
+                go = null;
+                return false;
+            }
+            go = c.gameObject;
+            return go != null && go.scene.IsValid();
+        }
+
+        static void CollectAndDisablePixelPerfect(Type ppcType, System.Collections.Generic.List<Behaviour> ppcB)
+        {
+            if (ppcType == null) return;
+            const BindingFlags ppcFlags = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance;
+            MethodInfo adj = null;
+            try { adj = ppcType.GetMethod("AdjustSize", ppcFlags, null, Type.EmptyTypes, null); }
+            catch { }
+            UnityEngine.Object[] objs = Resources.FindObjectsOfTypeAll(ppcType);
+            if (objs == null) return;
+            for (int i = 0; i < objs.Length; i++)
+            {
+                Behaviour b = objs[i] as Behaviour;
+                GameObject go;
+                if (!TryGetSceneGameObject(b, out go)) continue;
+                if (adj != null)
+                {
+                    try { adj.Invoke(b, null); }
+                    catch { }
+                }
+                if (b.enabled) b.enabled = false;
+                ppcB.Add(b);
+            }
+        }
+
+        static byte ClassifyBehaviourType(Type t)
+        {
+            byte kind;
+            if (s_BehaviourKindCache.TryGetValue(t, out kind))
+                return kind;
+
+            if (s_BehaviourKindByName == null)
+            {
+                var map = new System.Collections.Generic.Dictionary<string, byte>(
+                    HeavyPostFxTypes.Length + 16, StringComparer.Ordinal);
+                for (int i = 0; i < HeavyPostFxTypes.Length; i++)
+                    map[HeavyPostFxTypes[i]] = KindHeavyPostFx;
+                map["NonCriticalLight"] = KindNonCriticalLight;
+                map["StylizedWater.StylizedWater"] = KindStylizedWater;
+                map["UnityStandardAssets.ImageEffects.ScreenOverlay"] = KindScreenOverlay;
+                map["ch.sycoforge.Decal.EasyDecal"] = KindEasyDecal;
+                map["EnemyNodeTagger"] = KindEnemyNodeTagger;
+                map["VLB.VolumetricLightBeam"] = KindVolumetricLightBeam;
+                map["CustomImageEffect"] = KindCustomImageEffect;
+                map["Pathfinding.AIPath"] = KindAIPath;
+                map["Pathfinding.RVO.RVOSimulator"] = KindRVOSimulator;
+                map["RootMotion.FinalIK.AimIK"] = KindEnemyIk;
+                map["RootMotion.FinalIK.LimbIK"] = KindEnemyIk;
+                s_BehaviourKindByName = map;
+            }
+
+            string fullName = t.FullName;
+            if (string.IsNullOrEmpty(fullName) || !s_BehaviourKindByName.TryGetValue(fullName, out kind))
+                kind = KindIgnore;
+            s_BehaviourKindCache[t] = kind;
+            return kind;
+        }
+
+        static void DisableEnemyIkSolvers(
+            System.Collections.Generic.List<MonoBehaviour> solvers, Type enemy, ref int enemyIkOff)
+        {
+            if (solvers == null) return;
+            for (int i = 0; i < solvers.Count; i++)
+            {
+                MonoBehaviour solver = solvers[i];
+                if (solver == null || !solver.enabled) continue;
+                GameObject go;
+                if (!TryGetSceneGameObject(solver, out go) || !HasEnemyParent(solver.transform, enemy)) continue;
+                solver.enabled = false;
+                enemyIkOff++;
+            }
+        }
+
+        static void DisableEnemyIkTypeFallback(Type solverType, Type enemy, ref int enemyIkOff)
+        {
+            if (solverType == null) return;
+            UnityEngine.Object[] objs = Resources.FindObjectsOfTypeAll(solverType);
+            if (objs == null) return;
+            for (int i = 0; i < objs.Length; i++)
+            {
+                Behaviour solver = objs[i] as Behaviour;
+                if (solver == null || !solver.enabled) continue;
+                GameObject go;
+                if (!TryGetSceneGameObject(solver, out go) || !HasEnemyParent(solver.transform, enemy)) continue;
+                solver.enabled = false;
+                enemyIkOff++;
+            }
+        }
+
+        internal static void OptimizeScenePostFx(string sceneName)
+        {
+            MonoBehaviour[] monoBehaviours = null;
+            System.Collections.Generic.List<MonoBehaviour> ikSolvers = null;
+            int disabledCount = 0;
+            int nclCount = 0;
+            int waterCount = 0;
+            int overlayIdleCount = 0;
+            int bakedDecalCount = 0;
+            int tunedCount = 0;
+            try
+            {
+                // Include inactive room chunks and cutscenes; all target scripts derive from MonoBehaviour.
+                monoBehaviours = Resources.FindObjectsOfTypeAll<MonoBehaviour>();
+                for (int i = 0; i < monoBehaviours.Length; i++)
+                {
+                    MonoBehaviour b = monoBehaviours[i];
+                    if (b == null) continue;
+                    Type t = b.GetType();
+                    byte kind = ClassifyBehaviourType(t);
+                    if (kind == KindIgnore) continue;
+                    if (kind == KindEnemyIk)
+                    {
+                        if (ikSolvers == null) ikSolvers = new System.Collections.Generic.List<MonoBehaviour>();
+                        ikSolvers.Add(b);
+                        continue;
+                    }
+                    GameObject go;
+                    if (!TryGetSceneGameObject(b, out go)) continue;
+
+                    switch (kind)
+                    {
+                        case KindHeavyPostFx:
+                            if (b.enabled)
+                            {
+                                b.enabled = false;
+                                disabledCount++;
+                            }
+                            break;
+
+                        case KindNonCriticalLight:
+                            {
+                                Light l = go.GetComponent<Light>();
+                                if (l != null && l.enabled)
+                                {
+                                    l.enabled = false;
+                                    nclCount++;
+                                }
+                            }
+                            break;
+
+                        case KindStylizedWater:
+                            DisableWaterExtraPasses(b, t);
+                            waterCount++;
+                            break;
+
+                        case KindScreenOverlay:
+                            // The monitor owns Inventory Camera fade transitions.
+                            // NewMainMenu.Start writes EyeFader.so.intensity directly after scene load.
+                            if (go.name == "Inventory Camera") break;
+                            if (sceneName == "MainMenu")
+                            {
+                                Transform bTr = b.transform;
+                                Transform bPar = bTr != null ? bTr.parent : null;
+                                if (bPar != null && bPar.name == "CamPivot") break;
+                            }
+                            try
+                            {
+                                EnsureOverlayIntensity(t);
+                                if (b.enabled && s_OverlayIntensityField != null)
+                                {
+                                    float val = (float)s_OverlayIntensityField.GetValue(b);
+                                    if (val <= 0.001f)
+                                    {
+                                        b.enabled = false;
+                                        overlayIdleCount++;
+                                    }
+                                }
+                            }
+                            catch { }
+                            break;
+
+                        case KindEasyDecal:
+                            try
+                            {
+                                if (!s_EasyDecalBakedLookedUp)
+                                {
+                                    s_EasyDecalBakedLookedUp = true;
+                                    s_EasyDecalBakedField = FindInstanceField(t, "baked");
+                                }
+                                if (b.enabled && s_EasyDecalBakedField != null && (bool)s_EasyDecalBakedField.GetValue(b))
+                                {
+                                    b.enabled = false;
+                                    bakedDecalCount++;
+                                }
+                            }
+                            catch { }
+                            break;
+
+                        case KindEnemyNodeTagger:
+                            try
+                            {
+                                if (!s_EnemyNodeTaggerLookedUp)
+                                {
+                                    s_EnemyNodeTaggerLookedUp = true;
+                                    s_EnemyNodeTaggerCycleField = FindInstanceField(t, "updateCycle");
+                                }
+                                if (s_EnemyNodeTaggerCycleField != null)
+                                {
+                                    s_EnemyNodeTaggerCycleField.SetValue(b, 0.5f);
+                                    tunedCount++;
+                                }
+                            }
+                            catch { }
+                            break;
+
+                        case KindVolumetricLightBeam:
+                            // Keep light cone visuals, prevent VLB.BeamGeometry from silently re-enabling DepthTextureMode.Depth.
+                            try
+                            {
+                                if (!s_VlbDepthBlendLookedUp)
+                                {
+                                    s_VlbDepthBlendLookedUp = true;
+                                    s_VlbDepthBlendField = FindInstanceField(t, "depthBlendDistance");
+                                }
+                                if (s_VlbDepthBlendField != null) s_VlbDepthBlendField.SetValue(b, 0f);
+                            }
+                            catch { }
+                            break;
+
+                        case KindCustomImageEffect:
+                            if (b.enabled && go.name == "PC Camera")
+                            {
+                                b.enabled = false;
+                                disabledCount++;
+                            }
+                            break;
+
+                        case KindAIPath:
+                            try
+                            {
+                                // Note: Pathfinding.AIBase.repathRate is a property (not a field) in A* Pathfinding
+                                // Project, so FindInstanceField returns null (preserving baseline no-op parity).
+                                if (!s_AiPathRepathLookedUp)
+                                {
+                                    s_AiPathRepathLookedUp = true;
+                                    s_AiPathRepathField = FindInstanceField(t, "repathRate");
+                                }
+                                if (s_AiPathRepathField != null && (float)s_AiPathRepathField.GetValue(b) < 0.75f)
+                                {
+                                    s_AiPathRepathField.SetValue(b, 0.75f);
+                                    tunedCount++;
+                                }
+                            }
+                            catch { }
+                            break;
+
+                        case KindRVOSimulator:
+                            try
+                            {
+                                if (!s_RvoSimLookedUp)
+                                {
+                                    s_RvoSimLookedUp = true;
+                                    s_RvoSimFpsField = FindInstanceField(t, "desiredSimulationFPS");
+                                }
+                                if (s_RvoSimFpsField != null)
+                                {
+                                    int curFps = (int)s_RvoSimFpsField.GetValue(b);
+                                    if (curFps > 15)
+                                    {
+                                        s_RvoSimFpsField.SetValue(b, 15);
+                                        tunedCount++;
+                                    }
+                                }
+                            }
+                            catch { }
+                            break;
+                    }
+                }
+            }
+            catch (Exception e) { ikSolvers = null; WarnScenePhase("behaviours", e); }
+
+            // Tighten redundant full-scene cameras, disable empty cameras, and clear DepthTextureMode.
+            int depthCleared = 0;
+            int camsTightened = 0;
+            int camsDisabled = 0;
+            int pointShadowsOff = 0;
+            int rtsTrimmed = 0, enemyIkOff = 0, masksOff = 0;
+            const int kRenderCamLayer = 6;
+            const int kDiagCamLayer = 7;
+            bool mergeVhsUi = ReadEnvInt("RADICAL_GAME_VITA_MERGE_VHS_UI", 1) != 0;
+            Camera diagCam = null;
+            RenderTexture[] allRts = null;
+            try
+            {
+                Camera[] cams = Resources.FindObjectsOfTypeAll<Camera>();
+                RenderTexture mainScreenRt = null;
+                if (mergeVhsUi)
+                {
+                    allRts = Resources.FindObjectsOfTypeAll<RenderTexture>();
+                    for (int ri = 0; ri < allRts.Length; ri++)
+                    {
+                        if (allRts[ri] != null && allRts[ri].name == "MainScreen")
+                        {
+                            mainScreenRt = allRts[ri];
+                            break;
+                        }
+                    }
+                }
+
+                for (int i = 0; i < cams.Length; i++)
+                {
+                    Camera c = cams[i];
+                    GameObject cGo;
+                    if (!TryGetSceneGameObject(c, out cGo)) continue;
+                    if (c.depthTextureMode != DepthTextureMode.None)
+                    {
+                        c.depthTextureMode = DepthTextureMode.None;
+                        depthCleared++;
+                    }
+                    if (c.cullingMask == 0 && c.enabled)
+                    {
+                        c.enabled = false;
+                        camsDisabled++;
+                        continue;
+                    }
+                    string cname = c.name;
+                    Transform ctr = c.transform;
+                    Transform cpar = ctr != null ? ctr.parent : null;
+                    string cparName = cpar != null ? cpar.name : null;
+                    bool isDiagOverlayCam = cname == "UI Overlay Camera" &&
+                                            cparName == "Diag/Effects Camera";
+                    if (cname == "Main Camera")
+                    {
+                        if (mergeVhsUi)
+                        {
+                            c.cullingMask |= (1 << 23);
+                            camsTightened++;
+                        }
+                    }
+                    else if (cname == "Camera" && cparName == "RenderCam")
+                    {
+                        SetTreeLayer(cpar, kRenderCamLayer, ctr);
+                        c.cullingMask = 1 << kRenderCamLayer;
+                        camsTightened++;
+                    }
+                    else if (cname == "Camera" && ctr != null && IsMinimapCamera(ctr))
+                    {
+                        // Both persistent rigs use 0 for the preview quad, labels,
+                        // POIs and indicators, 5 for UI and 23 for room geometry.
+                        // Keep level MinimapPOI objects (19) as well.
+                        c.cullingMask &= 1 | (1 << 5) | (1 << 19) | (1 << 23);
+                        camsTightened++;
+                    }
+                    else if (cname == "Diag/Effects Camera")
+                    {
+                        diagCam = c;
+                        // Move Layer 0 and Layer 23 children (subtitles, Bars, SkippableCutsceneUI, UI Overlay children)
+                        // to Layer 7 so Diag/Effects Camera renders them directly and UI Overlay Camera can be disabled.
+                        int childCount = ctr.childCount;
+                        for (int ci = 0; ci < childCount; ci++)
+                        {
+                            Transform ch = ctr.GetChild(ci);
+                            if (ch == null) continue;
+                            string chName = ch.name;
+                            if (chName == "UI_overlay" && mergeVhsUi)
+                            {
+                                ch.gameObject.SetActive(false);
+                                continue;
+                            }
+                            if (chName == "UI Overlay Camera")
+                            {
+                                int uCount = ch.childCount;
+                                for (int uci = 0; uci < uCount; uci++)
+                                {
+                                    Transform uch = ch.GetChild(uci);
+                                    SetTreeLayerIfLayer(uch, 23, kDiagCamLayer);
+                                    SetTreeLayerIfLayer(uch, 0, kDiagCamLayer);
+                                }
+                                continue;
+                            }
+                            SetTreeLayerIfLayer(ch, 0, kDiagCamLayer);
+                            SetTreeLayerIfLayer(ch, 23, kDiagCamLayer);
+                        }
+                        // UI/PauseMenu (Menu, MenuOptions, cutscenePause) is a sibling of Diag/Effects Camera on Layer 23
+                        // placed directly in front of it; move its Layer 23/0 subtrees to Layer 7 so Pause & Options render!
+                        if (mergeVhsUi && cpar != null)
+                        {
+                            Transform pm = null;
+                            int sibCount = cpar.childCount;
+                            for (int si = 0; si < sibCount; si++)
+                            {
+                                Transform sib = cpar.GetChild(si);
+                                if (sib != null && sib.name == "PauseMenu") { pm = sib; break; }
+                            }
+                            if (pm != null)
+                            {
+                                int pmCount = pm.childCount;
+                                for (int pi = 0; pi < pmCount; pi++)
+                                {
+                                    Transform pch = pm.GetChild(pi);
+                                    if (pch == null || pch.name == "ControlMapper") continue;
+                                    SetTreeLayerIfLayer(pch, 23, kDiagCamLayer);
+                                    SetTreeLayerIfLayer(pch, 0, kDiagCamLayer);
+                                }
+                            }
+                        }
+                        SetCameraClearFlagsDepth(c);
+                        c.cullingMask = (1 << 5) | (1 << kDiagCamLayer);
+                        camsTightened++;
+                    }
+                    else if (isDiagOverlayCam ||
+                             (mergeVhsUi && cname == "VHS UI") ||
+                             cname == "EKGCam" || cname == "DistortionCam" ||
+                             (cname == "UICamera" && cparName == "Kolibri"))
+                    {
+                        if (cname != "EKGCam") c.cullingMask = 0;
+                        c.enabled = false;
+                        camsDisabled++;
+                    }
+                    else if (mergeVhsUi && mainScreenRt != null)
+                    {
+                        RenderTexture tt = c.targetTexture;
+                        if (tt != null && tt.name == "UI Overlay")
+                        {
+                            // In-scene event/puzzle/terminal/result cameras targeting the released "UI Overlay" RT:
+                            // retarget directly onto MainScreen with Depth-only clear so they remain visible.
+                            c.targetTexture = mainScreenRt;
+                            SetCameraClearFlagsDepth(c);
+                            camsTightened++;
+                        }
+                    }
+                }
+            }
+            catch (Exception e) { WarnScenePhase("cameras", e); }
+
+            try
+            {
+                Canvas[] canvases = Resources.FindObjectsOfTypeAll<Canvas>();
+                bool warned = false;
+                for (int i = 0; i < canvases.Length; i++)
+                {
+                    try
+                    {
+                        Canvas canvas = canvases[i];
+                        if (canvas == null) continue;
+                        GameObject go = canvas.gameObject;
+                        if (go == null || !go.scene.IsValid()) continue;
+                        Transform tr = canvas.transform;
+                        if (tr == null) continue;
+                        Camera wc = canvas.worldCamera;
+                        if (wc == null || wc.gameObject == null) continue;
+                        Transform wcTr = wc.transform;
+                        if (wcTr == null) continue;
+                        Transform parent = wcTr.parent;
+                        string wcName = wc.name;
+                        if (wcName == "UI Overlay Camera" && diagCam != null &&
+                            parent != null && parent.name == "Diag/Effects Camera")
+                            canvas.worldCamera = diagCam;
+                        else if (wcName != "Diag/Effects Camera")
+                        {
+                            if (go.layer == 0 && wcName == "Camera" &&
+                                parent != null && parent.name == "RenderCam")
+                                SetTreeLayerIfLayer(tr, 0, kRenderCamLayer);
+                            continue;
+                        }
+                        SetTreeLayerIfLayer(tr, 23, kDiagCamLayer);
+                        SetTreeLayerIfLayer(tr, 0, kDiagCamLayer);
+                    }
+                    catch (Exception e)
+                    {
+                        if (!warned) WarnScenePhase("canvas rebind", e);
+                        warned = true;
+                    }
+                }
+            }
+            catch (Exception e) { WarnScenePhase("canvases", e); }
+
+            try
+            {
+                // Disable point-light shadows (6 passes/light) and short-range decorative spot shadows on Vita.
+                if (ReadEnvInt("RADICAL_GAME_VITA_NO_POINT_SHADOWS", 1) != 0)
+                {
+                    Light[] lights = Resources.FindObjectsOfTypeAll<Light>();
+                    for (int i = 0; i < lights.Length; i++)
+                    {
+                        Light l = lights[i];
+                        if (l == null || l.shadows == LightShadows.None) continue;
+                        LightType lt = l.type;
+                        if (lt != LightType.Point && !(lt == LightType.Spot && l.range <= 32f)) continue;
+                        GameObject lGo;
+                        if (!TryGetSceneGameObject(l, out lGo)) continue;
+                        l.shadows = LightShadows.None;
+                        pointShadowsOff++;
+                    }
+                }
+            }
+            catch (Exception e) { WarnScenePhase("shadows", e); }
+
+            try
+            {
+                Type enemy = FindGameType("EnemyController");
+                if (enemy != null && ReadEnvInt("RADICAL_GAME_VITA_ENEMY_IK", 0) == 0)
+                {
+                    // EnemyProceduralWalk must first run its foot/weight reset.
+                    // Its Start postfix uses the same inactive-safe parent walk.
+                    if (ikSolvers != null)
+                    {
+                        DisableEnemyIkSolvers(ikSolvers, enemy, ref enemyIkOff);
+                    }
+                    else
+                    {
+                        DisableEnemyIkTypeFallback(FindGameType("RootMotion.FinalIK.AimIK"), enemy, ref enemyIkOff);
+                        DisableEnemyIkTypeFallback(FindGameType("RootMotion.FinalIK.LimbIK"), enemy, ref enemyIkOff);
+                    }
+                }
+            }
+            catch (Exception e) { WarnScenePhase("enemy IK", e); }
+
+            try
+            {
+                ParticleSystem[] pss = Resources.FindObjectsOfTypeAll<ParticleSystem>();
+                for (int i = 0; i < pss.Length; i++)
+                {
+                    ParticleSystem ps = pss[i];
+                    if (ps == null) continue;
+                    var main = ps.main;
+                    int maxP = main.maxParticles;
+                    var coll = ps.collision;
+                    bool disableColl = coll.enabled && maxP >= 100;
+                    if (maxP <= 250 && !disableColl) continue;
+                    GameObject psGo;
+                    if (!TryGetSceneGameObject(ps, out psGo)) continue;
+                    if (maxP > 250)
+                    {
+                        int capped = maxP / 5;
+                        if (capped < 64) capped = 64;
+                        if (capped > 250) capped = 250;
+                        main.maxParticles = capped;
+                    }
+                    if (disableColl) coll.enabled = false;
+                }
+            }
+            catch (Exception e) { WarnScenePhase("particles", e); }
+
+            try
+            {
+                // Release unused Enemy FX / UI Overlay RTs and disable MSAA on RenderTextures to save Vita VRAM.
+                RenderTexture[] rts = allRts ?? Resources.FindObjectsOfTypeAll<RenderTexture>();
+                for (int i = 0; i < rts.Length; i++)
+                {
+                    RenderTexture rt = rts[i];
+                    if (rt == null) continue;
+                    string rtName = rt.name;
+                    if (rtName == "Enemy FX" || (mergeVhsUi && rtName == "UI Overlay"))
+                    {
+                        rt.Release();
+                        rtsTrimmed++;
+                    }
+                    else if (rt.antiAliasing > 1)
+                    {
+                        rt.Release();
+                        rt.antiAliasing = 1;
+                        rtsTrimmed++;
+                    }
+                }
+            }
+            catch (Exception e) { WarnScenePhase("render textures", e); }
+
+            try
+            {
+                bool simple = s_ComplexEnemyFxField != null && !(bool)s_ComplexEnemyFxField.GetValue(null);
+                Renderer[] renderers = Resources.FindObjectsOfTypeAll<Renderer>();
+                for (int i = 0; i < renderers.Length; i++)
+                {
+                    Renderer renderer = renderers[i];
+                    if (renderer == null) continue;
+                    string name = renderer.name;
+                    if (string.IsNullOrEmpty(name) || name.Length < 6) continue;
+                    bool isMask = (name.Length == 13 && string.Equals(name, "KLBR_BodyMask", StringComparison.Ordinal)) ||
+                                  (simple && (name.IndexOf("BodyFX", StringComparison.Ordinal) >= 0 ||
+                                              name.IndexOf("ShieldFX", StringComparison.Ordinal) >= 0));
+                    if (!isMask) continue;
+                    if (!renderer.enabled) continue;
+                    GameObject rGo;
+                    if (!TryGetSceneGameObject(renderer, out rGo)) continue;
+                    renderer.enabled = false;
+                    masksOff++;
+                }
+            }
+            catch (Exception e) { WarnScenePhase("enemy masks", e); }
+
+            if (disabledCount > 0 || nclCount > 0 || waterCount > 0 || overlayIdleCount > 0 ||
+                bakedDecalCount > 0 || tunedCount > 0 || depthCleared > 0 || camsTightened > 0 ||
+                camsDisabled > 0 || pointShadowsOff > 0 || rtsTrimmed > 0 || enemyIkOff > 0 || masksOff > 0)
+            {
+                Debug.Log("SIGNALIS_VITA [" + (sceneName ?? "") + "]: disabled " + disabledCount +
+                          " heavy FX, " + overlayIdleCount + " idle ScreenOverlay(s), " +
+                          bakedDecalCount + " baked EasyDecal(s), " + nclCount + " NonCriticalLight(s), " +
+                          waterCount + " water, tuned " + tunedCount + " AI/RVO, cams tightened=" +
+                          camsTightened + " disabled=" + camsDisabled + " depthCleared=" + depthCleared +
+                          " ptShadowsOff=" + pointShadowsOff + " enemyIkOff=" + enemyIkOff +
+                          " masksOff=" + masksOff + " rtsTrim=" + rtsTrimmed);
+            }
+        }
+
+        static void SetCameraClearFlagsDepth(Camera c)
+        {
+            if (c == null) return;
+            try { c.clearFlags = CameraClearFlags.Depth; }
+            catch { }
+        }
+
+        static void SetTreeLayer(Transform root, int layer, Transform skip)
+        {
+            if (root == null || root == skip) return;
+            root.gameObject.layer = layer;
+            int count = root.childCount;
+            for (int i = 0; i < count; i++)
+                SetTreeLayer(root.GetChild(i), layer, skip);
+        }
+
+        static void SetTreeLayerIfLayer(Transform root, int fromLayer, int toLayer)
+        {
+            if (root == null) return;
+            GameObject go = root.gameObject;
+            if (go.layer == fromLayer)
+                go.layer = toLayer;
+            int count = root.childCount;
+            for (int i = 0; i < count; i++)
+                SetTreeLayerIfLayer(root.GetChild(i), fromLayer, toLayer);
+        }
+
+        static Type FindUnityType(string fullName)
+        {
+            return typeof(UnityEngine.Object).Assembly.GetType(fullName, false)
+                ?? Type.GetType(fullName + ", UnityEngine.UIModule", false)
+                ?? Type.GetType(fullName + ", UnityEngine.UI", false);
+        }
+
+        internal static Type FindGameType(string fullName)
+        {
+            return Type.GetType(fullName + ", Assembly-CSharp", false)
+                ?? Type.GetType(fullName + ", Assembly-CSharp-firstpass", false)
+                ?? Type.GetType(fullName, false);
+        }
+
+        // --- PS Vita Rewired Pad Remapping & Rear-Touch L2/R2 ---
+
+        public static string[] GetJoystickNames()
+        {
+            string[] names = UnityEngine.Input.GetJoystickNames();
+            if (names == null || names.Length == 0) return names;
+            for (int i = 0; i < names.Length; i++)
+            {
+                if (string.Equals(names[i], VitaJoystickName, StringComparison.Ordinal))
+                    names[i] = RewiredXbox360Name;
+            }
+            return names;
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        static bool QueryBackTouchSupported()
+        {
+            return Radical.Input.BackTouchSupported();
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        static int QueryBackTouchCount()
+        {
+            return Radical.Input.BackTouchCount();
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        static bool QueryBackTouch(int index, out int fingerId, out float x, out float y, out int phase)
+        {
+            return Radical.Input.GetBackTouch(index, out fingerId, out x, out y, out phase);
+        }
+
+        public static int RearDeadzoneStepCount
+        {
+            get { return s_RearDeadzoneSteps.Length; }
+        }
+
+        public static int GetRearDeadzoneStep()
+        {
+            return s_RearDeadzoneStep;
+        }
+
+        public static int GetRearDeadzonePercent()
+        {
+            return s_RearDeadzonePct;
+        }
+
+        public static string FormatRearDeadzoneStep(int step)
+        {
+            if (step < 0) step = 0;
+            if (step >= s_RearDeadzoneSteps.Length) step = s_RearDeadzoneSteps.Length - 1;
+            int pct = s_RearDeadzoneSteps[step];
+            return pct < 0 ? "OFF" : (pct.ToString() + "%");
+        }
+
+        public static float StepToSliderNormalized(int step)
+        {
+            if (step <= 0) return 0f;
+            int last = s_RearDeadzoneSteps.Length - 1;
+            if (step >= last) return 1f;
+            return (float)step / (float)last;
+        }
+
+        public static int PercentToRearDeadzoneStep(int pct)
+        {
+            if (pct <= 0) return 0; // Off
+            int bestStep = DefaultRearDeadzoneStep;
+            int bestDiff = int.MaxValue;
+            for (int i = 1; i < s_RearDeadzoneSteps.Length; i++)
+            {
+                int diff = Math.Abs(s_RearDeadzoneSteps[i] - pct);
+                if (diff < bestDiff)
+                {
+                    bestDiff = diff;
+                    bestStep = i;
+                }
+            }
+            return bestStep;
+        }
+
+        public static void SetRearDeadzoneStep(int step, bool persist)
+        {
+            if (step < 0) step = 0;
+            if (step >= s_RearDeadzoneSteps.Length) step = s_RearDeadzoneSteps.Length - 1;
+            s_RearDeadzoneStep = step;
+            s_RearDeadzonePct = s_RearDeadzoneSteps[step];
+            if (s_RearDeadzonePct < 0)
+            {
+                s_ValidLeftFingerMask = 0u;
+                s_ValidRightFingerMask = 0u;
+                s_RearL2 = false;
+                s_RearR2 = false;
+            }
+            if (persist)
+            {
+                try
+                {
+                    int persisted = PlayerPrefs.HasKey(RearDeadzonePrefKey)
+                        ? PlayerPrefs.GetInt(RearDeadzonePrefKey, s_RearDeadzoneSteps[DefaultRearDeadzoneStep])
+                        : s_RearDeadzoneSteps[DefaultRearDeadzoneStep];
+                    if (persisted != s_RearDeadzonePct)
+                    {
+                        PlayerPrefs.SetInt(RearDeadzonePrefKey, s_RearDeadzonePct);
+                        PlayerPrefs.Save();
+                    }
+                }
+                catch { }
+            }
+        }
+
+        public static void ReloadRearDeadzoneFromPrefs()
+        {
+            int pct = s_RearDeadzoneSteps[DefaultRearDeadzoneStep];
+            try
+            {
+                if (PlayerPrefs.HasKey(RearDeadzonePrefKey))
+                    pct = PlayerPrefs.GetInt(RearDeadzonePrefKey, pct);
+            }
+            catch { pct = s_RearDeadzoneSteps[DefaultRearDeadzoneStep]; }
+            SetRearDeadzoneStep(PercentToRearDeadzoneStep(pct), false);
+        }
+
+        public static void ResetRearDeadzoneDefault(bool persist)
+        {
+            SetRearDeadzoneStep(DefaultRearDeadzoneStep, persist);
+        }
+
+        static int s_RebindSuppressMask;
+
+        public static void SetRebindMenuOpen(bool open)
+        {
+            s_RebindMenuOpen = open;
+            if (!open)
+            {
+                s_RebindListening = false;
+                s_RebindSuppressMask = 0;
+            }
+        }
+
+        public static void SetRebindListening(bool listening)
+        {
+            s_RebindListening = listening;
+            if (listening)
+            {
+                PollBackTouch();
+                PollFrontTouch();
+                s_RebindSuppressMask =
+                    (s_RearL2 ? 1 : 0) |
+                    (s_RearR2 ? 2 : 0) |
+                    (s_FrontL ? 4 : 0) |
+                    (s_FrontR ? 8 : 0);
+                s_VitaRewiredSettle = 3;
+            }
+            else
+            {
+                s_RebindSuppressMask = 0;
+            }
+        }
+
+        public static bool IsRebindListening()
+        {
+            return s_RebindListening;
+        }
+
+        // True when all 4 Vita touch zones (Rear L/R + Front L/R) are released, so arming
+        // Rewired.InputMapper captures a neutral 0 baseline and never binds on release.
+        public static bool AreVitaTouchZonesNeutral()
+        {
+            if (!IsVita()) return true;
+            PollBackTouch();
+            if (s_RearL2 || s_RearR2) return false;
+            PollFrontTouch();
+            if (s_FrontL || s_FrontR) return false;
+            return true;
+        }
+
+        static bool EffectiveRearL2()
+        {
+            if ((s_RebindSuppressMask & 1) != 0)
+            {
+                if (!s_RearL2) s_RebindSuppressMask &= ~1;
+                return false;
+            }
+            return s_RearL2;
+        }
+
+        static bool EffectiveRearR2()
+        {
+            if ((s_RebindSuppressMask & 2) != 0)
+            {
+                if (!s_RearR2) s_RebindSuppressMask &= ~2;
+                return false;
+            }
+            return s_RearR2;
+        }
+
+        static bool EffectiveFrontL()
+        {
+            if ((s_RebindSuppressMask & 4) != 0)
+            {
+                if (!s_FrontL) s_RebindSuppressMask &= ~4;
+                return false;
+            }
+            return s_FrontL;
+        }
+
+        static bool EffectiveFrontR()
+        {
+            if ((s_RebindSuppressMask & 8) != 0)
+            {
+                if (!s_FrontR) s_RebindSuppressMask &= ~8;
+                return false;
+            }
+            return s_FrontR;
+        }
+
+        internal static void SetNonRebindMenuOpenForTest(bool open)
+        {
+            s_NonRebindMenuOpen = open;
+        }
+
+        internal static void SetTouchStateForTest(bool rearL, bool rearR, bool frontL, bool frontR)
+        {
+            int f = Time.frameCount;
+            s_BackTouchFrame = f;
+            s_FrontTouchFrame = f;
+            s_RearL2 = rearL;
+            s_RearR2 = rearR;
+            s_FrontL = frontL;
+            s_FrontR = frontR;
+        }
+
+        static void PollBackTouch()
+        {
+            int frame = Time.frameCount;
+            if (s_BackTouchFrame == frame) return;
+            if (s_BackTouchFrame >= 0 && frame != s_BackTouchFrame + 1)
+            {
+                s_ValidLeftFingerMask = 0u;
+                s_ValidRightFingerMask = 0u;
+            }
+            s_BackTouchFrame = frame;
+
+            if (!s_BackTouchAvailable || s_RearDeadzonePct < 0)
+            {
+                s_ValidLeftFingerMask = 0u;
+                s_ValidRightFingerMask = 0u;
+                s_RearL2 = false;
+                s_RearR2 = false;
+                return;
+            }
+
+            try
+            {
+                if (!s_BackTouchSupportChecked)
+                {
+                    s_BackTouchSupportChecked = true;
+                    s_BackTouchSupported = QueryBackTouchSupported();
+                }
+                if (!s_BackTouchSupported)
+                {
+                    s_ValidLeftFingerMask = 0u;
+                    s_ValidRightFingerMask = 0u;
+                    s_RearL2 = false;
+                    s_RearR2 = false;
+                    return;
+                }
+                int count = QueryBackTouchCount();
+                if (count <= 0)
+                {
+                    s_ValidLeftFingerMask = 0u;
+                    s_ValidRightFingerMask = 0u;
+                    s_RearL2 = false;
+                    s_RearR2 = false;
+                    return;
+                }
+
+                uint seenMask = 0u;
+                for (int i = 0; i < count; i++)
+                {
+                    int fingerId, phase;
+                    float x, y;
+                    if (!QueryBackTouch(i, out fingerId, out x, out y, out phase)) continue;
+                    if ((uint)fingerId >= 32u) continue;
+                    uint bit = 1u << fingerId;
+                    // TouchPhase: 0=Began, 1=Moved, 2=Stationary, 3=Ended, 4=Canceled.
+                    if (phase == 3 || phase == 4)
+                    {
+                        s_ValidLeftFingerMask &= ~bit;
+                        s_ValidRightFingerMask &= ~bit;
+                        continue;
+                    }
+                    seenMask |= bit;
+                    // Grip-slide protection: only a finger whose Began fell inside the active deadzone margin activates L2/R2.
+                    if (phase == 0)
+                    {
+                        float minC = (float)s_RearDeadzonePct * 0.01f;
+                        float maxC = 1f - minC;
+                        bool inside = x >= minC && x <= maxC && y >= minC && y <= maxC;
+                        s_ValidLeftFingerMask &= ~bit;
+                        s_ValidRightFingerMask &= ~bit;
+                        if (inside)
+                        {
+                            if (x < 0.5f) s_ValidLeftFingerMask |= bit;
+                            else s_ValidRightFingerMask |= bit;
+                        }
+                    }
+                }
+                s_ValidLeftFingerMask &= seenMask;
+                s_ValidRightFingerMask &= seenMask;
+                s_RearL2 = s_ValidLeftFingerMask != 0u;
+                s_RearR2 = s_ValidRightFingerMask != 0u;
+            }
+            catch
+            {
+                s_BackTouchAvailable = false;
+                s_ValidLeftFingerMask = 0u;
+                s_ValidRightFingerMask = 0u;
+                s_RearL2 = false;
+                s_RearR2 = false;
+            }
+        }
+
+        // Fast-path raw-axis poller for Rewired's UnityJoystick updater on Vita (1-based joyId).
+        // Polls only the 6 physical Vita axes (0,1,3,4,5,6) plus rear-touch triggers (8,9) instead of looping
+        // across all 29 Unity axes through UnityInputHelper. Returns false when joyId <= 0 (matching stock).
+        // Rewired Vita fast-path state: tracks hardware axis/button changes and 3-frame release settle
+        // so settled-idle frames skip heavy Xbox360 fallback map and CoreInputManager loops with 0 latency.
+        static void PollFrontTouch()
+        {
+            int frame = Time.frameCount;
+            if (s_FrontTouchFrame == frame) return;
+            if (s_FrontTouchFrame >= 0 && frame != s_FrontTouchFrame + 1)
+            {
+                s_ValidFrontLeftMask = 0u;
+                s_ValidFrontRightMask = 0u;
+            }
+            s_FrontTouchFrame = frame;
+
+            // Gate front touch zones in non-rebind menus so taps never trigger while navigating Pause/Options.
+            if (s_NonRebindMenuOpen && !s_RebindListening)
+            {
+                s_ValidFrontLeftMask = 0u;
+                s_ValidFrontRightMask = 0u;
+                s_FrontL = false;
+                s_FrontR = false;
+                return;
+            }
+
+            try
+            {
+                int count = UnityEngine.Input.touchCount;
+                if (count <= 0)
+                {
+                    s_ValidFrontLeftMask = 0u;
+                    s_ValidFrontRightMask = 0u;
+                    s_FrontL = false;
+                    s_FrontR = false;
+                    return;
+                }
+
+                float invW = Screen.width > 0 ? (1f / (float)Screen.width) : (1f / 960f);
+                float invH = Screen.height > 0 ? (1f / (float)Screen.height) : (1f / 544f);
+                uint seenMask = 0u;
+                for (int i = 0; i < count; i++)
+                {
+                    Touch t = UnityEngine.Input.GetTouch(i);
+                    int fid = t.fingerId;
+                    if ((uint)fid >= 32u) continue;
+                    uint bit = 1u << fid;
+                    TouchPhase ph = t.phase;
+                    if (ph == TouchPhase.Ended || ph == TouchPhase.Canceled)
+                    {
+                        s_ValidFrontLeftMask &= ~bit;
+                        s_ValidFrontRightMask &= ~bit;
+                        continue;
+                    }
+                    seenMask |= bit;
+                    if (ph == TouchPhase.Began)
+                    {
+                        Vector2 pos = t.position;
+                        float nx = pos.x * invW;
+                        float ny = pos.y * invH;
+                        bool inside = nx >= FrontTouchMargin && nx <= (1f - FrontTouchMargin) &&
+                                      ny >= FrontTouchMargin && ny <= (1f - FrontTouchMargin);
+                        s_ValidFrontLeftMask &= ~bit;
+                        s_ValidFrontRightMask &= ~bit;
+                        if (inside)
+                        {
+                            if (nx < 0.5f) s_ValidFrontLeftMask |= bit;
+                            else s_ValidFrontRightMask |= bit;
+                        }
+                    }
+                }
+                s_ValidFrontLeftMask &= seenMask;
+                s_ValidFrontRightMask &= seenMask;
+                s_FrontL = s_ValidFrontLeftMask != 0u;
+                s_FrontR = s_ValidFrontRightMask != 0u;
+            }
+            catch
+            {
+                s_ValidFrontLeftMask = 0u;
+                s_ValidFrontRightMask = 0u;
+                s_FrontL = false;
+                s_FrontR = false;
+            }
+        }
+
+        static bool s_VitaJoyInit;
+        static float[] s_VitaJoyRawAxesRef;
+        static ushort s_VitaJoyBtnMask;
+        static int s_VitaRewiredLastFrame = -1;
+        static int s_VitaRewiredSettle = 3;
+        static bool s_VitaRewiredAnyActive = true;
+
+        public static void ResetRewiredIdle()
+        {
+            s_VitaJoyInit = false;
+            s_VitaJoyRawAxesRef = null;
+            s_VitaJoyBtnMask = 0;
+            s_VitaRewiredLastFrame = -1;
+            s_VitaRewiredSettle = 3;
+            s_VitaRewiredAnyActive = true;
+        }
+
+        // Polls Vita's 6 physical axes, rear-touch L2/R2, and 8 physical buttons (Joystick1Button0..7).
+        // Returns bitmask: bit 0 (1) = axis map needs update, bit 1 (2) = button map needs update.
+        // Returns 0 for non-existent joysticks (joyId != 1) or when raw axes and buttons are unchanged.
+        public static int PollVitaJoystickFast(int joyId, float[] rawAxes, bool[] axisCalibrated)
+        {
+            if (joyId != 1 || rawAxes == null || rawAxes.Length < 10) return 0;
+
+            bool first = !s_VitaJoyInit || !ReferenceEquals(s_VitaJoyRawAxesRef, rawAxes);
+            bool axesChanged = first;
+            bool dpadChanged = first;
+            bool anyActive = false;
+
+            for (int k = 0; k < 6; k++)
+            {
+                int idx = s_VitaPhysicalAxisIndices[k];
+                float v = UnityEngine.Input.GetAxis(s_VitaPhysicalAxisNames[k]);
+                if (v != 0f) anyActive = true;
+                if (rawAxes[idx] != v)
+                {
+                    rawAxes[idx] = v;
+                    axesChanged = true;
+                    if (idx == 5 || idx == 6) dpadChanged = true;
+                    if (axisCalibrated != null && idx < axisCalibrated.Length && !axisCalibrated[idx] && v != 0f)
+                        axisCalibrated[idx] = true;
+                }
+            }
+
+            PollBackTouch();
+            bool effRearL = EffectiveRearL2();
+            bool effRearR = EffectiveRearR2();
+            if (effRearL || effRearR) anyActive = true;
+            float l2 = effRearL ? 1f : 0f;
+            if (rawAxes[8] != l2)
+            {
+                rawAxes[8] = l2;
+                axesChanged = true;
+                if (axisCalibrated != null && 8 < axisCalibrated.Length && !axisCalibrated[8] && l2 != 0f)
+                    axisCalibrated[8] = true;
+            }
+            float r2 = effRearR ? 1f : 0f;
+            if (rawAxes[9] != r2)
+            {
+                rawAxes[9] = r2;
+                axesChanged = true;
+                if (axisCalibrated != null && 9 < axisCalibrated.Length && !axisCalibrated[9] && r2 != 0f)
+                    axisCalibrated[9] = true;
+            }
+
+            // Physical Vita buttons 0..7 map to Unity KeyCode.Joystick1Button0..7 (350..357);
+            // Front Touch Left/Right map to Xbox 360 L3/R3 (buttons 8/9), keeping Vita D-pad raw
+            // buttons 8..11 completely isolated (D-pad uses axes 5/6).
+            PollFrontTouch();
+            bool effFrontL = EffectiveFrontL();
+            bool effFrontR = EffectiveFrontR();
+            ushort btnMask = 0;
+            for (int b = 0; b < 8; b++)
+            {
+                if (UnityEngine.Input.GetKey((KeyCode)(350 + b)))
+                    btnMask |= (ushort)(1 << b);
+            }
+            if (effFrontL) btnMask |= (ushort)(1 << 8);
+            if (effFrontR) btnMask |= (ushort)(1 << 9);
+            if (btnMask != 0) anyActive = true;
+            bool btnsChanged = dpadChanged || (btnMask != s_VitaJoyBtnMask);
+
+            s_VitaJoyInit = true;
+            s_VitaJoyRawAxesRef = rawAxes;
+            s_VitaJoyBtnMask = btnMask;
+            s_VitaRewiredLastFrame = Frame;
+            s_VitaRewiredAnyActive = anyActive;
+            if (anyActive || axesChanged || btnsChanged)
+                s_VitaRewiredSettle = 3;
+            else if (s_VitaRewiredSettle > 0)
+                s_VitaRewiredSettle--;
+
+            int flags = 0;
+            if (axesChanged) flags |= 1;
+            if (btnsChanged) flags |= 2;
+            return flags;
+        }
+
+        // True on settled-idle Vita frames (after 3 full settle frames with all axes/buttons/rear-touch idle)
+        // when CoreInputManager::Update only needs ActionData static frame/time sync.
+        public static bool CanSkipIdleRewiredCore(int updateLoop)
+        {
+            return IsVita() && !s_RebindListening && updateLoop == 0 && s_VitaJoyInit &&
+                   s_VitaRewiredLastFrame == Frame && !s_VitaRewiredAnyActive &&
+                   s_VitaRewiredSettle == 0;
+        }
+
+        public static bool PollVitaJoystickRawAxes(int joyId, float[] rawAxes, bool[] axisCalibrated)
+        {
+            if (joyId <= 0) return false;
+            PollVitaJoystickFast(joyId, rawAxes, axisCalibrated);
+            return true;
+        }
+
+        // Fast-path axis hook for Rewired.UnityInputHelper on Vita (0-based joystickIndex, 0-based axisIndex).
+        // Physical Vita axes 0,1 (L-stick), 3,4 (R-stick), 5,6 (D-pad) fall through to Unity Input.
+        // Rear touch left/right halves independently drive Xbox 360 Left/Right Triggers (axes 8 and 9).
+        // Combined axis 2, unused axes (7, 10..28), and non-existent joysticks (joystickIndex != 0) short-circuit to 0f.
+        public static bool TryGetAxis(int joystickIndex, int axisIndex, out float value)
+        {
+            if (!IsVita())
+            {
+                value = 0f;
+                return false;
+            }
+            if (joystickIndex != 0)
+            {
+                value = 0f;
+                return true;
+            }
+            if (axisIndex == 8)
+            {
+                PollBackTouch();
+                value = EffectiveRearL2() ? 1f : 0f;
+                return true;
+            }
+            if (axisIndex == 9)
+            {
+                PollBackTouch();
+                value = EffectiveRearR2() ? 1f : 0f;
+                return true;
+            }
+            if ((uint)axisIndex > 6u || axisIndex == 2)
+            {
+                value = 0f;
+                return true;
+            }
+            value = 0f;
+            return false;
+        }
+
+        // Fast-path button hook for Rewired.UnityInputHelper on Vita (0-based joystickIndex, 0-based buttonIndex).
+        // Physical Vita buttons 0..7 (Cross, Circle, Square, Triangle, L, R, Select, Start) fall through to Unity.
+        // Buttons 8 and 9 drive Xbox 360 L3/R3 from Front Touch Left/Right (blocking Vita D-pad raw buttons 8..11).
+        // Buttons 10+ and unused joystick slots (joystickIndex != 0) short-circuit to false.
+        public static bool TryGetButton(int joystickIndex, int buttonIndex, out bool value)
+        {
+            if (!IsVita())
+            {
+                value = false;
+                return false;
+            }
+            if (joystickIndex != 0)
+            {
+                value = false;
+                return true;
+            }
+            if (buttonIndex == 8)
+            {
+                PollFrontTouch();
+                value = EffectiveFrontL();
+                return true;
+            }
+            if (buttonIndex == 9)
+            {
+                PollFrontTouch();
+                value = EffectiveFrontR();
+                return true;
+            }
+            if ((uint)buttonIndex >= 10u)
+            {
+                value = false;
+                return true;
+            }
+            value = false;
+            return false;
+        }
+    }
+}
+
+// Shared by both platforms. The game pass supplies typed field accessors so
+// this assembly never needs a compile-time reference to Assembly-CSharp.
+namespace Signalis
+{
+    using System.Collections;
+    using System.Collections.Generic;
+
+    public interface IPuzzleData
+    {
+        void ReadPuzzle(PuzzleReader reader);
+    }
+
+    // Keep nested record constructors reachable to the AOT linker. A generic
+    // new T() would go through the incomplete recovered Activator instead.
+    public interface IPuzzleFactory
+    {
+        IPuzzleData NewPuzzleItem();
+    }
+
+    // Binary Odin subset used by the pattern grids, scale and mural. Type
+    // metadata is consumed only to advance the stream, never to load a type.
+    public sealed class PuzzleReader
+    {
+        readonly byte[] data;
+        readonly List<UnityEngine.Object> references;
+        readonly IPuzzleFactory factory;
+        int offset;
+
+        PuzzleReader(byte[] bytes, List<UnityEngine.Object> objects, IPuzzleFactory factory)
+        {
+            data = bytes;
+            references = objects;
+            this.factory = factory;
+        }
+
+        public static bool TryRead(UnityEngine.Object target, byte[] bytes, List<UnityEngine.Object> objects)
+        {
+            IPuzzleData puzzle = target as IPuzzleData;
+            if (puzzle == null) return false;
+            var reader = new PuzzleReader(bytes, objects, puzzle as IPuzzleFactory);
+            puzzle.ReadPuzzle(reader);
+            reader.Check(reader.offset == bytes.Length);
+            return true;
+        }
+
+        void Check(bool valid)
+        {
+            if (!valid) throw new FormatException("Invalid puzzle data at byte " + offset);
+        }
+
+        byte Next()
+        {
+            Check(offset < data.Length);
+            return data[offset++];
+        }
+
+        int Number()
+        {
+            Check(data.Length - offset >= 4);
+            int result = BitConverter.ToInt32(data, offset);
+            offset += 4;
+            return result;
+        }
+
+        string Text()
+        {
+            int width = 1 + Next();
+            int length = Number();
+            Check(width <= 2 && length >= 0 && length <= (data.Length - offset) / width);
+            var chars = new char[length];
+            for (int i = 0; i < length; i++)
+            {
+                int c = Next();
+                if (width == 2) c |= Next() << 8;
+                chars[i] = (char)c;
+            }
+            return new string(chars);
+        }
+
+        void Named(int tag, string name)
+        {
+            Check(Next() == tag && Text() == name);
+        }
+
+        void Node()
+        {
+            int tag = Next();
+            Check(tag == 47 || tag == 48); // inline type name or previous type ID
+            Number();
+            if (tag == 47) Text();
+            Number(); // node ID
+        }
+
+        int Begin(string name)
+        {
+            Named(1, name);
+            Node();
+            Check(Next() == 6);
+            int size = Number();
+            Check(Number() == 0 && size >= 0 && size <= data.Length - offset);
+            return size;
+        }
+
+        void End()
+        {
+            Check(Next() == 7 && Next() == 5);
+        }
+
+        void Grid(string name)
+        {
+            Check(Begin(name) == 9 && ReadText("ranks") == "3|3");
+        }
+
+        UnityEngine.Object Reference()
+        {
+            int index = Number();
+            Check(references != null && (uint)index < (uint)references.Count);
+            return references[index];
+        }
+
+        public bool[,] ReadBits(string name)
+        {
+            Grid(name);
+            var result = new bool[3, 3];
+            for (int i = 0; i < 9; i++)
+            {
+                Check(Next() == 44);
+                result[i / 3, i % 3] = Next() != 0;
+            }
+            End();
+            return result;
+        }
+
+        public MeshRenderer[,] ReadButtons(string name)
+        {
+            Grid(name);
+            var result = new MeshRenderer[3, 3];
+            for (int i = 0; i < 9; i++)
+            {
+                Check(Next() == 12);
+                result[i / 3, i % 3] = (MeshRenderer)Reference();
+            }
+            End();
+            return result;
+        }
+
+        public GameObject[,] ReadLights(string name)
+        {
+            Grid(name);
+            var result = new GameObject[3, 3];
+            for (int i = 0; i < 9; i++)
+            {
+                Check(Next() == 12);
+                result[i / 3, i % 3] = (GameObject)Reference();
+            }
+            End();
+            return result;
+        }
+
+        public T[] ReadArray<T>(string name) where T : class, IPuzzleData
+        {
+            var result = new T[Begin(name)];
+            for (int i = 0; i < result.Length; i++)
+            {
+                Check(Next() == 2);
+                Node();
+                IPuzzleData item = factory.NewPuzzleItem();
+                item.ReadPuzzle(this);
+                Check(Next() == 5);
+                result[i] = (T)item;
+            }
+            End();
+            return result;
+        }
+
+        public List<T> ReadList<T>(string name) where T : class, IPuzzleData
+        {
+            return new List<T>(ReadArray<T>(name));
+        }
+
+        public UnityEngine.Object ReadReference(string name) { Named(11, name); return Reference(); }
+        public string ReadText(string name) { Named(39, name); return Text(); }
+        public int ReadInt(string name) { Named(23, name); return Number(); }
+
+        public float ReadFloat(string name)
+        {
+            Named(31, name);
+            Check(data.Length - offset >= 4);
+            float value = BitConverter.ToSingle(data, offset);
+            offset += 4;
+            return value;
+        }
+    }
+
+    public interface ITrailPoint
+    {
+        TrailSample GetTrailSample();
+    }
+
+    public struct TrailSample
+    {
+        readonly Vector3 position;
+        readonly float created;
+        readonly bool lineBreak;
+
+        public TrailSample(Vector3 position, float created, bool lineBreak)
+        {
+            this.position = position;
+            this.created = created;
+            this.lineBreak = lineBreak;
+        }
+
+        static TrailSample At(ArrayList points, int i)
+        {
+            return ((ITrailPoint)points[i]).GetTrailSample();
+        }
+
+        static Color Tint(Color[] colors, float age)
+        {
+            if (colors == null || colors.Length == 0)
+                return Color.Lerp(Color.white, new Color(0, 0, 0, 0), age);
+            float key = age * (colors.Length - 1);
+            int i = (int)key;
+            return i >= colors.Length - 1 ? colors[colors.Length - 1] : Color.Lerp(colors[i], colors[i + 1], key - i);
+        }
+
+        static float Width(float[] sizes, float age)
+        {
+            if (sizes == null || sizes.Length == 0) return 1f;
+            float key = age * (sizes.Length - 1);
+            int i = (int)key;
+            return i >= sizes.Length - 1 ? sizes[sizes.Length - 1] : Mathf.Lerp(sizes[i], sizes[i + 1], key - i);
+        }
+
+        public static void Rebuild(GameObject owner, Camera camera, ArrayList points, float lifetime,
+                                   Color[] colors, float[] sizes, float uvScale, bool highQuality)
+        {
+            if (owner == null || camera == null || points == null) return;
+            Transform cameraTransform = camera.transform;
+            if (cameraTransform == null) return;
+            MeshFilter filter = owner.GetComponent<MeshFilter>();
+            Mesh mesh = filter != null ? filter.mesh : null;
+            if (mesh == null) return;
+            mesh.Clear();
+            int count = points.Count;
+            if (count < 2) return;
+            var vertices = new Vector3[count * 2];
+            var tint = new Color[vertices.Length];
+            var uv = new Vector2[vertices.Length];
+            var indices = new int[(count - 1) * 6];
+            float now = Time.unscaledTime;
+            Vector3 eye = cameraTransform.position;
+            float length = 0;
+            TrailSample previous = At(points, 0);
+            for (int i = 0; i < count; i++)
+            {
+                TrailSample current = At(points, i);
+                float age = lifetime > 0 ? Mathf.Clamp01((now - current.created) / lifetime) : 1f;
+                Vector3 delta = current.position - previous.position;
+                Vector3 tangent = i == 0 ? current.position - At(points, 1).position : previous.position - current.position;
+                Vector3 side = Vector3.Cross(tangent, eye - current.position).normalized * (0.5f * Width(sizes, age));
+                int v = 2 * i;
+                vertices[v] = current.position + side;
+                vertices[v + 1] = current.position - side;
+                tint[v] = tint[v + 1] = Tint(colors, age);
+                uv[v] = new Vector2(length * uvScale, 0);
+                uv[v + 1] = new Vector2(length * uvScale, 1);
+                if (i > 0 && !previous.lineBreak)
+                {
+                    int j = (i - 1) * 6;
+                    indices[j] = v - 2;
+                    indices[j + 1] = v - 1;
+                    indices[j + 2] = v;
+                    indices[j + 3] = v + 1;
+                    indices[j + 4] = v;
+                    indices[j + 5] = v - 1;
+                    length += highQuality ? delta.magnitude : delta.sqrMagnitude;
+                }
+                previous = current;
+            }
+            mesh.vertices = vertices;
+            mesh.colors = tint;
+            mesh.uv = uv;
+            mesh.triangles = indices;
+        }
+    }
+}

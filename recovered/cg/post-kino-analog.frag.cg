@@ -1,0 +1,40 @@
+// Cleanroom Hidden/Kino/Glitch/Analog 1-pass FP16 scanline jitter & color drift for PS Vita GXM.
+uniform sampler2D _MainTex;
+#ifdef HAS__Time
+uniform float4 _Time;
+#else
+#define _Time float4(0.0, 0.0, 0.0, 0.0)
+#endif
+#ifdef HAS__ScanLineJitter
+uniform float2 _ScanLineJitter;
+#else
+#define _ScanLineJitter float2(0.0, 1.0)
+#endif
+#ifdef HAS__VerticalJump
+uniform float2 _VerticalJump;
+#else
+#define _VerticalJump float2(0.0, 0.0)
+#endif
+#ifdef HAS__HorizontalShake
+uniform float _HorizontalShake;
+#else
+#define _HorizontalShake 0.0
+#endif
+#ifdef HAS__ColorDrift
+uniform float2 _ColorDrift;
+#else
+#define _ColorDrift float2(0.0, 0.0)
+#endif
+
+half4 main(float2 uv : TEXCOORD0) : COLOR {
+    float u = uv.x;
+    float v = uv.y;
+    float jitter = frac(sin(dot(float2(v, _Time.y), float2(12.9898, 78.233))) * 43758.5453) * 2.0 - 1.0;
+    jitter *= step(_ScanLineJitter.y, abs(jitter)) * _ScanLineJitter.x;
+    float jump = lerp(v, frac(v + _VerticalJump.y), _VerticalJump.x);
+    float shake = (frac(sin(_Time.y * 123.45) * 43758.5453) - 0.5) * _HorizontalShake;
+    float drift = sin(jump + _ColorDrift.y) * _ColorDrift.x;
+    half4 src1 = (half4)tex2D(_MainTex, frac(float2(u + jitter + shake, jump)));
+    half4 src2 = (half4)tex2D(_MainTex, frac(float2(u + jitter + shake + drift, jump)));
+    return half4(src1.r, src2.g, src1.b, src1.a);
+}

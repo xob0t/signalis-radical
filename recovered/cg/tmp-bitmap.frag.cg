@@ -1,0 +1,32 @@
+// Cleanroom TextMeshPro/Bitmap FP16 fragment program for PS Vita GXM.
+// Adapted from xob0t/rubinite-radical recovered/cg/tmp-bitmap.frag.cg (MIT, (c) 2026 xob0t).
+uniform sampler2D _MainTex;
+#ifdef HAS__FaceTex_ST
+uniform sampler2D _FaceTex;
+#endif
+#if defined(UNITY_UI_CLIP_RECT) && defined(HAS__ClipRect)
+uniform float4 _ClipRect;
+#endif
+
+half4 main(half4 color : COLOR0, float4 uv : TEXCOORD0, float4 mask : TEXCOORD1) : COLOR {
+    half glyph = (half)tex2D(_MainTex, uv.xy).a;
+#ifdef HAS__FaceTex_ST
+    half3 face = (half3)tex2D(_FaceTex, uv.zw).rgb;
+    half4 col = half4(face * color.rgb, glyph * color.a);
+#else
+    half4 col = half4(color.rgb, glyph * color.a);
+#endif
+#if defined(UNITY_UI_CLIP_RECT) && defined(HAS__ClipRect)
+    float2 m = saturate((_ClipRect.zw - _ClipRect.xy - abs(mask.xy)) * mask.zw);
+    half clipMul = (half)(m.x * m.y);
+#ifdef UNITY_UI_ALPHACLIP
+    clip(col.a * clipMul - half(0.001));
+#endif
+    col.a *= clipMul;
+#else
+#ifdef UNITY_UI_ALPHACLIP
+    clip(col.a - half(0.001));
+#endif
+#endif
+    return col;
+}

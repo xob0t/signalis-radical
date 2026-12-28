@@ -1,0 +1,14 @@
+// Single sample at the world camera resolution. _FogColor.rgb is the
+// peak inscattering, w controls the width of the light shaft.
+uniform sampler2D _MainTex;
+uniform float4 _FogColor;
+
+half4 main(float2 uv : TEXCOORD0) : COLOR {
+    half4 scene = (half4)tex2D(_MainTex, uv);
+    half2 p = (half2)uv - half2(0.5, 0.5);
+    half falloff = saturate(half(1.0) - p.x * p.x * (half)_FogColor.w
+                                         - p.y * p.y * half(1.4));
+    half3 haze = (half3)_FogColor.rgb * (falloff * falloff);
+    scene.rgb += haze * (half(1.0) - scene.rgb);
+    return scene;
+}

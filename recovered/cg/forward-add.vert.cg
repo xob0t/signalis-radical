@@ -1,0 +1,211 @@
+// Cleanroom ForwardAdd vertex program for PS Vita GXM (Point, Spot, Directional).
+// Hoists world-space transform, normal, and unity_WorldToLight projection into the vertex shader.
+// Only same-stage constants can be copied into BUFFER[1]. Keep field order in sync.
+#if (!defined(HAS_glstate_matrix_mvp) && defined(HAS_unity_MatrixVP)) || defined(HAS_unity_FogParams) || defined(HAS__ScreenParams) || defined(HAS__Time)
+struct PerCamera {
+#if !defined(HAS_glstate_matrix_mvp) && defined(HAS_unity_MatrixVP)
+    float4 unity_MatrixVP[4];
+#endif
+#ifdef HAS_unity_FogParams
+    float4 unity_FogParams;
+#endif
+#ifdef HAS__ScreenParams
+    float4 _ScreenParams;
+#endif
+#ifdef HAS__Time
+    float4 _Time;
+#endif
+};
+uniform PerCamera u_PerCamera : BUFFER[1];
+#endif
+
+#ifdef HAS_glstate_matrix_mvp
+uniform float4 glstate_matrix_mvp[4];
+#elif defined(HAS_unity_MatrixVP)
+#define unity_MatrixVP u_PerCamera.unity_MatrixVP
+#else
+// Keep the default-buffer fallback for layouts without a vertex VP.
+uniform float4 unity_MatrixVP[4];
+#endif
+uniform float4 unity_ObjectToWorld[4];
+#ifdef HAS_unity_WorldToObject
+uniform float4 unity_WorldToObject[4];
+#endif
+#ifdef HAS__MainTex_ST
+uniform float4 _MainTex_ST;
+#elif defined(HAS__DetailTex_ST)
+uniform float4 _DetailTex_ST;
+#endif
+// Standard reflects the light position on VS only, other families on PS.
+uniform float4 _WorldSpaceLightPos0;
+#if defined(SPOT) || defined(POINT) || defined(POINT_COOKIE)
+uniform float4 unity_WorldToLight[4];
+#endif
+#if defined(HAS__BreathingSpeed) && defined(HAS__BreatingIntensity)
+uniform float _BreathingSpeed;
+uniform float _BreatingIntensity;
+#endif
+#ifdef HAS__intensity
+uniform float _intensity;
+#endif
+
+#ifndef RADICAL_RIGID_VS
+// Radical GXM skinning. The largest skinned renderer uses 59 three-row poses.
+uniform float4 u_SkinBonesScaled[177] : BUFFER[0];
+
+// Each accepted 3x3 block is orthogonal up to a uniform scale. Its inverse
+// transpose is the block divided by the squared length of its first column.
+// Unused lanes may address an all-zero sparse palette entry.
+float normal_weight(float4 a, float4 b, float4 c) {
+    float3 x = float3(a.x, b.x, c.x);
+    float s2 = dot(x, x);
+    return abs(s2 - 1.0) <= 1e-4 ? 1.0 : 1.0 / max(s2, 1e-6);
+}
+
+void deform(inout float3 p, inout float3 n, float4 indices, float4 weights) {
+    float wsum = dot(weights, float4(1, 1, 1, 1));
+    float4 w = wsum > 1e-6 ? weights / wsum : float4(1, 0, 0, 0);
+    short j = short(3) * (short)indices.x;
+    float4 a = u_SkinBonesScaled[j];
+    float4 b = u_SkinBonesScaled[j + 1];
+    float4 c = u_SkinBonesScaled[j + 2];
+    float4 v = float4(p, 1);
+    float3 pos = float3(dot(a, v), dot(b, v), dot(c, v));
+    float3 normal = float3(dot(a.xyz, n), dot(b.xyz, n), dot(c.xyz, n));
+    // A single influence needs no correction before normalization.
+    if (w.y + w.z + w.w > 0.0) {
+        pos *= w.x;
+        normal *= w.x * normal_weight(a, b, c);
+        for (int k = 1; k < 4; ++k) {
+            j = short(3) * (short)indices[k];
+            a = u_SkinBonesScaled[j];
+            b = u_SkinBonesScaled[j + 1];
+            c = u_SkinBonesScaled[j + 2];
+            pos += w[k] * float3(dot(a, v), dot(b, v), dot(c, v));
+            float nw = w[k] * normal_weight(a, b, c);
+            normal += nw * float3(dot(a.xyz, n), dot(b.xyz, n), dot(c.xyz, n));
+        }
+    }
+    p = pos;
+    n = normal;
+    if (dot(n, n) > 0) n = normalize(n);
+}
+#endif
+
+void main(float3 position : POSITION, float3 normal : NORMAL, float4 color : COLOR,
+          float2 uv0 : TEXCOORD0,
+#ifndef RADICAL_RIGID_VS
+          float4 indices : BLENDINDICES, float4 weights : BLENDWEIGHT,
+#endif
+          float4 inst_x : TEXCOORD4, float4 inst_y : TEXCOORD5, float4 inst_z : TEXCOORD6,
+          out float4 o_position : POSITION,
+          out float2 o_uv0 : TEXCOORD0,
+#ifdef SPOT
+          out float4 o_cookie : TEXCOORD1,
+#endif
+          out float4 o_wnormal : TEXCOORD2,
+          out float4 o_wpos : TEXCOORD3,
+          out float4 o_lcoord : TEXCOORD4,
+          out float3 o_light : TEXCOORD5,
+          out float4 o_color : COLOR0) {
+    bool instanced = dot(inst_x.xyz, inst_x.xyz) > 0.0;
+#if defined(HAS__BreathingSpeed) && defined(HAS__BreatingIntensity)
+    // Match lab-breathing.vert.cg displacement so LabRoomTestNoTess Base and Add share identical depth.
+#ifdef HAS__Time
+    float lab_time_y = u_PerCamera._Time.y;
+#else
+    float lab_time_y = 0.0;
+#endif
+    float lab_pulse = sin(lab_time_y * _BreathingSpeed + position.x * 2.0 + position.z * 2.0) * _BreatingIntensity * 0.008;
+    position = position + normal * lab_pulse;
+#elif defined(HAS__intensity)
+    // Match kelp-wave.vert.cg displacement so UnlitKelpShader_Amplify Base and Add share identical depth.
+#ifdef HAS__Time
+    float kelp_time_y = u_PerCamera._Time.y;
+#else
+    float kelp_time_y = 0.0;
+#endif
+    float kelp_sway = sin(kelp_time_y * 2.0 + position.y * 3.0 + position.x * 2.0) * _intensity * 0.15 * uv0.y;
+    position = float3(position.x + kelp_sway, position.y, position.z);
+#endif
+    float4 w;
+    float3 wn;
+    if (!instanced) {
+#ifndef RADICAL_RIGID_VS
+        deform(position, normal, indices, weights);
+#endif
+        // Match column-FMA order (col3 -> +col2*z -> +col1*y -> +col0*x) across non-instanced
+        // and instanced paths so Base and deferred-instanced ForwardAdd produce identical depth.
+        w = unity_ObjectToWorld[3];
+        w = unity_ObjectToWorld[2] * position.z + w;
+        w = unity_ObjectToWorld[1] * position.y + w;
+        w = unity_ObjectToWorld[0] * position.x + w;
+#ifdef HAS_unity_WorldToObject
+        wn = float3(dot(normal, unity_WorldToObject[0].xyz),
+                    dot(normal, unity_WorldToObject[1].xyz),
+                    dot(normal, unity_WorldToObject[2].xyz));
+#else
+        wn = unity_ObjectToWorld[0].xyz * normal.x +
+             unity_ObjectToWorld[1].xyz * normal.y +
+             unity_ObjectToWorld[2].xyz * normal.z;
+#endif
+        wn *= rsqrt(max(dot(wn, wn), 1e-12));
+    } else {
+        w = float4(inst_x.w, inst_y.w, inst_z.w, 1.0);
+        w = float4(inst_x.z, inst_y.z, inst_z.z, 0.0) * position.z + w;
+        w = float4(inst_x.y, inst_y.y, inst_z.y, 0.0) * position.y + w;
+        w = float4(inst_x.x, inst_y.x, inst_z.x, 0.0) * position.x + w;
+        // Cofactor rows give the inverse transpose up to a positive determinant.
+        wn = float3(dot(cross(inst_y.xyz, inst_z.xyz), normal),
+                    dot(cross(inst_z.xyz, inst_x.xyz), normal),
+                    dot(cross(inst_x.xyz, inst_y.xyz), normal));
+        if (dot(wn, wn) > 0.0) wn = normalize(wn);
+    }
+#ifdef HAS_glstate_matrix_mvp
+    // Radical submits identity world for instances, so their MVP is VP.
+    // A conditional select here crashes psp2cgc at -O3.
+    float3 clip_input = (float)instanced * w.xyz + (float)(!instanced) * position;
+    float4 c = glstate_matrix_mvp[0] * clip_input.x + glstate_matrix_mvp[1] * clip_input.y +
+               glstate_matrix_mvp[2] * clip_input.z + glstate_matrix_mvp[3];
+#else
+    float4 c = unity_MatrixVP[0] * w.x + unity_MatrixVP[1] * w.y +
+               unity_MatrixVP[2] * w.z + unity_MatrixVP[3] * w.w;
+#endif
+    o_position = c;
+
+#ifdef HAS__MainTex_ST
+    o_uv0 = uv0 * _MainTex_ST.xy + _MainTex_ST.zw;
+#elif defined(HAS__DetailTex_ST)
+    o_uv0 = uv0 * _DetailTex_ST.xy + _DetailTex_ST.zw;
+#else
+    o_uv0 = uv0;
+#endif
+
+    float fog = 1.0;
+#if defined(FOG_LINEAR) && defined(HAS_unity_FogParams)
+    fog = saturate(c.z * u_PerCamera.unity_FogParams.z + u_PerCamera.unity_FogParams.w);
+#elif defined(FOG_EXP) && defined(HAS_unity_FogParams)
+    fog = saturate(exp2(-max(0.0, c.z * u_PerCamera.unity_FogParams.y)));
+#elif defined(FOG_EXP2) && defined(HAS_unity_FogParams)
+    float fz = max(0.0, c.z * u_PerCamera.unity_FogParams.x);
+    fog = saturate(exp2(-(fz * fz)));
+#endif
+
+#if defined(SPOT) || defined(POINT) || defined(POINT_COOKIE)
+    float4 lc = unity_WorldToLight[0] * w.x;
+    lc = unity_WorldToLight[1] * w.y + lc;
+    lc = unity_WorldToLight[2] * w.z + lc;
+    lc = lc + unity_WorldToLight[3];
+    o_lcoord = lc;
+#ifdef SPOT
+    o_cookie = float4(lc.xy + 0.5 * lc.w, 0.0, lc.w);
+#endif
+#else
+    o_lcoord = float4(0.0, 0.0, 0.0, 1.0);
+#endif
+
+    o_wnormal = float4(wn, fog);
+    o_wpos = float4(w.xyz, 1.0);
+    o_light = _WorldSpaceLightPos0.xyz - w.xyz * _WorldSpaceLightPos0.w;
+    o_color = color;
+}

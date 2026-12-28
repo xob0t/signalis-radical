@@ -1,0 +1,6 @@
+// Cleanroom 1-tap FP16 passthrough blit for PS Vita GXM (postVHSPro Clear/Tape/First, lightweight fallbacks).
+uniform sampler2D _MainTex;
+
+half4 main(float2 uv : TEXCOORD0) : COLOR {
+    return (half4)tex2D(_MainTex, uv);
+}

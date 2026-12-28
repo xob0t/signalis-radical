@@ -1,0 +1,15 @@
+// Cleanroom Hidden/postVHSPro_Third lightweight FP16 feedback pass for PS Vita GXM.
+uniform sampler2D _MainTex;
+uniform sampler2D _FeedbackTex;
+#ifdef HAS_feedbackAmount
+uniform float feedbackAmount;
+#else
+#define feedbackAmount 0.0
+#endif
+
+half4 main(float2 uv : TEXCOORD0) : COLOR {
+    half4 cur = (half4)tex2D(_MainTex, uv);
+    half4 fb = (half4)tex2D(_FeedbackTex, uv);
+    half amt = saturate((half)feedbackAmount) * half(0.35);
+    return half4(lerp(cur.rgb, fb.rgb, amt), cur.a);
+}

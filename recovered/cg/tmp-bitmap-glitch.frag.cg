@@ -1,0 +1,56 @@
+// Cleanroom TextMeshPro/BitmapGlitch & BitmapHolo FP16 fragment program for PS Vita GXM.
+uniform sampler2D _MainTex;
+#ifdef HAS__Time
+uniform float4 _Time;
+#else
+#define _Time float4(0.0, 0.0, 0.0, 0.0)
+#endif
+#ifdef HAS__GlitchSpeed
+uniform float _GlitchSpeed;
+#else
+#define _GlitchSpeed 1.0
+#endif
+#ifdef HAS__GlitchIntensity
+uniform float _GlitchIntensity;
+#else
+#define _GlitchIntensity 0.0
+#endif
+#ifdef HAS__ScanTiling
+uniform float _ScanTiling;
+#else
+#define _ScanTiling 0.0
+#endif
+#ifdef HAS__ScanSpeed
+uniform float _ScanSpeed;
+#else
+#define _ScanSpeed 0.0
+#endif
+#ifdef HAS__ScanDepth
+uniform float _ScanDepth;
+#else
+#define _ScanDepth 0.0
+#endif
+#if defined(UNITY_UI_CLIP_RECT) && defined(HAS__ClipRect)
+uniform float4 _ClipRect;
+#endif
+
+half4 main(half4 color : COLOR0, float4 uv : TEXCOORD0, float4 mask : TEXCOORD1) : COLOR {
+    float band = floor(uv.y * 24.0 + _Time.y * _GlitchSpeed * 6.0);
+    float jitter = (frac(sin(band * 12.9898) * 43758.5453) - 0.5) * _GlitchIntensity * 0.02;
+    float2 guv = float2(uv.x + jitter, uv.y);
+    half glyph = (half)tex2D(_MainTex, guv).a;
+    half scan = half(1.0);
+    if (_ScanTiling > 0.001) {
+        half wave = half(0.5) + half(0.5) * (half)sin(uv.y * _ScanTiling * 6.28318 + _Time.y * _ScanSpeed);
+        scan = lerp(half(1.0), wave, saturate((half)_ScanDepth));
+    }
+    half4 col = half4(color.rgb * scan, glyph * color.a);
+#if defined(UNITY_UI_CLIP_RECT) && defined(HAS__ClipRect)
+    float2 m = saturate((_ClipRect.zw - _ClipRect.xy - abs(mask.xy)) * mask.zw);
+    col.a *= (half)(m.x * m.y);
+#endif
+#ifdef UNITY_UI_ALPHACLIP
+    clip(col.a - half(0.001));
+#endif
+    return col;
+}

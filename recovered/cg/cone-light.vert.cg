@@ -1,0 +1,80 @@
+// Approximate a room light beam with a tapered shell. The mesh supplies
+// unit rings along +Z and marks the separate near cap in TEXCOORD0.x.
+uniform float4 unity_ObjectToWorld[4];
+uniform float4 unity_MatrixVP[4];
+uniform float2 _ConeRadius;
+uniform float _DistanceFadeStart;
+uniform float _DistanceFadeEnd;
+uniform float _AttenuationLerpLinearQuad;
+uniform float _DrawCap;
+uniform float4 _CameraParams;
+#if defined(VLB_COLOR_GRADIENT_MATRIX_HIGH) || defined(VLB_COLOR_GRADIENT_MATRIX_LOW)
+uniform float4 _ColorGradientMatrix[4];
+#else
+uniform float4 _ColorFlat;
+#endif
+#ifdef HAS__AlphaInside
+uniform float _AlphaInside;
+#else
+uniform float _AlphaOutside;
+#endif
+
+#if defined(VLB_COLOR_GRADIENT_MATRIX_HIGH) || defined(VLB_COLOR_GRADIENT_MATRIX_LOW)
+// Unpack gradient samples encoded by VLB.Utils.PackToFloat (most significant
+// channel first): RGBA6 (base 64) for HIGH and RGBA3 (base 8) for LOW.
+float4 unpackTint(float word) {
+#ifdef VLB_COLOR_GRADIENT_MATRIX_HIGH
+    float4 digits = floor(word * float4(1.0 / 262144.0, 1.0 / 4096.0, 1.0 / 64.0, 1.0));
+    return (digits - 64.0 * floor(digits / 64.0)) / 63.0;
+#else
+    float4 digits = floor(word * float4(1.0 / 512.0, 1.0 / 64.0, 1.0 / 8.0, 1.0));
+    return (digits - 8.0 * floor(digits / 8.0)) / 7.0;
+#endif
+}
+
+// Select a matrix entry with fixed uniform offsets on GXM.
+float4 gradientSample(float index) {
+    float4 low = index < 4.0 ? _ColorGradientMatrix[0] : _ColorGradientMatrix[1];
+    float4 high = index < 12.0 ? _ColorGradientMatrix[2] : _ColorGradientMatrix[3];
+    float4 samples = index < 8.0 ? low : high;
+    float lane = index - 4.0 * floor(index * 0.25);
+    float2 pair = lane < 2.0 ? samples.xy : samples.zw;
+    return unpackTint(frac(lane * 0.5) > 0.0 ? pair.y : pair.x);
+}
+#endif
+
+void main(float3 position : POSITION, float2 uv : TEXCOORD0,
+          out float4 o_position : POSITION, out float4 o_light : TEXCOORD0) {
+    float t = saturate(position.z);
+    float radius = lerp(_ConeRadius.x, _ConeRadius.y, t);
+    float2 xy = position.xy * (radius / max(_ConeRadius.y, 0.0001));
+    float4 world = unity_ObjectToWorld[0] * xy.x + unity_ObjectToWorld[1] * xy.y +
+                   unity_ObjectToWorld[2] * t + unity_ObjectToWorld[3];
+    o_position = unity_MatrixVP[0] * world.x + unity_MatrixVP[1] * world.y +
+                 unity_MatrixVP[2] * world.z + unity_MatrixVP[3];
+
+    float lengthZ = max(_DistanceFadeEnd, 0.0001);
+    float fade = saturate((1.0 - t) * lengthZ / max(lengthZ - _DistanceFadeStart, 0.0001));
+    fade *= lerp(1.0, fade, saturate(_AttenuationLerpLinearQuad));
+    float slope = (_ConeRadius.y - _ConeRadius.x) / lengthZ;
+    float3 normal = float3(position.xy, -slope) * rsqrt(1.0 + slope * slope);
+    float facing = saturate(abs(dot(normal, _CameraParams.xyz)));
+    float coverage = lerp(facing * facing, _DrawCap, uv.x);
+#ifdef HAS__AlphaInside
+    float strength = _AlphaInside;
+#else
+    float strength = _AlphaOutside;
+#endif
+#if defined(VLB_COLOR_GRADIENT_MATRIX_HIGH) || defined(VLB_COLOR_GRADIENT_MATRIX_LOW)
+    float4 tint = gradientSample(floor(15.0 * t + 0.5));
+#else
+    float4 tint = _ColorFlat;
+#endif
+    // Split energy between the two sides of the shell.
+    float energy = 0.5 * strength * tint.a * fade * coverage;
+#ifdef ALPHA_AS_BLACK
+    o_light = float4(tint.rgb * energy, 0.0);
+#else
+    o_light = float4(tint.rgb, saturate(energy));
+#endif
+}

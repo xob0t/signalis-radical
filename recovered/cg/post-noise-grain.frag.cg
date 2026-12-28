@@ -1,0 +1,20 @@
+// Cleanroom Hidden/NoiseAndGrain & NoiseAndGrainDX11 1-pass FP16 film grain for PS Vita GXM.
+uniform sampler2D _MainTex;
+uniform sampler2D _NoiseTex;
+#ifdef HAS__NoiseAmount
+uniform float _NoiseAmount;
+#else
+#define _NoiseAmount 0.08
+#endif
+#ifdef HAS__NoiseTilingPerChannel
+uniform float3 _NoiseTilingPerChannel;
+#else
+#define _NoiseTilingPerChannel float3(8.0, 8.0, 8.0)
+#endif
+
+half4 main(float2 uv : TEXCOORD0) : COLOR {
+    half4 c = (half4)tex2D(_MainTex, uv);
+    half3 n = (half3)tex2D(_NoiseTex, frac(uv * _NoiseTilingPerChannel.xy)).rgb - half3(0.5, 0.5, 0.5);
+    c.rgb = saturate(c.rgb + n * (half)_NoiseAmount);
+    return c;
+}

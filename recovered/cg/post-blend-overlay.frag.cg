@@ -1,0 +1,17 @@
+// Cleanroom Hidden/BlendModesOverlay (ScreenOverlay / MainFader) FP16 fragment program for PS Vita GXM.
+uniform sampler2D _MainTex;
+// Texture bindings do not generate HAS_ constant defines.
+uniform sampler2D _Overlay;
+#ifdef HAS__Intensity
+uniform float _Intensity;
+#else
+#define _Intensity 0.0
+#endif
+
+half4 main(float2 uv : TEXCOORD0) : COLOR {
+    half4 src = (half4)tex2D(_MainTex, uv);
+    half4 ov = (half4)tex2D(_Overlay, uv);
+    half t = saturate((half)_Intensity * ov.a);
+    src.rgb = lerp(src.rgb, ov.rgb, t);
+    return src;
+}

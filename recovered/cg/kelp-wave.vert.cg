@@ -1,0 +1,35 @@
+// Cleanroom UnlitKelpShader_Amplify vertex program for PS Vita GXM (MainMenu eye closeup hair wave).
+uniform float4 unity_ObjectToWorld[4];
+uniform float4 unity_MatrixVP[4];
+#ifdef HAS__TextureSample0_ST
+uniform float4 _TextureSample0_ST;
+#endif
+#ifdef HAS__Time
+uniform float4 _Time;
+#else
+#define _Time float4(0.0, 0.0, 0.0, 0.0)
+#endif
+#ifdef HAS__intensity
+uniform float _intensity;
+#else
+#define _intensity 0.02
+#endif
+
+void main(float3 position : POSITION, float4 color : COLOR, float2 texcoord : TEXCOORD0,
+          out float4 o_position : POSITION, out float4 o_color : COLOR0, out float2 o_uv : TEXCOORD0) {
+    float sway = sin(_Time.y * 2.0 + position.y * 3.0 + position.x * 2.0) * _intensity * 0.15 * texcoord.y;
+    float3 p = float3(position.x + sway, position.y, position.z);
+    // Match forward-add.vert.cg column-FMA order so Base and Add produce identical depth.
+    float4 w = unity_ObjectToWorld[3];
+    w = unity_ObjectToWorld[2] * p.z + w;
+    w = unity_ObjectToWorld[1] * p.y + w;
+    w = unity_ObjectToWorld[0] * p.x + w;
+    o_position = unity_MatrixVP[0] * w.x + unity_MatrixVP[1] * w.y +
+                 unity_MatrixVP[2] * w.z + unity_MatrixVP[3] * w.w;
+    o_color = color;
+#ifdef HAS__TextureSample0_ST
+    o_uv = texcoord * _TextureSample0_ST.xy + _TextureSample0_ST.zw;
+#else
+    o_uv = texcoord;
+#endif
+}

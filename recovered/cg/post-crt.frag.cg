@@ -1,0 +1,33 @@
+// Cleanroom Custom/CRT & CRT/Postprocess lightweight 1-pass FP16 CRT shader for PS Vita GXM.
+uniform sampler2D _MainTex;
+#ifdef HAS__Distortion
+uniform float _Distortion;
+#else
+#define _Distortion 0.0
+#endif
+#ifdef HAS__Gamma
+uniform float _Gamma;
+#else
+#define _Gamma 1.0
+#endif
+#ifdef HAS__dotWeight
+uniform float _dotWeight;
+#else
+#define _dotWeight 0.08
+#endif
+
+half4 main(float2 uv : TEXCOORD0) : COLOR {
+    float2 p = uv - float2(0.5, 0.5);
+    float r2 = dot(p, p);
+    float dist = clamp(_Distortion, 0.0, 0.35);
+    float2 cuv = p * (1.0 + dist * r2) + float2(0.5, 0.5);
+    half4 c = (half4)tex2D(_MainTex, cuv);
+    float2 d = abs(cuv - float2(0.5, 0.5));
+    half inside = (max(d.x, d.y) <= 0.5) ? half(1.0) : half(0.0);
+    half dw = clamp((half)_dotWeight, half(0.0), half(0.20));
+    half scan = (half(1.0) - dw) + dw * (half)sin(cuv.y * 854.513);
+    half vig = saturate(half(1.0) - (half)r2 * half(0.45));
+    c.rgb = saturate(c.rgb * (scan * vig * inside));
+    c.a = (inside > half(0.0)) ? c.a : half(1.0);
+    return c;
+}

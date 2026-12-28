@@ -1,0 +1,22 @@
+# Locked PS Vita trophy schema for SIGNALIS (SGNL00001_00, Steam app 1262350).
+# ID 0 is reserved for the Platinum trophy (Steam API name ACH_13, internal ID "all").
+# Format: <vita_trophy_id>\t<steam_api_name>\t<grade:G|S|B>\t<hidden:yes|no>
+# Grades match the shipped PS4 trophy set (1P/10G/2S/0B = 960 pts, Sony "large" policy
+# 950..1,050) and hidden flags match Steam/PS4 so cached online builds and offline fallback
+# builds produce byte-identical TROPCONF.SFM.
+# Internal IDs (GlobalStats / FileBasedPrefs "ach_<id>"):
+#   0=all (ACH_13), 1=pen, 2=det, 3=med, 4=res, 5=lab, 6=mem, 7=end,
+#   8=die, 9=gun, 10=rfl, 11=bad, 12=hrd
+# Never renumber existing entries — PS Vita trophy databases key progress by numeric ID.
+1	ACH_1	S	yes
+2	ACH_2	G	yes
+3	ACH_3	G	yes
+4	ACH_4	G	yes
+5	ACH_5	G	yes
+6	ACH_6	G	yes
+7	ACH_7	G	yes
+8	ACH_8	S	yes
+9	ACH_9	G	yes
+10	ACH_10	G	yes
+11	ACH_11	G	yes
+12	ACH_12	G	yes

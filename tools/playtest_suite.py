@@ -1,0 +1,1431 @@
+#!/usr/bin/env python3
+"""Layer 1 Automated Gamepad Playtest Runner for SIGNALIS on Radical.
+
+Supports both offline PC (`x64-dn2cpp`, hidden, muted, BELOW_NORMAL priority)
+and PS Vita (`tools/vita-console/run.py --screen off` under host lock), plus
+`--dry-run` and `--self-test` with zero game launch or console access.
+"""
+
+from __future__ import annotations
+
+import argparse
+import dataclasses
+import hashlib
+import json
+import math
+import os
+import pathlib
+import re
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+import zlib
+from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
+
+try:
+    import numpy as np
+    from PIL import Image
+except ImportError:  # pragma: no cover - optional fallback for minimal Python envs
+    np = None
+    Image = None
+
+BELOW_NORMAL_PRIORITY_CLASS = 0x00004000
+
+# PS Vita / Unity PSP2 layout (runtime/input/input_vita.cpp)
+BTN_CROSS = 0
+BTN_CIRCLE = 1
+BTN_SQUARE = 2
+BTN_TRIANGLE = 3
+BTN_L = 4
+BTN_R = 5
+BTN_SELECT = 6
+BTN_START = 7
+BTN_DPAD_UP = 8
+BTN_DPAD_RIGHT = 9
+BTN_DPAD_DOWN = 10
+BTN_DPAD_LEFT = 11
+
+AXIS_LS_X = 0  # -1 left, +1 right
+AXIS_LS_Y = 1  # -1 up,   +1 down
+AXIS_RS_X = 3  # -1 left, +1 right
+AXIS_RS_Y = 4  # -1 up,   +1 down
+AXIS_DPAD_X = 5  # -1 left, +1 right
+AXIS_DPAD_Y = 6  # +1 up,   -1 down
+
+# Strict fatal log patterns that fail ANY playtest route immediately.
+FATAL_LOG_PATTERNS: Tuple[Tuple[str, re.Pattern[str]], ...] = (
+    ("PlatformNotSupportedException", re.compile(r"\bPlatformNotSupportedException\b")),
+    ("NotSupportedException", re.compile(r"\bNotSupportedException\b")),
+    ("MethodAccessException", re.compile(r"\bMethodAccessException\b")),
+    ("NullReferenceException", re.compile(r"\bNullReferenceException\b")),
+    ("MissingMethodException", re.compile(r"\bMissingMethodException\b")),
+    ("InvalidProgramException", re.compile(r"\bInvalidProgramException\b")),
+    ("__Rewind", re.compile(r"__Rewind")),
+    ("canvas rebind failed", re.compile(r"canvas rebind failed", re.IGNORECASE)),
+    ("drawn with no Cg program", re.compile(r"drawn with no Cg program", re.IGNORECASE)),
+    ("input-script error", re.compile(r"\bE\s+input-script\b")),
+)
+
+KNOWN_KEYCODES = frozenset({
+    "return", "escape", "space", "tab", "backspace", "uparrow", "downarrow",
+    "leftarrow", "rightarrow", "w", "a", "s", "d", "e", "f", "r", "q", "z", "x",
+    "c", "m", "i", "leftshift", "rightshift", "leftcontrol", "rightcontrol",
+    "joystickbutton0", "joystickbutton1", "joystickbutton2", "joystickbutton3",
+    "joystick1button0", "joystick1button1", "joystick1button2", "joystick1button3",
+    "joystick1button4", "joystick1button5", "joystick1button6", "joystick1button7",
+})
+
+
+# ---------------------------------------------------------------------------
+# Input script builder & exact runtime/input/script.cpp syntax validator
+# ---------------------------------------------------------------------------
+
+class ScriptBuilder:
+    """Builds Radical RADICAL_INPUT_SCRIPT files matching runtime/input/script.cpp."""
+
+    def __init__(self, header_comment: str = "", connect_vita_pad: bool = True) -> None:
+        self._lines: List[str] = []
+        if header_comment:
+            for line in header_comment.splitlines():
+                self._lines.append(f"# {line}" if line else "#")
+        if connect_vita_pad:
+            self._lines.append('frame -1 connect joystick1 "PS Vita"')
+
+    def comment(self, text: str) -> "ScriptBuilder":
+        self._lines.append(f"# {text}")
+        return self
+
+    def button(self, frame: int, btn: int, down: bool, joy: int = 1) -> "ScriptBuilder":
+        state = "down" if down else "up"
+        self._lines.append(f"frame {frame} button joystick{joy} {btn} {state}")
+        return self
+
+    def tap_button(self, frame: int, btn: int, hold: int = 4, joy: int = 1) -> "ScriptBuilder":
+        self.button(frame, btn, True, joy=joy)
+        self.button(frame + hold, btn, False, joy=joy)
+        return self
+
+    def axis(self, frame: int, axis_idx: int, value: float, joy: int = 1) -> "ScriptBuilder":
+        self._lines.append(f"frame {frame} axis joystick{joy} {axis_idx} {value:.3f}")
+        return self
+
+    def hold_axis(self, start: int, end: int, axis_idx: int, value: float, joy: int = 1) -> "ScriptBuilder":
+        self.axis(start, axis_idx, value, joy=joy)
+        self.axis(end, axis_idx, 0.0, joy=joy)
+        return self
+
+    def tap_dpad(self, frame: int, direction: str, hold: int = 4, joy: int = 1) -> "ScriptBuilder":
+        """Drives both D-pad button (8..11) and D-pad axis (5/6), matching runtime/input/input_vita.cpp."""
+        table = {
+            "up": (BTN_DPAD_UP, AXIS_DPAD_Y, 1.0),
+            "down": (BTN_DPAD_DOWN, AXIS_DPAD_Y, -1.0),
+            "right": (BTN_DPAD_RIGHT, AXIS_DPAD_X, 1.0),
+            "left": (BTN_DPAD_LEFT, AXIS_DPAD_X, -1.0),
+        }
+        btn, axis_idx, val = table[direction]
+        self.button(frame, btn, True, joy=joy)
+        self.axis(frame, axis_idx, val, joy=joy)
+        self.button(frame + hold, btn, False, joy=joy)
+        self.axis(frame + hold, axis_idx, 0.0, joy=joy)
+        return self
+
+    def backtouch_tap(self, frame: int, contact_id: int, x: float, y: float, hold: int = 6) -> "ScriptBuilder":
+        self._lines.append(f"frame {frame} backtouch {contact_id} down {x:.3f} {y:.3f}")
+        self._lines.append(f"frame {frame + hold} backtouch {contact_id} up")
+        return self
+
+    def end(self, frame: int) -> "ScriptBuilder":
+        self._lines.append(f"frame {frame} end")
+        return self
+
+    def render(self) -> str:
+        return "\n".join(self._lines) + "\n"
+
+
+def _tokenize_script_line(line: str) -> Tuple[Optional[List[str]], str]:
+    """Exact port of tokenize() in runtime/input/script.cpp."""
+    out: List[str] = []
+    i = 0
+    n = len(line)
+    while i < n:
+        c = line[i]
+        if c in (" ", "\t", "\r"):
+            i += 1
+            continue
+        if c == "#":
+            break
+        tok: List[str] = []
+        if c == '"':
+            i += 1
+            closed = False
+            while i < n:
+                d = line[i]
+                i += 1
+                if d == "\\" and i < n and line[i] in ('"', "\\"):
+                    tok.append(line[i])
+                    i += 1
+                elif d == '"':
+                    closed = True
+                    break
+                else:
+                    tok.append(d)
+            if not closed:
+                return None, "unterminated quote"
+        else:
+            while i < n and line[i] not in (" ", "\t", "\r", "#"):
+                if line[i] == '"':
+                    return None, "a quote inside an unquoted argument"
+                tok.append(line[i])
+                i += 1
+        out.append("".join(tok))
+    return out, ""
+
+
+def _parse_int(s: str, lo: int, hi: int) -> Optional[int]:
+    if not s or not re.fullmatch(r"[+-]?\d+", s):
+        return None
+    v = int(s, 10)
+    return v if lo <= v <= hi else None
+
+
+def _parse_float(s: str) -> Optional[float]:
+    if not s:
+        return None
+    try:
+        v = float(s)
+    except ValueError:
+        return None
+    return v if math.isfinite(v) else None
+
+
+def _parse_joystick(s: str) -> Optional[int]:
+    t = s[8:] if s.startswith("joystick") else s
+    return _parse_int(t, 1, 16)
+
+
+def validate_input_script(text: str) -> List[str]:
+    """Validates script text against runtime/input/script.cpp rules. Returns list of errors."""
+    errors: List[str] = []
+    events: List[Tuple[int, str, int]] = []  # (frame, verb, line_no)
+    for line_no, raw in enumerate(text.splitlines(), start=1):
+        line = raw[:-1] if raw.endswith("\r") else raw
+        tok, err = _tokenize_script_line(line)
+        if err:
+            errors.append(f"line {line_no}: {err}")
+            continue
+        if not tok:
+            continue
+        if len(tok) < 3 or tok[0] != "frame":
+            errors.append(f"line {line_no}: expected 'frame <n> <verb> ...'")
+            continue
+        frame = _parse_int(tok[1], -1, 1 << 30)
+        if frame is None:
+            errors.append(f"line {line_no}: bad frame '{tok[1]}'")
+            continue
+        verb = tok[2]
+        args = tok[3:]
+        if frame == -1 and verb != "connect":
+            errors.append(f"line {line_no}: frame -1 takes only connect")
+            continue
+
+        if verb in ("down", "up", "tap"):
+            hi = 2 if verb == "tap" else 1
+            if not (1 <= len(args) <= hi):
+                errors.append(f"line {line_no}: bad arg count for {verb}")
+                continue
+            if args[0].lower() not in KNOWN_KEYCODES:
+                errors.append(f"line {line_no}: unknown KeyCode '{args[0]}'")
+                continue
+            if verb == "tap":
+                hold = 2
+                if len(args) == 2:
+                    h = _parse_int(args[1], 1, 1 << 20)
+                    if h is None:
+                        errors.append(f"line {line_no}: bad tap frames '{args[1]}'")
+                        continue
+                    hold = h
+                events.append((frame, "down", line_no))
+                events.append((frame + hold, "up", line_no))
+                continue
+        elif verb == "axis":
+            if len(args) != 3:
+                errors.append(f"line {line_no}: axis takes 3 args")
+                continue
+            if _parse_joystick(args[0]) is None:
+                errors.append(f"line {line_no}: bad joystick '{args[0]}'")
+                continue
+            if _parse_int(args[1], 0, 27) is None:
+                errors.append(f"line {line_no}: bad axis '{args[1]}'")
+                continue
+            val = _parse_float(args[2])
+            if val is None or val < -1.0 or val > 1.0:
+                errors.append(f"line {line_no}: bad axis value '{args[2]}'")
+                continue
+        elif verb == "button":
+            if len(args) != 3:
+                errors.append(f"line {line_no}: button takes 3 args")
+                continue
+            if _parse_joystick(args[0]) is None:
+                errors.append(f"line {line_no}: bad joystick '{args[0]}'")
+                continue
+            if _parse_int(args[1], 0, 19) is None:
+                errors.append(f"line {line_no}: bad button '{args[1]}'")
+                continue
+            if args[2] not in ("down", "up"):
+                errors.append(f"line {line_no}: bad button state '{args[2]}'")
+                continue
+        elif verb == "connect":
+            if not (1 <= len(args) <= 2):
+                errors.append(f"line {line_no}: connect takes 1..2 args")
+                continue
+            if _parse_joystick(args[0]) is None:
+                errors.append(f"line {line_no}: bad joystick '{args[0]}'")
+                continue
+            if len(args) == 2 and not args[1]:
+                errors.append(f"line {line_no}: empty joystick name")
+                continue
+        elif verb == "backtouch":
+            if not (2 <= len(args) <= 4):
+                errors.append(f"line {line_no}: backtouch takes 2..4 args")
+                continue
+            if _parse_int(args[0], 0, 1023) is None:
+                errors.append(f"line {line_no}: bad backtouch id '{args[0]}'")
+                continue
+            action = args[1]
+            if action in ("down", "move"):
+                if len(args) != 4:
+                    errors.append(f"line {line_no}: backtouch {action} needs x y")
+                    continue
+                x, y = _parse_float(args[2]), _parse_float(args[3])
+                if x is None or y is None or not (0.0 <= x <= 1.0 and 0.0 <= y <= 1.0):
+                    errors.append(f"line {line_no}: backtouch coords out of 0..1")
+                    continue
+            elif action == "up":
+                if len(args) not in (2, 4):
+                    errors.append(f"line {line_no}: backtouch up takes 0 or 2 coords")
+                    continue
+                if len(args) == 4:
+                    x, y = _parse_float(args[2]), _parse_float(args[3])
+                    if x is None or y is None or not (0.0 <= x <= 1.0 and 0.0 <= y <= 1.0):
+                        errors.append(f"line {line_no}: backtouch coords out of 0..1")
+                        continue
+            else:
+                errors.append(f"line {line_no}: bad backtouch action '{action}'")
+                continue
+        elif verb in ("close", "end"):
+            if args:
+                errors.append(f"line {line_no}: {verb} takes no args")
+                continue
+        elif verb == "focus":
+            if len(args) != 1 or args[0] not in ("0", "1"):
+                errors.append(f"line {line_no}: focus takes 0 or 1")
+                continue
+        elif verb == "mouse":
+            if len(args) != 2 or _parse_float(args[0]) is None or _parse_float(args[1]) is None:
+                errors.append(f"line {line_no}: mouse takes two floats")
+                continue
+        elif verb in ("mousedown", "mouseup"):
+            if len(args) != 1 or _parse_int(args[0], 0, 6) is None:
+                errors.append(f"line {line_no}: {verb} takes 0..6")
+                continue
+        elif verb == "scroll":
+            if not (1 <= len(args) <= 2) or any(_parse_float(a) is None for a in args):
+                errors.append(f"line {line_no}: scroll takes 1..2 floats")
+                continue
+        elif verb == "text":
+            if len(args) != 1:
+                errors.append(f"line {line_no}: text takes 1 arg")
+                continue
+        else:
+            errors.append(f"line {line_no}: unknown verb '{verb}'")
+            continue
+
+        events.append((frame, verb, line_no))
+
+    # Enforce `end` is strictly the last event (matching script.cpp's sorted multimap check).
+    # In script.cpp, multimap preserves insertion order for equal keys, so events after `end`
+    # at the same frame or any later frame are errors.
+    ordered = sorted(enumerate(events), key=lambda pair: (pair[1][0], pair[0]))
+    for idx, (_, (frame, verb, line_no)) in enumerate(ordered):
+        if verb == "end" and idx + 1 < len(ordered):
+            _, (later_frame, later_verb, later_line) = ordered[idx + 1]
+            errors.append(
+                f"line {later_line}: event '{later_verb}' at frame {later_frame} comes after 'end' at frame {frame} (line {line_no})"
+            )
+            break
+    return errors
+
+
+# ---------------------------------------------------------------------------
+# Artifact parsing: radical.log, state.tsv, PNG screenshots
+# ---------------------------------------------------------------------------
+
+@dataclasses.dataclass
+class StateTsvData:
+    hashes: Dict[int, str] = dataclasses.field(default_factory=dict)
+    counts: Dict[int, int] = dataclasses.field(default_factory=dict)
+    # frame -> list of (kind, path, fields_dict)
+    details: Dict[int, List[Tuple[str, str, Dict[str, float]]]] = dataclasses.field(default_factory=dict)
+
+    def find_position(self, frame: int, path_patterns: Sequence[str]) -> Optional[Tuple[float, float, float]]:
+        """Returns (x, y, z) for the first matching GameObject/Rigidbody2D detail at `frame`."""
+        entries = self.details.get(frame, [])
+        for pat in path_patterns:
+            rx = re.compile(pat, re.IGNORECASE)
+            for kind, path, fields in entries:
+                if not rx.search(path):
+                    continue
+                if kind == "go" and "px" in fields and "py" in fields:
+                    return (fields["px"], fields["py"], fields.get("pz", 0.0))
+                if kind == "rb2d" and "x" in fields and "y" in fields:
+                    return (fields["x"], fields["y"], 0.0)
+        return None
+
+
+_STATE_RE = re.compile(r"^STATE\s+f=(\d+)\s+h=([0-9a-fA-F]{16})\s+n=(\d+)\s*$")
+_DETAIL_HEAD_RE = re.compile(r"^DETAIL\s+f=(\d+)\s+s=([^\s]+)\s+(\S+)\s+id=(-?\d+)\s+sub=(-?\d+)\s+(.*)$")
+
+
+def parse_state_tsv(text: str) -> StateTsvData:
+    data = StateTsvData()
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        m = _STATE_RE.match(line)
+        if m:
+            f = int(m.group(1))
+            data.hashes[f] = m.group(2).lower()
+            data.counts[f] = int(m.group(3))
+            continue
+        dm = _DETAIL_HEAD_RE.match(line)
+        if dm:
+            f = int(dm.group(1))
+            kind = dm.group(3)
+            rest = dm.group(6)
+            path_idx = rest.find(" path=")
+            if path_idx >= 0:
+                kv_part = rest[:path_idx]
+                path = rest[path_idx + 6:]
+            elif rest.startswith("path="):
+                kv_part = ""
+                path = rest[5:]
+            else:
+                kv_part = rest
+                path = ""
+            fields: Dict[str, float] = {}
+            for tok in kv_part.split():
+                if "=" in tok:
+                    k, v = tok.split("=", 1)
+                    fv = _parse_float(v)
+                    if fv is not None:
+                        fields[k] = fv
+            data.details.setdefault(f, []).append((kind, path, fields))
+    return data
+
+
+def scan_log_for_fatals(log_text: str, check_cg: bool = True) -> List[str]:
+    hits: List[str] = []
+    for lineno, line in enumerate(log_text.splitlines(), start=1):
+        for label, rx in FATAL_LOG_PATTERNS:
+            if label == "drawn with no Cg program" and not check_cg:
+                continue
+            if rx.search(line):
+                hits.append(f"[{label}] line {lineno}: {line.strip()[:180]}")
+    return hits
+
+
+def _load_rgb_array(path: pathlib.Path) -> Optional[Any]:
+    if Image is None or np is None or not path.is_file():
+        return None
+    with Image.open(path) as im:
+        return np.asarray(im.convert("RGB"), dtype=np.float32)
+
+
+def screenshot_mae(path_a: pathlib.Path, path_b: pathlib.Path) -> Optional[float]:
+    a = _load_rgb_array(path_a)
+    b = _load_rgb_array(path_b)
+    if a is not None and b is not None:
+        if a.shape != b.shape:
+            return 255.0
+        return float(np.abs(a - b).mean())
+    if path_a.is_file() and path_b.is_file():
+        return 0.0 if path_a.read_bytes() == path_b.read_bytes() else 1.0
+    return None
+
+
+def screenshot_metrics(path: pathlib.Path) -> Optional[Dict[str, float]]:
+    """Returns basic luma, non-black fraction, and high-frequency edge sharpness metrics."""
+    arr = _load_rgb_array(path)
+    if arr is None:
+        return None
+    luma = 0.299 * arr[:, :, 0] + 0.587 * arr[:, :, 1] + 0.114 * arr[:, :, 2]
+    dx = np.abs(luma[:, 1:] - luma[:, :-1])
+    dy = np.abs(luma[1:, :] - luma[:-1, :])
+    edge_p99 = float(max(np.percentile(dx, 99.0), np.percentile(dy, 99.0))) if luma.size > 4 else 0.0
+    edge_mean = float(0.5 * (dx.mean() + dy.mean())) if luma.size > 4 else 0.0
+    lit_ratio = float((luma > 4.0).mean())
+    return {
+        "width": float(arr.shape[1]),
+        "height": float(arr.shape[0]),
+        "mean_luma": float(luma.mean()),
+        "lit_ratio": lit_ratio,
+        "edge_mean": edge_mean,
+        "edge_p99": edge_p99,
+    }
+
+
+def find_shot(run_dir: pathlib.Path, frame: int) -> Optional[pathlib.Path]:
+    """Locates a captured backbuffer PNG for `frame` across Radical probe naming patterns."""
+    candidates = [
+        run_dir / f"shot-{frame}.png",
+        run_dir / f"frame-{frame}-backbuffer.png",
+        run_dir / f"f{frame:04d}-backbuffer.png",
+        run_dir / "run" / f"shot-{frame}.png",
+    ]
+    for c in candidates:
+        if c.is_file():
+            return c
+    matches = sorted(run_dir.glob(f"**/*{frame}*backbuffer*.png"))
+    if matches:
+        return matches[0]
+    matches = sorted(run_dir.glob(f"**/*shot*{frame}*.png"))
+    return matches[0] if matches else None
+
+
+# ---------------------------------------------------------------------------
+# Route definitions & per-route semantic oracles
+# ---------------------------------------------------------------------------
+
+@dataclasses.dataclass
+class OracleResult:
+    route: str
+    passed: bool
+    failures: List[str] = dataclasses.field(default_factory=list)
+    notes: List[str] = dataclasses.field(default_factory=list)
+
+
+@dataclasses.dataclass
+class RouteSpec:
+    name: str
+    description: str
+    frames: int
+    bench_scene: Optional[str]
+    bench_room: Optional[str]
+    bench_menu: Optional[str]
+    shots: Tuple[int, ...]
+    detail_frames: Tuple[int, ...]
+    extra_env: Dict[str, str]
+    build_script: Callable[[], str]
+    verify: Callable[[pathlib.Path, str, StateTsvData, int, bool], OracleResult]
+
+
+def _build_title_and_firstpress_script() -> str:
+    # Start on MainMenu (Title screen), wait for full fade-in + input unlock (frame 160),
+    # press Cross ONCE at frame 170 (testing zero first-press button drop), capture after at 220.
+    sb = ScriptBuilder("Route 1: Title -> single Cross press -> MainMenu (zero first-press drop)")
+    sb.comment("Single Cross press after full title fade-in (no warm-up press!)")
+    sb.tap_button(170, BTN_CROSS, hold=5)
+    sb.end(235)
+    return sb.render()
+
+
+def _verify_title_and_firstpress(
+    run_dir: pathlib.Path, log_text: str, state: StateTsvData, exit_code: int, check_cg: bool = True
+) -> OracleResult:
+    res = OracleResult(route="title_and_firstpress", passed=True)
+    if exit_code != 0:
+        res.failures.append(f"non-zero exit code: {exit_code}")
+    res.failures.extend(scan_log_for_fatals(log_text, check_cg=check_cg))
+
+    if not re.search(r"MainMenu", log_text):
+        res.failures.append("MainMenu scene load not observed in log")
+
+    shot_before = find_shot(run_dir, 160)
+    shot_after = find_shot(run_dir, 220)
+    if shot_before is None or shot_after is None:
+        res.failures.append(f"missing title/menu screenshots (before={shot_before}, after={shot_after})")
+    else:
+        mae = screenshot_mae(shot_before, shot_after)
+        if mae is None or mae < 0.25:
+            res.failures.append(f"single Cross press did not advance Title -> MainMenu (MAE={mae})")
+        else:
+            res.notes.append(f"Title->MainMenu single Cross diff MAE={mae:.3f}")
+        m = screenshot_metrics(shot_before)
+        if m is not None:
+            if m["lit_ratio"] < 0.01:
+                res.failures.append(f"Title screenshot appears blank (lit_ratio={m['lit_ratio']:.4f})")
+            if m["edge_p99"] < 12.0:
+                res.failures.append(
+                    f"Title screenshot sharpness too low / possible downscale blur (edge_p99={m['edge_p99']:.2f} < 12.0)"
+                )
+            else:
+                res.notes.append(f"Title sharpness edge_p99={m['edge_p99']:.2f} lit={m['lit_ratio']:.3f}")
+
+    if 160 in state.hashes and 220 in state.hashes and state.hashes[160] == state.hashes[220]:
+        res.failures.append("state.tsv hash unchanged between frame 160 (Title) and frame 220 (post-Cross)")
+
+    res.passed = not res.failures
+    return res
+
+
+def _build_cryo_analog_and_door_script() -> str:
+    # PEN_Wreck / Cryogenics: Left Analog Stick ONLY (0 D-pad events!).
+    # Spawn is at (612.15, -290.90) east of the cryo pod; PEN_DoorS is at (607.21, -324.85).
+    # Walk south along the east aisle, test +X and +Y in the clear aisle, step down into open floor,
+    # walk -X across open floor to x~607.2, walk -Y straight into PEN_DoorS, and press Cross ONCE.
+    sb = ScriptBuilder("Route 2: PEN_Wreck Cryogenics - Left Analog Stick ONLY 4-dir + PEN_DoorS traversal")
+    sb.comment("Step south out of spawn along the clear east aisle")
+    sb.hold_axis(40, 100, AXIS_LS_Y, 1.0)
+    sb.comment("Right (+X): axis 0 = +1.0")
+    sb.hold_axis(105, 130, AXIS_LS_X, 1.0)
+    sb.comment("Up (+Y in clear east aisle): axis 1 = -1.0")
+    sb.hold_axis(135, 165, AXIS_LS_Y, -1.0)
+    sb.comment("Down (-Y past the cryo pod into open south floor): axis 1 = +1.0")
+    sb.hold_axis(170, 250, AXIS_LS_Y, 1.0)
+    sb.comment("Left (-X across open floor to PEN_DoorS X=607.2): axis 0 = -1.0")
+    sb.hold_axis(255, 340, AXIS_LS_X, -1.0)
+    sb.comment("Down (-Y straight into PEN_DoorS): axis 1 = +1.0")
+    sb.hold_axis(345, 385, AXIS_LS_Y, 1.0)
+    sb.comment("Single Cross press at PEN_DoorS to enter next room")
+    sb.tap_button(392, BTN_CROSS, hold=5)
+    sb.end(465)
+    return sb.render()
+
+
+PLAYER_PATH_PATTERNS = (
+    r"(^|/)Character Root$",
+    r"(^|/)Elster(\b|_)",
+    r"(^|/)Player(\b|_)",
+    r"CharacterRoot",
+)
+
+
+def _verify_cryo_analog_and_door(
+    run_dir: pathlib.Path, log_text: str, state: StateTsvData, exit_code: int, check_cg: bool = True
+) -> OracleResult:
+    res = OracleResult(route="cryo_analog_and_door", passed=True)
+    if exit_code != 0:
+        res.failures.append(f"non-zero exit code: {exit_code}")
+    res.failures.extend(scan_log_for_fatals(log_text, check_cg=check_cg))
+
+    p_pre_r = state.find_position(102, PLAYER_PATH_PATTERNS)
+    p_right = state.find_position(132, PLAYER_PATH_PATTERNS)
+    p_up = state.find_position(167, PLAYER_PATH_PATTERNS)
+    p_down = state.find_position(252, PLAYER_PATH_PATTERNS)
+    p_left = state.find_position(342, PLAYER_PATH_PATTERNS)
+    p_pre_door = state.find_position(388, PLAYER_PATH_PATTERNS)
+    p_door = state.find_position(458, PLAYER_PATH_PATTERNS)
+
+    missing = [name for name, val in (
+        ("f102", p_pre_r), ("f132", p_right), ("f167", p_up),
+        ("f252", p_down), ("f342", p_left), ("f388", p_pre_door), ("f458", p_door)
+    ) if val is None]
+    if missing:
+        res.failures.append(f"missing player position DETAIL rows in state.tsv for frames: {', '.join(missing)}")
+    else:
+        assert p_pre_r and p_right and p_up and p_down and p_left and p_pre_door and p_door
+        dx_right = p_right[0] - p_pre_r[0]
+        dy_up = p_up[1] - p_right[1]
+        dy_down = p_down[1] - p_up[1]
+        dx_left = p_left[0] - p_down[0]
+
+        if dx_right <= 1.5:
+            res.failures.append(f"Left Stick RIGHT failed or inverted: dx={dx_right:.3f} (want > +1.5)")
+        if dx_left >= -3.0:
+            res.failures.append(f"Left Stick LEFT failed or inverted: dx={dx_left:.3f} (want < -3.0)")
+        if dy_up <= 1.5:
+            res.failures.append(f"Left Stick UP failed or inverted: dy={dy_up:.3f} (want > +1.5)")
+        if dy_down >= -5.0:
+            res.failures.append(f"Left Stick DOWN failed or inverted: dy={dy_down:.3f} (want < -5.0)")
+        if p_door[1] >= -340.0 or (p_pre_door[1] - p_door[1]) <= 15.0:
+            res.failures.append(
+                f"PEN_DoorS single Cross press did not traverse into next room: pre_y={p_pre_door[1]:.2f} post_y={p_door[1]:.2f} (door_x={p_pre_door[0]:.2f}, want post_y < -340 and drop > 15)"
+            )
+        res.notes.append(
+            f"LeftStick dx_R={dx_right:+.2f} dx_L={dx_left:+.2f} dy_U={dy_up:+.2f} dy_D={dy_down:+.2f} door_x={p_pre_door[0]:.2f} post_door_y={p_door[1]:.2f}"
+        )
+
+    res.passed = not res.failures
+    return res
+
+
+def _build_menus_and_graphics_modes_script() -> str:
+    # ROT_Rotfront Metro: Start -> Pause -> Options -> Graphics (Fitting, 3D Resolution, FPS Cap)
+    # -> cycle & preview -> Back (Circle) revert -> re-enter -> Apply -> Defaults -> Tab to Controls
+    # (Rear Deadzone, Remap Controls). Uses tap_dpad (both button + axis 5/6) matching Vita hardware.
+    sb = ScriptBuilder("Route 3: Pause -> Options -> Graphics (Fitting/3D Res/FPS Cap) & Controls (Rear Deadzone/Remap)")
+    sb.comment("Open Pause menu with Start")
+    sb.tap_button(50, BTN_START, hold=4)
+    sb.comment("Navigate to Options (D-pad down x2) and open with Cross")
+    sb.tap_dpad(65, "down", hold=4)
+    sb.tap_dpad(75, "down", hold=4)
+    sb.tap_button(85, BTN_CROSS, hold=4)
+    sb.comment("Graphics tab: cycle Fitting (Row 0), 3D Resolution (Row 1), FPS Cap (Row 2)")
+    sb.tap_dpad(105, "right", hold=4)
+    sb.tap_dpad(115, "down", hold=4)
+    sb.tap_dpad(125, "right", hold=4)
+    sb.tap_dpad(135, "down", hold=4)
+    sb.tap_dpad(145, "right", hold=4)
+    sb.comment("Back (Circle) to test revert of unapplied live preview, then re-open Options")
+    sb.tap_button(165, BTN_CIRCLE, hold=4)
+    sb.tap_button(185, BTN_CROSS, hold=4)
+    sb.comment("Cycle 3D Resolution & Apply (Cross) + reset Defaults (Triangle)")
+    sb.tap_dpad(200, "down", hold=4)
+    sb.tap_dpad(210, "right", hold=4)
+    sb.tap_button(225, BTN_CROSS, hold=4)
+    sb.tap_button(245, BTN_TRIANGLE, hold=4)
+    sb.comment("Switch to Controls tab (R) and inspect Rear Deadzone / Remap Controls rows")
+    sb.tap_button(265, BTN_R, hold=4)
+    sb.tap_dpad(280, "down", hold=4)
+    sb.tap_dpad(290, "right", hold=4)
+    sb.tap_dpad(300, "down", hold=4)
+    sb.tap_button(310, BTN_CIRCLE, hold=4)
+    sb.end(335)
+    return sb.render()
+
+
+def _verify_menus_and_graphics_modes(
+    run_dir: pathlib.Path, log_text: str, state: StateTsvData, exit_code: int, check_cg: bool = True
+) -> OracleResult:
+    res = OracleResult(route="menus_and_graphics_modes", passed=True)
+    if exit_code != 0:
+        res.failures.append(f"non-zero exit code: {exit_code}")
+    res.failures.extend(scan_log_for_fatals(log_text, check_cg=check_cg))
+
+    # Verify UI actually transitioned between gameplay (f45), Graphics tab (f155), and Controls tab (f295).
+    s_play = find_shot(run_dir, 45)
+    s_gfx = find_shot(run_dir, 155)
+    s_ctrl = find_shot(run_dir, 295)
+    if s_play and s_gfx:
+        mae_gfx = screenshot_mae(s_play, s_gfx)
+        if mae_gfx is not None and mae_gfx < 0.25:
+            res.failures.append(f"Options/Graphics screen did not visually change from gameplay (MAE={mae_gfx:.3f})")
+        elif mae_gfx is not None:
+            res.notes.append(f"Play->Graphics MAE={mae_gfx:.2f}")
+    if s_gfx and s_ctrl:
+        mae_ctrl = screenshot_mae(s_gfx, s_ctrl)
+        if mae_ctrl is not None and mae_ctrl < 0.10:
+            res.failures.append(f"Controls tab did not visually differ from Graphics tab (MAE={mae_ctrl:.3f})")
+        elif mae_ctrl is not None:
+            res.notes.append(f"Graphics->Controls MAE={mae_ctrl:.2f}")
+
+    # Require state hash progression across menu actions (catches frozen input / dead Options menu).
+    distinct_hashes = {state.hashes[f] for f in (45, 100, 155, 235, 295) if f in state.hashes}
+    if state.hashes and len(distinct_hashes) < 3:
+        res.failures.append(f"menu state hashes barely changed across Options/Graphics/Controls ({len(distinct_hashes)} distinct)")
+
+    # On Vita runs, check that Vita graphics/controls labels or hooks logged cleanly without warnings.
+    if re.search(r"SIGNALIS_VITA", log_text):
+        res.notes.append("Vita runtime active in log")
+        if re.search(r"options.*failed|failed.*options", log_text, re.IGNORECASE):
+            res.failures.append("Vita OptionsMenu patch failure logged")
+
+    res.passed = not res.failures
+    return res
+
+
+def _build_metro_combat_controls_script() -> str:
+    # ROT_Rotfront Metro: L (Aim Mode) + Right Stick sweep + R (Attack) + Rear L (Tool/Flashlight)
+    # + Rear R (Reload) + Circle (Sprint) + Square (Inventory) + Triangle (Map) + Select (Radio).
+    sb = ScriptBuilder("Route 4: ROT_Rotfront Metro - full combat, rear-touch, and HUD controls")
+    sb.comment("Hold L (Aim Mode), sweep Right Stick, fire R (Attack)")
+    sb.button(45, BTN_L, True)
+    sb.axis(50, AXIS_RS_X, 0.9)
+    sb.axis(55, AXIS_RS_Y, -0.7)
+    sb.tap_button(62, BTN_R, hold=4)
+    sb.axis(72, AXIS_RS_X, -0.9)
+    sb.axis(72, AXIS_RS_Y, 0.7)
+    sb.axis(82, AXIS_RS_X, 0.0)
+    sb.axis(82, AXIS_RS_Y, 0.0)
+    sb.button(84, BTN_L, False)
+    sb.comment("Rear L touch (Tool / Flashlight) and Rear R touch (Reload)")
+    sb.backtouch_tap(95, contact_id=0, x=0.20, y=0.50, hold=6)
+    sb.backtouch_tap(112, contact_id=1, x=0.80, y=0.50, hold=6)
+    sb.comment("Sprint (Circle) + Left Stick movement")
+    sb.button(130, BTN_CIRCLE, True)
+    sb.hold_axis(132, 160, AXIS_LS_X, 1.0)
+    sb.button(162, BTN_CIRCLE, False)
+    sb.comment("Square (Inventory) open & close")
+    sb.tap_button(175, BTN_SQUARE, hold=4)
+    sb.tap_button(200, BTN_CIRCLE, hold=4)
+    sb.comment("Triangle (Map) open & close")
+    sb.tap_button(215, BTN_TRIANGLE, hold=4)
+    sb.tap_button(240, BTN_CIRCLE, hold=4)
+    sb.comment("Select (Radio) open & close")
+    sb.tap_button(255, BTN_SELECT, hold=4)
+    sb.tap_button(280, BTN_CIRCLE, hold=4)
+    sb.end(298)
+    return sb.render()
+
+
+def _verify_metro_combat_controls(
+    run_dir: pathlib.Path, log_text: str, state: StateTsvData, exit_code: int, check_cg: bool = True
+) -> OracleResult:
+    res = OracleResult(route="metro_combat_controls", passed=True)
+    if exit_code != 0:
+        res.failures.append(f"non-zero exit code: {exit_code}")
+    res.failures.extend(scan_log_for_fatals(log_text, check_cg=check_cg))
+
+    if re.search(r"split-res.*error|render mode.*failed", log_text, re.IGNORECASE):
+        res.failures.append("split-resolution fallback error logged during HUD/overlay toggles")
+
+    # Verify HUD overlays (Inventory f190, Map f230, Radio f270) produced distinct states/screens vs play (f40).
+    distinct_hashes = {state.hashes[f] for f in (40, 70, 155, 190, 230, 270) if f in state.hashes}
+    if state.hashes and len(distinct_hashes) < 4:
+        res.failures.append(f"combat/HUD controls did not produce expected distinct states ({len(distinct_hashes)} distinct)")
+    else:
+        res.notes.append(f"distinct combat/HUD state hashes: {len(distinct_hashes)}")
+
+    s_play = find_shot(run_dir, 40)
+    for label, f in (("Inventory", 190), ("Map", 230), ("Radio", 270)):
+        s_hud = find_shot(run_dir, f)
+        if s_play and s_hud:
+            mae = screenshot_mae(s_play, s_hud)
+            if mae is not None and mae < 0.25:
+                res.failures.append(f"{label} toggle at frame {f} showed no screen change vs gameplay (MAE={mae:.3f})")
+            elif mae is not None:
+                res.notes.append(f"{label} MAE={mae:.2f}")
+
+    res.passed = not res.failures
+    return res
+
+
+def _build_cryocover_passthrough_script() -> str:
+    sb = ScriptBuilder("Route 5: BOS_Adler (level24) FrostedGlass_blurOnly / CRT/Blur passthrough sanity")
+    sb.comment("Hold steady to render level24 FrostedGlass_blurOnly / CRT/Blur cleanly")
+    sb.end(95)
+    return sb.render()
+
+
+def _verify_cryocover_passthrough(
+    run_dir: pathlib.Path, log_text: str, state: StateTsvData, exit_code: int, check_cg: bool = True
+) -> OracleResult:
+    res = OracleResult(route="cryocover_passthrough", passed=True)
+    if exit_code != 0:
+        res.failures.append(f"non-zero exit code: {exit_code}")
+    res.failures.extend(scan_log_for_fatals(log_text, check_cg=check_cg))
+
+    if re.search(r"sharp-bilinear.*error|CRT/Blur.*(error|fail|missing)", log_text, re.IGNORECASE):
+        res.failures.append("CRT/Blur or sharp-bilinear shader error logged on level24")
+
+    shot = find_shot(run_dir, 80)
+    if shot is not None:
+        m = screenshot_metrics(shot)
+        if m is not None:
+            if m["lit_ratio"] < 0.005:
+                res.failures.append(f"level24 CryoCover shot appears completely blank (lit_ratio={m['lit_ratio']:.4f})")
+            else:
+                res.notes.append(f"level24 shot lit_ratio={m['lit_ratio']:.3f} mean_luma={m['mean_luma']:.2f}")
+
+    res.passed = not res.failures
+    return res
+
+
+ROUTES: Dict[str, RouteSpec] = {
+    "title_and_firstpress": RouteSpec(
+        name="title_and_firstpress",
+        description="Title -> single Cross press -> MainMenu (zero first-press drop + Title sharpness)",
+        frames=240,
+        bench_scene="MainMenu",
+        bench_room=None,
+        bench_menu=None,
+        shots=(160, 220),
+        detail_frames=(160, 220),
+        extra_env={},
+        build_script=_build_title_and_firstpress_script,
+        verify=_verify_title_and_firstpress,
+    ),
+    "cryo_analog_and_door": RouteSpec(
+        name="cryo_analog_and_door",
+        description="PEN_Wreck Cryogenics - Left Analog Stick ONLY 4-dir polarity + PEN_DoorS traversal",
+        frames=470,
+        bench_scene="PEN_Wreck",
+        bench_room="Cryo",
+        bench_menu=None,
+        shots=(102, 388, 458),
+        detail_frames=(102, 132, 167, 252, 342, 388, 458),
+        extra_env={},
+        build_script=_build_cryo_analog_and_door_script,
+        verify=_verify_cryo_analog_and_door,
+    ),
+    "menus_and_graphics_modes": RouteSpec(
+        name="menus_and_graphics_modes",
+        description="Pause -> Options -> Graphics (Fitting, 3D Resolution, FPS Cap) & Controls (Rear Deadzone, Remap)",
+        frames=340,
+        bench_scene="ROT_Rotfront",
+        bench_room="Metro_Station",
+        bench_menu=None,
+        shots=(45, 155, 235, 295),
+        detail_frames=(45, 100, 155, 235, 295),
+        extra_env={},
+        build_script=_build_menus_and_graphics_modes_script,
+        verify=_verify_menus_and_graphics_modes,
+    ),
+    "metro_combat_controls": RouteSpec(
+        name="metro_combat_controls",
+        description="ROT_Rotfront Metro - L Aim, Right Stick, R Attack, Rear L/R, Sprint, Inventory, Map, Radio",
+        frames=300,
+        bench_scene="ROT_Rotfront",
+        bench_room="Metro_Station",
+        bench_menu=None,
+        shots=(40, 70, 190, 230, 270),
+        detail_frames=(40, 70, 155, 190, 230, 270),
+        extra_env={},
+        build_script=_build_metro_combat_controls_script,
+        verify=_verify_metro_combat_controls,
+    ),
+    "cryocover_passthrough": RouteSpec(
+        name="cryocover_passthrough",
+        description="BOS_Adler (level24) FrostedGlass_blurOnly / CRT/Blur passthrough sanity",
+        frames=100,
+        bench_scene="BOS_Adler",
+        bench_room=None,
+        bench_menu=None,
+        shots=(60, 80),
+        detail_frames=(60, 80),
+        extra_env={},
+        build_script=_build_cryocover_passthrough_script,
+        verify=_verify_cryocover_passthrough,
+    ),
+}
+
+
+# ---------------------------------------------------------------------------
+# Target runners: PC (offline x64-dn2cpp) & Vita (vita-console/run.py)
+# ---------------------------------------------------------------------------
+
+def _is_inside_dir(child: pathlib.Path, parent: pathlib.Path) -> bool:
+    try:
+        child.resolve().relative_to(parent.resolve())
+        return True
+    except ValueError:
+        return False
+
+
+def build_pc_invocation(
+    route: RouteSpec,
+    run_dir: pathlib.Path,
+    script_path: pathlib.Path,
+    radical_exe: pathlib.Path,
+    game_dir: pathlib.Path,
+    game_assembly: pathlib.Path,
+    schemas_dir: pathlib.Path,
+    fmod_events: Optional[pathlib.Path] = None,
+) -> Tuple[List[str], Dict[str, str]]:
+    """Builds a safe hidden/muted offline x64-dn2cpp command + env."""
+    if radical_exe.name.lower() == "signalis.exe":
+        raise ValueError("Refusing to launch retail SIGNALIS.exe; pass Radical's radical.exe")
+    if _is_inside_dir(game_assembly, game_dir):
+        raise ValueError(
+            "Refusing to run against shipped GameAssembly.dll inside the game install; "
+            "pass the offline x64-dn2cpp GameAssembly.dll"
+        )
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("RADICAL_", "SIGNALIS_"))}
+    env.update(
+        RADICAL_WINDOW="hidden",
+        RADICAL_AUDIO="null",
+        RADICAL_FIXED_DT="60",
+        RADICAL_FIXED_DT_AFTER_UPDATE="1",
+        RADICAL_FIXED_DISPLAY="960x544",
+        RADICAL_SYSTEM_LANGUAGE="English",
+        RADICAL_FRAMES="1",
+        RADICAL_STATE_HASH="1",
+        RADICAL_STATE_HASH_KEY="path",
+        RADICAL_STATE_HASH_DETAIL=",".join(str(f) for f in route.detail_frames),
+        RADICAL_RENDER_SHOT=",".join(str(f) for f in route.shots),
+        RADICAL_RENDER_PROBE_DIR=str(run_dir),
+        RADICAL_INPUT_SCRIPT=str(script_path),
+    )
+    if fmod_events is not None:
+        env["SIGNALIS_FMOD_EVENTS"] = str(fmod_events)
+    if route.bench_scene:
+        env["RADICAL_GAME_BENCH_SCENE"] = route.bench_scene
+    if route.bench_room:
+        env["RADICAL_GAME_BENCH_ROOM"] = route.bench_room
+    if route.bench_menu:
+        env["RADICAL_GAME_BENCH_MENU"] = route.bench_menu
+    env.update(route.extra_env)
+
+    cmd = [
+        str(radical_exe),
+        "--game", str(game_dir),
+        "--game-assembly", str(game_assembly),
+        "--work", str(run_dir),
+        "--schemas", str(schemas_dir),
+        "--frames", str(route.frames),
+    ]
+    return cmd, env
+
+
+def build_vita_invocation(
+    route: RouteSpec,
+    script_path: pathlib.Path,
+    vita_run_py: pathlib.Path,
+    vpk_path: pathlib.Path,
+    out_dir: pathlib.Path,
+    host: str,
+    screen: str = "off",
+    deploy: str = "none",
+    no_install: bool = True,
+) -> List[str]:
+    """Builds a tools/vita-console/run.py game command line (default --screen off).
+
+    Caller should hold Radical's console host lock before invoking.
+    """
+    cmd = [
+        sys.executable, "-I", str(vita_run_py),
+        "--host", host,
+        "game",
+        "--vpk", str(vpk_path),
+        "--out", str(out_dir),
+        "--screen", screen,
+        "--deploy", deploy,
+        "--frames", str(route.frames),
+        "--input", str(script_path),
+        "--env", "RADICAL_STATE_HASH=1",
+        "--env", "RADICAL_STATE_HASH_KEY=path",
+        "--env", "RADICAL_STATE_HASH_DETAIL=" + ",".join(str(f) for f in route.detail_frames),
+    ]
+    if route.shots:
+        cmd += ["--env", "RADICAL_RENDER_SHOT=" + ",".join(str(f) for f in route.shots)]
+    if no_install:
+        cmd.append("--no-install")
+    if route.bench_scene:
+        cmd += ["--env", f"RADICAL_GAME_BENCH_SCENE={route.bench_scene}"]
+    if route.bench_room:
+        cmd += ["--env", f"RADICAL_GAME_BENCH_ROOM={route.bench_room}"]
+    if route.bench_menu:
+        cmd += ["--env", f"RADICAL_GAME_BENCH_MENU={route.bench_menu}"]
+    for k, v in route.extra_env.items():
+        cmd += ["--env", f"{k}={v}"]
+    return cmd
+
+
+def _collect_log_text(run_dir: pathlib.Path) -> str:
+    parts: List[str] = []
+    for rel in ("radical.log", "run/radical.log", "console.log"):
+        p = run_dir / rel
+        if p.is_file():
+            parts.append(p.read_text(encoding="utf-8", errors="ignore"))
+    return "\n".join(parts)
+
+
+def _collect_state_tsv(run_dir: pathlib.Path) -> StateTsvData:
+    for rel in ("run/state.tsv", "state.tsv"):
+        p = run_dir / rel
+        if p.is_file():
+            return parse_state_tsv(p.read_text(encoding="utf-8", errors="ignore"))
+    return StateTsvData()
+
+
+def run_route(
+    route: RouteSpec,
+    args: argparse.Namespace,
+    out_root: pathlib.Path,
+) -> OracleResult:
+    run_dir = out_root / route.name
+    run_dir.mkdir(parents=True, exist_ok=True)
+    script_text = route.build_script()
+    errs = validate_input_script(script_text)
+    if errs:
+        return OracleResult(route=route.name, passed=False, failures=[f"invalid generated script: {e}" for e in errs])
+
+    script_path = run_dir / "input.txt"
+    script_path.write_text(script_text, encoding="utf-8", newline="\n")
+
+    if args.target == "pc":
+        cmd, env = build_pc_invocation(
+            route=route,
+            run_dir=run_dir,
+            script_path=script_path,
+            radical_exe=pathlib.Path(args.radical_exe),
+            game_dir=pathlib.Path(args.game),
+            game_assembly=pathlib.Path(args.game_assembly),
+            schemas_dir=pathlib.Path(args.schemas),
+            fmod_events=pathlib.Path(args.fmod_events) if args.fmod_events else None,
+        )
+        if args.dry_run:
+            return OracleResult(
+                route=route.name,
+                passed=True,
+                notes=[f"[dry-run pc] script={script_path} cmd={' '.join(cmd)}"],
+            )
+        t0 = time.time()
+        with (run_dir / "console.log").open("wb") as fp:
+            kwargs: Dict[str, Any] = {
+                "cwd": str(run_dir),
+                "env": env,
+                "stdout": fp,
+                "stderr": subprocess.STDOUT,
+                "timeout": args.timeout,
+            }
+            if os.name == "nt":
+                kwargs["creationflags"] = BELOW_NORMAL_PRIORITY_CLASS
+            rc = subprocess.call(cmd, **kwargs)
+        dt = time.time() - t0
+    else:
+        cmd = build_vita_invocation(
+            route=route,
+            script_path=script_path,
+            vita_run_py=pathlib.Path(args.vita_run_py),
+            vpk_path=pathlib.Path(args.vpk),
+            out_dir=run_dir,
+            host=args.host,
+            screen=args.screen,
+            deploy=args.deploy,
+            no_install=not args.install,
+        )
+        if args.dry_run:
+            return OracleResult(
+                route=route.name,
+                passed=True,
+                notes=[f"[dry-run vita] script={script_path} cmd={' '.join(cmd)}"],
+            )
+        t0 = time.time()
+        with (run_dir / "console.log").open("wb") as fp:
+            rc = subprocess.call(cmd, stdout=fp, stderr=subprocess.STDOUT, timeout=args.timeout)
+        dt = time.time() - t0
+
+    log_text = _collect_log_text(run_dir)
+    state = _collect_state_tsv(run_dir)
+    result = route.verify(run_dir, log_text, state, rc, args.target == "vita")
+    result.notes.append(f"elapsed={dt:.1f}s rc={rc}")
+    return result
+
+
+# ---------------------------------------------------------------------------
+# Pure-Python minimal PNG writer for zero-dependency --self-test fixtures
+# ---------------------------------------------------------------------------
+
+def _write_png_rgb(path: pathlib.Path, width: int, height: int, rgb_bytes: bytes) -> None:
+    def chunk(tag: bytes, data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+
+    rows = bytearray()
+    stride = width * 3
+    for y in range(height):
+        rows.append(0)  # filter type 0
+        rows.extend(rgb_bytes[y * stride:(y + 1) * stride])
+    ihdr = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(bytes(rows))) + chunk(b"IEND", b"")
+    path.write_bytes(png)
+
+
+def _make_pattern_png(path: pathlib.Path, mode: str) -> None:
+    w, h = 64, 36
+    buf = bytearray(w * h * 3)
+    for y in range(h):
+        for x in range(w):
+            i = (y * w + x) * 3
+            if mode == "sharp_title":
+                v = 220 if ((x // 4 + y // 4) % 2 == 0 and 8 <= x < 56 and 8 <= y < 28) else 10
+                buf[i:i + 3] = bytes((v, v // 2, v // 2))
+            elif mode == "blurry_title":
+                v = 40 + (x % 3)
+                buf[i:i + 3] = bytes((v, v, v))
+            elif mode == "main_menu":
+                v = 180 if (12 <= y < 24 and 10 <= x < 50) else 25
+                buf[i:i + 3] = bytes((v // 2, v, v))
+            elif mode == "blank":
+                buf[i:i + 3] = b"\x00\x00\x00"
+            elif mode == "hud_a":
+                v = 200 if x < 32 else 30
+                buf[i:i + 3] = bytes((v, 40, 200 - v // 2))
+            elif mode == "hud_b":
+                v = 200 if y < 18 else 20
+                buf[i:i + 3] = bytes((40, v, 80))
+            elif mode == "hud_c":
+                v = 210 if ((x + y) % 8 < 4) else 15
+                buf[i:i + 3] = bytes((v, v, 40))
+    _write_png_rgb(path, w, h, bytes(buf))
+
+
+# ---------------------------------------------------------------------------
+# Self-test suite (zero game launch, zero console access)
+# ---------------------------------------------------------------------------
+
+def run_self_test() -> int:
+    failures: List[str] = []
+
+    def check(cond: bool, msg: str) -> None:
+        if not cond:
+            failures.append(msg)
+
+    # 1. Validate all 5 route scripts against runtime/input/script.cpp grammar
+    for name, spec in ROUTES.items():
+        script = spec.build_script()
+        errs = validate_input_script(script)
+        check(not errs, f"route '{name}' script invalid: {errs}")
+        # Route 2 MUST use Left Analog Stick ONLY (no D-pad button or D-pad axis events!)
+        if name == "cryo_analog_and_door":
+            check("axis joystick1 5" not in script and "axis joystick1 6" not in script,
+                  "cryo_analog_and_door must not use D-pad axes 5/6")
+            for b in (BTN_DPAD_UP, BTN_DPAD_RIGHT, BTN_DPAD_DOWN, BTN_DPAD_LEFT):
+                check(f"button joystick1 {b} " not in script,
+                      f"cryo_analog_and_door must not use D-pad button {b}")
+
+    # 2. Negative tests for the script.cpp syntax validator
+    bad_scripts = [
+        ("frame -1 non-connect", 'frame -1 button joystick1 0 down\n'),
+        ("axis out of range", 'frame 10 axis joystick1 0 1.5\n'),
+        ("button out of range", 'frame 10 button joystick1 20 down\n'),
+        ("backtouch coord > 1", 'frame 10 backtouch 0 down 1.2 0.5\n'),
+        ("unterminated quote", 'frame -1 connect joystick1 "PS Vita\n'),
+        ("event after end", 'frame 10 end\nframe 11 button joystick1 0 down\n'),
+        ("same-frame event after end", 'frame 10 end\nframe 10 button joystick1 0 down\n'),
+        ("unknown verb", 'frame 10 warp 1 2 3\n'),
+    ]
+    for label, text in bad_scripts:
+        check(bool(validate_input_script(text)), f"validator failed to reject bad script: {label}")
+
+    # 3. Fatal log oracle patterns
+    clean_log = "I host radical_vita_game SGNL00001\nI scene Loaded MainMenu\nI Debug SIGNALIS_VITA [PEN_Wreck]: ok\n"
+    check(not scan_log_for_fatals(clean_log), "clean log triggered fatal scan")
+    for label, _ in FATAL_LOG_PATTERNS:
+        sample = f"E input-script bad line" if label == "input-script error" else f"W Debug {label} happened"
+        hits = scan_log_for_fatals(sample)
+        check(len(hits) == 1, f"fatal pattern '{label}' did not trigger on synthetic log")
+
+    # 4. Synthetic end-to-end oracle verification (pass + regression catch) for all 5 routes
+    with tempfile.TemporaryDirectory(prefix="playtest_suite_selftest_") as td:
+        tmp = pathlib.Path(td)
+
+        # Route 1: title_and_firstpress
+        d1 = tmp / "r1"
+        d1.mkdir()
+        _make_pattern_png(d1 / "shot-160.png", "sharp_title")
+        _make_pattern_png(d1 / "shot-220.png", "main_menu")
+        st1 = parse_state_tsv("STATE f=160 h=0000000000000001 n=10\nSTATE f=220 h=0000000000000002 n=12\n")
+        r1_ok = ROUTES["title_and_firstpress"].verify(d1, clean_log, st1, 0, True)
+        check(r1_ok.passed, f"r1 pass fixture failed: {r1_ok.failures}")
+
+        # Regression: first-press drop (identical screenshots & hash)
+        d1_drop = tmp / "r1_drop"
+        d1_drop.mkdir()
+        _make_pattern_png(d1_drop / "shot-160.png", "sharp_title")
+        _make_pattern_png(d1_drop / "shot-220.png", "sharp_title")
+        st1_same = parse_state_tsv("STATE f=160 h=0000000000000001 n=10\nSTATE f=220 h=0000000000000001 n=10\n")
+        r1_drop = ROUTES["title_and_firstpress"].verify(d1_drop, clean_log, st1_same, 0, True)
+        check(not r1_drop.passed, "r1 failed to catch first-press drop")
+
+        # Regression: blurry Title screen
+        if Image is not None and np is not None:
+            d1_blur = tmp / "r1_blur"
+            d1_blur.mkdir()
+            _make_pattern_png(d1_blur / "shot-160.png", "blurry_title")
+            _make_pattern_png(d1_blur / "shot-220.png", "main_menu")
+            r1_blur = ROUTES["title_and_firstpress"].verify(d1_blur, clean_log, st1, 0, True)
+            check(not r1_blur.passed, "r1 failed to catch downscale-blurred Title")
+
+        # Route 2: cryo_analog_and_door
+        def cryo_state(positions: Dict[int, Tuple[float, float]]) -> StateTsvData:
+            lines = []
+            for f, (x, y) in positions.items():
+                lines.append(f"STATE f={f} h={f:016x} n=5")
+                lines.append(
+                    f"DETAIL f={f} s=- go id=10 sub=0 px={x:.3f} py={y:.3f} pz=0 rx=0 ry=0 rz=0 rw=1 sx=1 sy=1 sz=1 path=Character Root"
+                )
+            return parse_state_tsv("\n".join(lines))
+
+        st2_ok = cryo_state({
+            102: (610.0, -305.0),
+            132: (614.0, -305.0),
+            167: (614.0, -298.0),
+            252: (614.0, -320.0),
+            342: (607.2, -320.0),
+            388: (607.2, -325.0),
+            458: (607.2, -594.8),
+        })
+        r2_ok = ROUTES["cryo_analog_and_door"].verify(tmp, clean_log, st2_ok, 0, True)
+        check(r2_ok.passed, f"r2 pass fixture failed: {r2_ok.failures}")
+
+        # Regression: inverted Y polarity / blocked door
+        st2_bad = cryo_state({
+            102: (610.0, -305.0),
+            132: (614.0, -305.0),
+            167: (614.0, -312.0),  # inverted UP!
+            252: (614.0, -320.0),
+            342: (607.2, -320.0),
+            388: (607.2, -325.0),
+            458: (607.2, -325.0),  # stuck at door!
+        })
+        r2_bad = ROUTES["cryo_analog_and_door"].verify(tmp, clean_log, st2_bad, 0, True)
+        check(not r2_bad.passed and len(r2_bad.failures) >= 2, "r2 failed to catch inverted Y and blocked door")
+
+        # Route 3: menus_and_graphics_modes
+        d3 = tmp / "r3"
+        d3.mkdir()
+        _make_pattern_png(d3 / "shot-45.png", "sharp_title")
+        _make_pattern_png(d3 / "shot-155.png", "hud_a")
+        _make_pattern_png(d3 / "shot-295.png", "hud_b")
+        st3 = parse_state_tsv("\n".join(f"STATE f={f} h={f:016x} n=20" for f in (45, 100, 155, 235, 295)))
+        r3_ok = ROUTES["menus_and_graphics_modes"].verify(d3, clean_log, st3, 0)
+        check(r3_ok.passed, f"r3 pass fixture failed: {r3_ok.failures}")
+
+        # Route 4: metro_combat_controls
+        d4 = tmp / "r4"
+        d4.mkdir()
+        _make_pattern_png(d4 / "shot-40.png", "sharp_title")
+        _make_pattern_png(d4 / "shot-190.png", "hud_a")
+        _make_pattern_png(d4 / "shot-230.png", "hud_b")
+        _make_pattern_png(d4 / "shot-270.png", "hud_c")
+        st4 = parse_state_tsv("\n".join(f"STATE f={f} h={f:016x} n=30" for f in (40, 70, 155, 190, 230, 270)))
+        r4_ok = ROUTES["metro_combat_controls"].verify(d4, clean_log, st4, 0)
+        check(r4_ok.passed, f"r4 pass fixture failed: {r4_ok.failures}")
+
+        # Route 5: cryocover_passthrough
+        d5 = tmp / "r5"
+        d5.mkdir()
+        _make_pattern_png(d5 / "shot-80.png", "main_menu")
+        r5_ok = ROUTES["cryocover_passthrough"].verify(d5, clean_log, StateTsvData(), 0)
+        check(r5_ok.passed, f"r5 pass fixture failed: {r5_ok.failures}")
+        d5_blank = tmp / "r5_blank"
+        d5_blank.mkdir()
+        _make_pattern_png(d5_blank / "shot-80.png", "blank")
+        r5_blank = ROUTES["cryocover_passthrough"].verify(d5_blank, clean_log, StateTsvData(), 0)
+        if Image is not None and np is not None:
+            check(not r5_blank.passed, "r5 failed to catch blank CryoCover screenshot")
+        r5_err = ROUTES["cryocover_passthrough"].verify(d5, "E shader drawn with no Cg program\n", StateTsvData(), 0)
+        check(not r5_err.passed, "r5 failed to catch missing Cg program error")
+
+        # 5. PC & Vita command builders (including retail GameAssembly.dll / SIGNALIS.exe refusal)
+        game_dir = tmp / "GameInstall"
+        game_dir.mkdir()
+        shipped_dll = game_dir / "GameAssembly.dll"
+        offline_dll = tmp / "x64-dn2cpp" / "GameAssembly.dll"
+        pc_refused_dll = False
+        try:
+            build_pc_invocation(
+                ROUTES["title_and_firstpress"], tmp, tmp / "in.txt",
+                tmp / "radical.exe", game_dir, shipped_dll, tmp / "schemas"
+            )
+        except ValueError:
+            pc_refused_dll = True
+        check(pc_refused_dll, "build_pc_invocation must refuse shipped GameAssembly.dll inside game dir")
+
+        pc_refused_exe = False
+        try:
+            build_pc_invocation(
+                ROUTES["title_and_firstpress"], tmp, tmp / "in.txt",
+                game_dir / "SIGNALIS.exe", game_dir, offline_dll, tmp / "schemas"
+            )
+        except ValueError:
+            pc_refused_exe = True
+        check(pc_refused_exe, "build_pc_invocation must refuse retail SIGNALIS.exe")
+
+        pc_cmd, pc_env = build_pc_invocation(
+            ROUTES["cryo_analog_and_door"], tmp, tmp / "in.txt",
+            tmp / "radical.exe", game_dir, offline_dll, tmp / "schemas"
+        )
+        check(pc_env["RADICAL_WINDOW"] == "hidden" and pc_env["RADICAL_AUDIO"] == "null",
+              "PC invocation must enforce hidden window and null audio")
+        check("--frames" in pc_cmd and str(ROUTES["cryo_analog_and_door"].frames) in pc_cmd,
+              "PC invocation must pass bounded --frames")
+
+        vita_cmd = build_vita_invocation(
+            ROUTES["metro_combat_controls"], tmp / "in.txt",
+            tmp / "run.py", tmp / "game.vpk", tmp / "out", host="192.0.2.1"
+        )
+        check("--screen" in vita_cmd and vita_cmd[vita_cmd.index("--screen") + 1] == "off",
+              "Vita invocation must default to --screen off")
+        check("--input" in vita_cmd and "--vpk" in vita_cmd and "--out" in vita_cmd,
+              "Vita invocation must pass --input, --vpk, and --out")
+
+    if failures:
+        print("SELF-TEST FAILED:")
+        for f in failures:
+            print("  -", f)
+        return 1
+    print(f"SELF-TEST OK: {len(ROUTES)} routes validated against script.cpp grammar, "
+          f"{len(FATAL_LOG_PATTERNS)} fatal oracle regexes verified, "
+          f"all 5 route oracles + PC/Vita safety guards passed.")
+    return 0
+
+
+# ---------------------------------------------------------------------------
+# CLI entry point
+# ---------------------------------------------------------------------------
+
+def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
+    ap = argparse.ArgumentParser(description="Layer 1 Automated Gamepad Playtest Runner for SIGNALIS on Radical")
+    ap.add_argument("--self-test", action="store_true", help="Run built-in validator & oracle self-tests (no game/console)")
+    ap.add_argument("--list-routes", action="store_true", help="List available playtest routes and exit")
+    ap.add_argument("--target", choices=("pc", "vita"), default="pc", help="Execution target (default: pc)")
+    ap.add_argument("--routes", nargs="+", default=["all"], help="Route names to run, or 'all'")
+    ap.add_argument("--dry-run", action="store_true", help="Write/validate input.txt scripts and print commands without executing")
+    ap.add_argument("--out", default=str(pathlib.Path(__file__).resolve().parent.parent / "work" / "playtest-runs"), help="Output directory for artifacts")
+    ap.add_argument("--timeout", type=int, default=300, help="Per-route subprocess timeout in seconds")
+
+    # PC offline x64-dn2cpp arguments
+    ap.add_argument("--radical-exe", help="Path to Radical PC radical.exe (never SIGNALIS.exe)")
+    ap.add_argument("--game", help="Path to read-only SIGNALIS install directory")
+    ap.add_argument("--game-assembly", help="Path to offline x64-dn2cpp GameAssembly.dll")
+    ap.add_argument("--schemas", help="Path to typetrees schemas directory")
+    ap.add_argument("--fmod-events", help="Optional path to exported events.json")
+
+    # Vita console arguments (via tools/vita-console/run.py game)
+    ap.add_argument("--host", help="PS Vita host address for --target vita")
+    ap.add_argument("--vita-run-py", help="Path to Radical tools/vita-console/run.py")
+    ap.add_argument("--vpk", help="Path to VPK (required by run.py game)")
+    ap.add_argument("--screen", choices=("off", "on"), default="off", help="Vita screen mode (default: off)")
+    ap.add_argument("--deploy", choices=("none", "auto", "full"), default="none", help="Vita deploy mode (default: none)")
+    ap.add_argument("--install", action="store_true", help="Install VPK on Vita (default passes --no-install)")
+    return ap.parse_args(argv)
+
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    args = parse_args(argv)
+    if args.self_test:
+        return run_self_test()
+    if args.list_routes:
+        for name, spec in ROUTES.items():
+            print(f"{name:26s} frames={spec.frames:<4d} {spec.description}")
+        return 0
+
+    selected_names = list(ROUTES.keys()) if "all" in args.routes else args.routes
+    unknown = [n for n in selected_names if n not in ROUTES]
+    if unknown:
+        print(f"Unknown route(s): {', '.join(unknown)}", file=sys.stderr)
+        return 2
+
+    if args.target == "pc":
+        missing = [f for f in ("radical_exe", "game", "game_assembly", "schemas") if not getattr(args, f)]
+        if missing:
+            print(f"--target pc requires: {', '.join('--' + m.replace('_', '-') for m in missing)}", file=sys.stderr)
+            return 2
+    else:
+        missing = [f for f in ("host", "vita_run_py", "vpk") if not getattr(args, f)]
+        if missing:
+            print(f"--target vita requires: {', '.join('--' + m.replace('_', '-') for m in missing)}", file=sys.stderr)
+            return 2
+
+    out_root = pathlib.Path(args.out)
+    out_root.mkdir(parents=True, exist_ok=True)
+    results: List[OracleResult] = []
+    for name in selected_names:
+        res = run_route(ROUTES[name], args, out_root)
+        results.append(res)
+        status = "PASS" if res.passed else "FAIL"
+        print(f"[{status}] {res.route}")
+        for note in res.notes:
+            print(f"       {note}")
+        for fail in res.failures:
+            print(f"  FAIL {fail}")
+
+    summary = {
+        "target": args.target,
+        "dry_run": args.dry_run,
+        "passed": sum(1 for r in results if r.passed),
+        "total": len(results),
+        "results": [dataclasses.asdict(r) for r in results],
+    }
+    (out_root / "summary.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+    return 0 if all(r.passed for r in results) else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

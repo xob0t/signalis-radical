@@ -1,0 +1,19 @@
+// Cleanroom Hidden/Brightness Effect 1-pass FP16 brightness/contrast blit for PS Vita GXM.
+uniform sampler2D _MainTex;
+#ifdef HAS__Brightness
+uniform float _Brightness;
+#else
+#define _Brightness 1.0
+#endif
+#ifdef HAS__Contrast
+uniform float _Contrast;
+#else
+#define _Contrast 1.0
+#endif
+
+half4 main(float2 uv : TEXCOORD0) : COLOR {
+    half4 c = (half4)tex2D(_MainTex, uv);
+    half3 rgb = (c.rgb - half3(0.5, 0.5, 0.5)) * (half)_Contrast + half3(0.5, 0.5, 0.5);
+    c.rgb = saturate(rgb * (half)_Brightness);
+    return c;
+}

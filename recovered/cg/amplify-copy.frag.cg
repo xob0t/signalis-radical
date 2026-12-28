@@ -1,0 +1,6 @@
+// Cleanroom Amplify Color passthrough FP16 fragment program (float4 texcoord) for PS Vita GXM.
+uniform sampler2D _MainTex;
+
+half4 main(float4 texcoord : TEXCOORD0) : COLOR {
+    return (half4)tex2D(_MainTex, texcoord.xy);
+}

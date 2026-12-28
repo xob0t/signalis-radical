@@ -18,22 +18,244 @@
     "signatures": "${REWIND_SIGNATURES}",
     "cecil": "${MONO_CECIL}"
   },
+  "pass_sources": [
+    "passes/*.cs",
+    "${RADICAL_ROOT}/tools/fmod/passes/FmodRedirect.cs"
+  ],
   "vita": {
     "title_id": "SGNL00001",
     "title": "SIGNALIS",
     "short_title": "SIGNALIS",
     "data": "ux0:radical-data/signalis/Data",
     "platform": "WindowsPlayer",
+    "cg_programs": "cg/cg-programs.txt",
     "physics3d": true,
-    "navmesh": false,
-    "gc_time_slice_ms": 3
+    "navmesh": true,
+    "gc_time_slice_ms": 3,
+    "env": {
+      "RADICAL_AUDIO_DECODE_CACHE": "20",
+      "RADICAL_AUDIO_DECODE_SECONDS": "16.5",
+      "RADICAL_AUDIO_IGNORE_DISABLE": "1",
+      "RADICAL_AUDIO_KEEP_COMPRESSED": "1",
+      "RADICAL_AUDIO_MEMORY_BUFFER_MS": "750",
+      "RADICAL_AUDIO_PRELOAD": "0",
+      "RADICAL_AUDIO_RATE": "24000",
+      "RADICAL_AUDIO_REAL_VOICES": "16",
+      "RADICAL_GPU_SKIN_SCALED": "1",
+      "RADICAL_GXM_LAZY_CLEARS": "1",
+      "RADICAL_OPAQUE_FWDADD_BATCH": "1",
+      "RADICAL_SKIN_POSE_EPS": "0.002",
+      "RADICAL_VITA_CUBEMAP_MAX_SIZE": "128",
+      "RADICAL_VITA_GXM_PREWARM_LPDDR_MIB": "8",
+      "RADICAL_VITA_SHADOW_MAX_SIZE": "512",
+      "RADICAL_VITA_USER_RESERVE_MIB": "20"
+    }
   },
   "assemblies": [
     {
-      "name": "Assembly-CSharp"
+      "name": "UnityEngine.CoreModule",
+      "passes": [
+        "BootFixes",
+        "UnityApiRestore",
+        "BclCompat"
+      ]
     },
     {
-      "name": "Assembly-CSharp-firstpass"
+      "name": "UnityEngine.AudioModule",
+      "passes": [
+        "UnityApiRestore"
+      ]
+    },
+    {
+      "name": "FmodCompat",
+      "replacement": {
+        "sources": [
+          "${RADICAL_ROOT}/tools/fmod/compat/FmodConfig.cs",
+          "${RADICAL_ROOT}/tools/fmod/compat/FmodJson.cs",
+          "${RADICAL_ROOT}/tools/fmod/compat/FmodRuntime.cs",
+          "${RADICAL_ROOT}/tools/fmod/compat/FmodInstance.cs",
+          "${RADICAL_ROOT}/tools/fmod/compat/FmodNative.cs",
+          "compat/SignalisFmodSetup.cs",
+          "compat/FmodUnityBridge.cs",
+          "compat/TmpMarkup.cs",
+          "compat/VitaRuntime.cs",
+          "compat/VitaControls.cs",
+          "compat/VitaTrophies.cs"
+        ],
+        "references": [
+          "mscorlib.dll",
+          "System.dll",
+          "System.Core.dll",
+          "UnityEngine.CoreModule.dll",
+          "UnityEngine.AudioModule.dll",
+          "UnityEngine.PhysicsModule.dll",
+          "UnityEngine.Physics2DModule.dll",
+          "UnityEngine.InputLegacyModule.dll",
+          "UnityEngine.ParticleSystemModule.dll",
+          "UnityEngine.AnimationModule.dll",
+          "UnityEngine.UIModule.dll"
+        ],
+        "unsafe": true,
+        "new_assembly": true
+      }
+    },
+    {
+      "name": "Assembly-CSharp",
+      "passes": [
+        "Platform",
+        "BootFixes",
+        "RadioFix",
+        "SignalisFmodPass",
+        "VitaOpt",
+        "BclCompat"
+      ],
+      "forbid": [
+        "com.rlabrecque.steamworks.net",
+        "Rewired_Windows"
+      ],
+      "forbid_native": [
+        "steam_api",
+        "DualSenseWindowsNative",
+        "Rewired_DirectInput",
+        "fmodstudio",
+        "fccore"
+      ]
+    },
+    {
+      "name": "Assembly-CSharp-firstpass",
+      "passes": [
+        "Platform",
+        "BootFixes",
+        "VitaOpt",
+        "BclCompat"
+      ],
+      "forbid_native": [
+        "fccore"
+      ]
+    },
+    {
+      "name": "FMODUnity",
+      "passes": [
+        "SignalisFmodPass",
+        "VitaOpt",
+        "BclCompat"
+      ],
+      "forbid_native": [
+        "fmodstudio"
+      ]
+    },
+    {
+      "name": "Rewired_Core",
+      "passes": [
+        "RewiredStub",
+        "VitaOpt",
+        "BclCompat"
+      ],
+      "forbid_native": [
+        "SDL2",
+        "libSDL2"
+      ]
+    },
+    {
+      "name": "AstarPathfindingProject",
+      "passes": [
+        "BootFixes",
+        "AstarFixes",
+        "VitaOpt",
+        "BclCompat"
+      ]
+    },
+    {
+      "name": "Pathfinding.ClipperLib",
+      "passes": [
+        "BclCompat"
+      ]
+    },
+    {
+      "name": "Pathfinding.Ionic.Zip.Reduced",
+      "passes": [
+        "AstarFixes",
+        "BclCompat"
+      ]
+    },
+    {
+      "name": "Pathfinding.Poly2Tri",
+      "passes": [
+        "BclCompat"
+      ]
+    },
+    {
+      "name": "ch.sycoforge.Decal",
+      "passes": [
+        "BootFixes",
+        "VitaOpt",
+        "BclCompat"
+      ]
+    },
+    {
+      "name": "MeshExtension"
+    },
+    {
+      "name": "Sirenix.Serialization",
+      "passes": [
+        "BclCompat"
+      ]
+    },
+    {
+      "name": "Sirenix.Serialization.Config"
+    },
+    {
+      "name": "Sirenix.Serialization.AOTGenerated"
+    },
+    {
+      "name": "Sirenix.OdinInspector.Attributes"
+    },
+    {
+      "name": "Sirenix.OdinInspector.CompatibilityLayer"
+    },
+    {
+      "name": "Sirenix.Utilities",
+      "passes": [
+        "BootFixes",
+        "BclCompat"
+      ]
+    },
+    {
+      "name": "Unity.Timeline",
+      "passes": [
+        "BclCompat"
+      ]
+    },
+    {
+      "name": "UnityEngine.UI",
+      "passes": [
+        "BootFixes",
+        "BclCompat"
+      ]
+    },
+    {
+      "name": "UnityEngine.IMGUIModule",
+      "passes": [
+        "BclCompat"
+      ]
+    },
+    {
+      "name": "UnityEngine.TextRenderingModule",
+      "passes": [
+        "BclCompat"
+      ]
+    },
+    {
+      "name": "UnityEngine.UIModule",
+      "passes": [
+        "BclCompat"
+      ]
+    },
+    {
+      "name": "Unity.RenderPipelines.Core.Runtime",
+      "passes": [
+        "BclCompat"
+      ]
     }
   ]
 }

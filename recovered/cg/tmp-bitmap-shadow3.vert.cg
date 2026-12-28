@@ -1,0 +1,113 @@
+// Cleanroom TextMeshPro/BitmapShadow pass 2 vertex program for PS Vita GXM (_Shadow3X/Y).
+// Only same-stage constants can be copied into BUFFER[1]. Keep field order in sync.
+#if (!defined(HAS_glstate_matrix_mvp) && defined(HAS_unity_MatrixVP)) || defined(HAS_unity_FogParams) || defined(HAS__ScreenParams) || defined(HAS__Time) || defined(HAS_glstate_matrix_projection)
+struct PerCamera {
+#if !defined(HAS_glstate_matrix_mvp) && defined(HAS_unity_MatrixVP)
+    float4 unity_MatrixVP[4];
+#endif
+#ifdef HAS_unity_FogParams
+    float4 unity_FogParams;
+#endif
+#ifdef HAS__ScreenParams
+    float4 _ScreenParams;
+#endif
+#ifdef HAS__Time
+    float4 _Time;
+#endif
+#ifdef HAS_glstate_matrix_projection
+    float4 glstate_matrix_projection[4];
+#endif
+};
+uniform PerCamera u_PerCamera : BUFFER[1];
+#endif
+
+#ifdef HAS_glstate_matrix_mvp
+uniform float4 glstate_matrix_mvp[4];
+#elif defined(HAS_unity_MatrixVP)
+#define unity_MatrixVP u_PerCamera.unity_MatrixVP
+#else
+// Keep the default-buffer fallback for layouts without a vertex VP.
+uniform float4 unity_MatrixVP[4];
+#endif
+#ifndef HAS_glstate_matrix_mvp
+uniform float4 unity_ObjectToWorld[4];
+#endif
+#ifdef HAS__ScreenParams
+#define _ScreenParams u_PerCamera._ScreenParams
+#else
+#define _ScreenParams float4(960.0, 544.0, 1.00104, 1.00184)
+#endif
+#ifdef HAS__FaceTex_ST
+uniform float4 _FaceTex_ST;
+#else
+#define _FaceTex_ST float4(1.0, 1.0, 0.0, 0.0)
+#endif
+#ifdef HAS__ShadowColor
+uniform float4 _ShadowColor;
+#else
+#define _ShadowColor float4(0.0, 0.0, 0.0, 1.0)
+#endif
+#ifdef HAS__Shadow3X
+uniform float _Shadow3X;
+#else
+#define _Shadow3X 0.0
+#endif
+#ifdef HAS__Shadow3Y
+uniform float _Shadow3Y;
+#else
+#define _Shadow3Y 0.0
+#endif
+#ifdef HAS__VertexOffsetX
+uniform float _VertexOffsetX;
+#else
+#define _VertexOffsetX 0.0
+#endif
+#ifdef HAS__VertexOffsetY
+uniform float _VertexOffsetY;
+#else
+#define _VertexOffsetY 0.0
+#endif
+#ifdef HAS__ClipRect
+uniform float4 _ClipRect;
+#else
+#define _ClipRect float4(-32767.0, -32767.0, 32767.0, 32767.0)
+#endif
+#ifdef HAS__MaskSoftnessX
+uniform float _MaskSoftnessX;
+#else
+#define _MaskSoftnessX 0.0
+#endif
+#ifdef HAS__MaskSoftnessY
+uniform float _MaskSoftnessY;
+#else
+#define _MaskSoftnessY 0.0
+#endif
+
+void main(float4 position : POSITION, float4 color : COLOR, float2 uv0 : TEXCOORD0, float2 uv1 : TEXCOORD1,
+          out float4 o_position : POSITION, out float4 o_color : COLOR0, out float4 o_uv : TEXCOORD0,
+          out float4 o_mask : TEXCOORD1) {
+    float2 screen = max(_ScreenParams.xy, float2(1.0, 1.0));
+    float2 vert = position.xy + float2(_VertexOffsetX + _Shadow3X, _VertexOffsetY + _Shadow3Y);
+#ifdef HAS_glstate_matrix_mvp
+    float4 c = glstate_matrix_mvp[0] * vert.x + glstate_matrix_mvp[1] * vert.y +
+               glstate_matrix_mvp[2] * position.z + glstate_matrix_mvp[3];
+#else
+    float4 w = unity_ObjectToWorld[0] * vert.x + unity_ObjectToWorld[1] * vert.y +
+               unity_ObjectToWorld[2] * position.z + unity_ObjectToWorld[3];
+    float4 c = unity_MatrixVP[0] * w.x + unity_MatrixVP[1] * w.y +
+               unity_MatrixVP[2] * w.z + unity_MatrixVP[3] * w.w;
+#endif
+    o_position = c;
+    o_color = float4(_ShadowColor.rgb, color.a * _ShadowColor.a);
+    o_uv = float4(uv0, uv1 * _FaceTex_ST.xy + _FaceTex_ST.zw);
+
+    float4 cr = clamp(_ClipRect, -2e10, 2e10);
+    o_mask.xy = vert * 2.0 - cr.xy - cr.zw;
+#ifdef HAS_glstate_matrix_projection
+    float2 projScale = abs(screen * float2(u_PerCamera.glstate_matrix_projection[0].x, u_PerCamera.glstate_matrix_projection[1].y));
+#else
+    float2 projScale = screen;
+#endif
+    float2 pixSize = c.w / max(projScale, float2(1e-5, 1e-5));
+    o_mask.zw = 0.25 / max(float2(_MaskSoftnessX, _MaskSoftnessY) * 0.25 + abs(pixSize), float2(1e-5, 1e-5));
+}

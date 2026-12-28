@@ -1,0 +1,4 @@
+// Cleanroom zero-output fragment program for DepthMask and depth-only passes on PS Vita GXM.
+half4 main() : COLOR {
+    return half4(0.0, 0.0, 0.0, 0.0);
+}

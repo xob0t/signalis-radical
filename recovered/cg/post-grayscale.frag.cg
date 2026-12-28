@@ -1,0 +1,15 @@
+// Cleanroom Hidden/Grayscale Effect 1-pass FP16 ramp LUT blit for PS Vita GXM.
+uniform sampler2D _MainTex;
+uniform sampler2D _RampTex;
+#ifdef HAS__RampOffset
+uniform float _RampOffset;
+#else
+#define _RampOffset 0.0
+#endif
+
+half4 main(float2 uv : TEXCOORD0) : COLOR {
+    half4 c = (half4)tex2D(_MainTex, uv);
+    half lum = dot(c.rgb, half3(0.299, 0.587, 0.114));
+    half4 ramp = (half4)tex2D(_RampTex, float2(saturate((float)lum + _RampOffset), 0.5));
+    return half4(ramp.rgb, c.a);
+}

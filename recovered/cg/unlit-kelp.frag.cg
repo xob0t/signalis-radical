@@ -1,0 +1,12 @@
+// Cleanroom UnlitKelpShader_Amplify FP16 fragment program for PS Vita GXM.
+uniform sampler2D _TextureSample0;
+#ifdef HAS__Color
+uniform float4 _Color;
+#else
+#define _Color float4(1.0, 1.0, 1.0, 1.0)
+#endif
+
+half4 main(half4 color : COLOR0, float2 uv : TEXCOORD0) : COLOR {
+    half4 c = (half4)tex2D(_TextureSample0, uv) * (half4)_Color * color;
+    return c;
+}

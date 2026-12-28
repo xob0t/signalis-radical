@@ -1,0 +1,6 @@
+// The material selects additive, soft-additive (ALPHA_AS_BLACK: premultiplied
+// RGB with zero alpha), or traditional alpha blending (straight RGB + alpha).
+// The Vita approximation uses no depth or volume texture samples.
+half4 main(half4 light : TEXCOORD0) : COLOR {
+    return light;
+}

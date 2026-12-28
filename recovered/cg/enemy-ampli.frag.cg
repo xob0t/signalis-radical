@@ -1,0 +1,33 @@
+// Cleanroom EnemyShader_Ampli ForwardBase FP16 fragment program for PS Vita GXM.
+uniform sampler2D _MainTexture;
+#ifdef HAS__Color
+uniform float4 _Color;
+#else
+#define _Color float4(1.0, 1.0, 1.0, 1.0)
+#endif
+#ifdef HAS__WorldSpaceLightPos0
+uniform float4 _WorldSpaceLightPos0;
+#else
+#define _WorldSpaceLightPos0 float4(0.0, 1.0, 0.0, 0.0)
+#endif
+#ifdef HAS__LightColor0
+uniform float4 _LightColor0;
+#else
+#define _LightColor0 float4(0.8, 0.8, 0.8, 1.0)
+#endif
+#if (defined(FOG_LINEAR) || defined(FOG_EXP) || defined(FOG_EXP2)) && defined(HAS_unity_FogColor)
+uniform float4 unity_FogColor;
+#endif
+
+half4 main(float2 uv0 : TEXCOORD0,
+           half4 wnormal : TEXCOORD2,
+           half4 sh : TEXCOORD4) : COLOR {
+    half4 tex = (half4)tex2D(_MainTexture, uv0) * (half4)_Color;
+    half3 ldir = (half3)(_WorldSpaceLightPos0.xyz * rsqrt(max(dot(_WorldSpaceLightPos0.xyz, _WorldSpaceLightPos0.xyz), 1e-12)));
+    half ndl = saturate(dot(wnormal.xyz, ldir) * half(0.6) + half(0.4));
+    half3 col = tex.rgb * ((half3)_LightColor0.rgb * ndl + sh.xyz + half3(0.12, 0.12, 0.14));
+#if (defined(FOG_LINEAR) || defined(FOG_EXP) || defined(FOG_EXP2)) && defined(HAS_unity_FogColor)
+    col = lerp((half3)unity_FogColor.rgb, col, wnormal.w);
+#endif
+    return half4(saturate(col), tex.a);
+}

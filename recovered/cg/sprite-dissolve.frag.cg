@@ -1,0 +1,17 @@
+// Sprite dissolve, pass 0. The material uses SrcAlpha / OneMinusSrcAlpha.
+uniform sampler2D _MainTex;
+uniform sampler2D _DissolveTex;
+uniform float _DissolveAmount;
+uniform float _DissolveUVScale;
+uniform float _DissolveInverseOne;
+uniform float _DissolveInverseTwo;
+
+half4 main(half4 color : COLOR0, float2 uv : TEXCOORD0) : COLOR {
+    half4 sprite = (half4)tex2D(_MainTex, uv) * color;
+    // Keep the animated threshold in float so near-one amounts stay below one.
+    float mask = tex2D(_DissolveTex, uv * _DissolveUVScale).r;
+    float level = floor(_DissolveAmount + mask * _DissolveInverseTwo);
+    half coverage = (half)max(0.0, level + 1.0 - _DissolveInverseOne);
+    // Attenuate both RGB and alpha before the hardware blend.
+    return sprite * (sprite.a * coverage);
+}

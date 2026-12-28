@@ -1,0 +1,19 @@
+// Cleanroom Hidden/Amplify Color/BlendCache FP16 LUT cache blend for PS Vita GXM.
+// Supports SIGNALIS's _lerpAmount as well as _LerpAmount.
+uniform sampler2D _RgbTex;
+uniform sampler2D _LerpRgbTex;
+#ifdef HAS__lerpAmount
+uniform float _lerpAmount;
+#define AC_LERP _lerpAmount
+#elif defined(HAS__LerpAmount)
+uniform float _LerpAmount;
+#define AC_LERP _LerpAmount
+#else
+#define AC_LERP 0.0
+#endif
+
+half4 main(float4 texcoord : TEXCOORD0) : COLOR {
+    half4 a = (half4)tex2D(_RgbTex, texcoord.xy);
+    half4 b = (half4)tex2D(_LerpRgbTex, texcoord.xy);
+    return lerp(a, b, (half)AC_LERP);
+}

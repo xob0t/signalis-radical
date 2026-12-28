@@ -1,0 +1,19 @@
+// Cleanroom Shader Forge/GlitchTesting pass 1 FP16 fragment program for PS Vita GXM (no GrabPass).
+uniform sampler2D _NoiseTex;
+#ifdef HAS__Intensity
+uniform float _Intensity;
+#else
+#define _Intensity 0.15
+#endif
+#ifdef HAS__Time
+uniform float4 _Time;
+#else
+#define _Time float4(0.0, 0.0, 0.0, 0.0)
+#endif
+
+half4 main(float2 uv : TEXCOORD0) : COLOR {
+    float2 nuv = frac(uv + float2(_Time.y * 0.7, -_Time.y * 1.1));
+    half4 n = (half4)tex2D(_NoiseTex, nuv);
+    half alpha = saturate((half)_Intensity * n.r);
+    return half4(n.rgb, alpha);
+}

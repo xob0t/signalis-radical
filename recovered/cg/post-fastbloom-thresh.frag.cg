@@ -1,0 +1,15 @@
+// Cleanroom Hidden/FastBloom pass 1 FP16 bright-pass threshold extraction for PS Vita GXM.
+uniform sampler2D _MainTex;
+#ifdef HAS__Parameter
+uniform float4 _Parameter;
+#else
+#define _Parameter float4(1.0, 1.0, 0.5, 0.5)
+#endif
+
+half4 main(float2 uv : TEXCOORD0) : COLOR {
+    half4 c = (half4)tex2D(_MainTex, uv);
+    half thresh = (half)_Parameter.z;
+    half inten = (half)_Parameter.w;
+    half3 bright = max(c.rgb - half3(thresh, thresh, thresh), half3(0.0, 0.0, 0.0)) * inten;
+    return half4(bright, c.a);
+}

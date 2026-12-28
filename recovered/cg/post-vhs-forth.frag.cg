@@ -1,0 +1,23 @@
+// Cleanroom Hidden/postVHSPro_Forth final lightweight FP16 CRT composite for PS Vita GXM.
+// Single extra feedback sample + subtle CRT scanlines & vignette so Vita stays at 60 fps.
+uniform sampler2D _MainTex;
+uniform sampler2D _FeedbackTex;
+#ifdef HAS_feedbackAmp
+uniform float feedbackAmp;
+#else
+#define feedbackAmp 0.0
+#endif
+
+half4 main(float2 uv : TEXCOORD0) : COLOR {
+    half4 c = (half4)tex2D(_MainTex, uv);
+    half amp = saturate((half)feedbackAmp) * half(0.25);
+    if (amp > half(0.001)) {
+        half3 fb = (half3)tex2D(_FeedbackTex, uv).rgb;
+        c.rgb = saturate(c.rgb + fb * amp);
+    }
+    half scan = half(0.95) + half(0.05) * (half)sin(uv.y * 854.513);
+    float2 d = uv - float2(0.5, 0.5);
+    half vig = saturate(half(1.0) - (half)dot(d, d) * half(0.45));
+    c.rgb *= scan * vig;
+    return c;
+}

@@ -17,6 +17,7 @@ WORK = ROOT / "work"
 PACK = ROOT / "recovered"
 PACKAGE = WORK / "recovered-build" / "x64-dn2cpp"
 SCHEMAS = WORK / "typetrees"
+FMOD_EVENTS = WORK / "fmod" / "events.json"
 UNITY_VERSION = "2020.3.36f1"
 DEFAULT_STAGES = ["recover", "repair", "link", "il2cpp", "package"]
 CECIL_URL = "https://api.nuget.org/v3-flatcontainer/mono.cecil/0.10.0-beta6/mono.cecil.0.10.0-beta6.nupkg"
@@ -46,8 +47,10 @@ def cecil():
     return path
 
 
-def rewind_env():
+def rewind_env(engine=None):
     env = dict(os.environ, MONO_CECIL=str(cecil()))
+    if engine is not None:
+        env["RADICAL_ROOT"] = str(engine)
     checkout = locate.rewind_checkout(required=False)
     if not env.get("REWIND_EXE"):
         if checkout is None:
@@ -60,12 +63,42 @@ def rewind_env():
     return env
 
 
+def ensure_fmod_events(engine, game):
+    # Converter updates can add effects to a bank without changing the game build.
+    exporter = ROOT / "tools" / "export_fmod.py"
+    tools = engine / "tools" / "fmod"
+    digest = hashlib.sha256()
+    for source in (exporter, tools / "fmod_bank.py", tools / "fmod_rules.py"):
+        digest.update(hashlib.sha256(source.read_bytes()).digest())
+    stamp = FMOD_EVENTS.with_suffix(".exporter.sha256")
+    fingerprint = digest.hexdigest()
+    if FMOD_EVENTS.is_file() and stamp.is_file() and stamp.read_text(encoding="ascii") == fingerprint:
+        return FMOD_EVENTS
+    env = dict(os.environ, RADICAL_ROOT=str(engine))
+    subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            exporter,
+            "--game",
+            game,
+            "--out",
+            FMOD_EVENTS,
+        ],
+        env=env,
+        check=True,
+    )
+    stamp.write_text(fingerprint, encoding="ascii")
+    return FMOD_EVENTS
+
+
 def build(engine, game, stages):
     tools = engine / "tools"
     subprocess.run(
         [sys.executable, "-I", tools / "typetrees/gen_schema.py", UNITY_VERSION, "--out", SCHEMAS],
         check=True,
     )
+    ensure_fmod_events(engine, game)
     record = WORK / "recovered" / "sources.json"
     record.parent.mkdir(parents=True, exist_ok=True)
     record.write_text(json.dumps(locate.sources(), indent=2) + "\n", encoding="utf-8")
@@ -84,14 +117,14 @@ def build(engine, game, stages):
             game,
             *stages,
         ],
-        env=rewind_env(),
+        env=rewind_env(engine),
         check=True,
     )
 
 
 def verified_assembly(engine, game):
     pipeline = load_module("recovered_build", engine / "tools/recovered/build.py")
-    pack = pipeline.packs.load(PACK, env=rewind_env())
+    pack = pipeline.packs.load(PACK, env=rewind_env(engine))
     try:
         checked = pipeline.check_game(game, pack)
     except pipeline.Refused as err:
@@ -133,15 +166,18 @@ def launch(engine, game, frames, work, env):
     )
 
 
-def run(engine, game, frames, *, work=WORK, env=None):
+def run(engine, game, frames, *, work=WORK, env=None, capture_hz=None):
     if frames < 1:
         raise ValueError("a hidden run needs a positive frame count")
-    env = dict(
-        os.environ if env is None else env,
-        RADICAL_WINDOW="hidden",
-        RADICAL_AUDIO="null",
-        RADICAL_FIXED_DT="1",
-    )
+    if capture_hz is not None and (type(capture_hz) is not int or capture_hz <= 1):
+        raise ValueError("capture_hz must be an integer greater than 1")
+    env = dict(os.environ if env is None else env)
+    env["RADICAL_WINDOW"] = "hidden"
+    env.setdefault("RADICAL_AUDIO", "null")
+    # 1 selects the project's fixed timestep. Higher values match Unity's captureFramerate.
+    env["RADICAL_FIXED_DT"] = "1" if capture_hz is None else str(capture_hz)
+    if FMOD_EVENTS.is_file():
+        env.setdefault("SIGNALIS_FMOD_EVENTS", str(FMOD_EVENTS))
     return launch(engine, game, frames, work, env)
 
 
@@ -149,6 +185,8 @@ def play(engine, game, frames):
     # A manual session must never inherit a scripted route or a test data overlay.
     env = {k: v for k, v in os.environ.items() if not k.upper().startswith("RADICAL_")}
     env.update(RADICAL_WINDOW="normal", RADICAL_AUDIO="device")
+    if FMOD_EVENTS.is_file():
+        env["SIGNALIS_FMOD_EVENTS"] = str(FMOD_EVENTS)
     return launch(engine, game, frames, WORK / "desktop", env)
 
 

@@ -1,0 +1,20 @@
+// Cleanroom Sprites/Multiply FP16 fragment program for PS Vita GXM.
+uniform sampler2D _MainTex;
+#ifdef ETC1_EXTERNAL_ALPHA
+uniform sampler2D _AlphaTex;
+#ifdef HAS__EnableExternalAlpha
+uniform float _EnableExternalAlpha;
+#else
+#define _EnableExternalAlpha 0.0
+#endif
+#endif
+
+half4 main(half4 color : COLOR0, float2 uv : TEXCOORD0) : COLOR {
+    half4 t = (half4)tex2D(_MainTex, uv);
+#ifdef ETC1_EXTERNAL_ALPHA
+    t.a = lerp(t.a, (half)tex2D(_AlphaTex, uv).r, (half)_EnableExternalAlpha);
+#endif
+    half4 c = t * color;
+    c.rgb = lerp(half3(1.0, 1.0, 1.0), c.rgb, c.a);
+    return c;
+}

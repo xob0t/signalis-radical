@@ -1,0 +1,12 @@
+// Solid unlit color for character accessories and rigid props.
+#ifdef HAS__Color
+uniform float4 _Color;
+#endif
+
+half4 main() : COLOR {
+#ifdef HAS__Color
+    return (half4)_Color;
+#else
+    return half4(1, 1, 1, 1);
+#endif
+}

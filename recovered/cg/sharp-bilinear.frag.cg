@@ -1,0 +1,29 @@
+// Cleanroom single-tap Sharp-Bilinear fragment program for PS Vita GXM (CRT/Blur pass 0).
+// Negative pixelSizeX/Y unambiguously activates sharp-bilinear with scale = abs(pixelSize)
+// (exact box-filtered 1.5x for 640x360 -> 960x540/544 with -0.5 texel-center alignment).
+// Any non-negative pixelSize (including 0.0 on FrostedGlass_blurOnly) executes exact passthrough.
+uniform sampler2D _MainTex;
+#ifdef HAS_pixelSizeX
+uniform float pixelSizeX;
+#endif
+#ifdef HAS_pixelSizeY
+uniform float pixelSizeY;
+#endif
+
+#if defined(HAS_pixelSizeX) && defined(HAS_pixelSizeY)
+half4 main(float2 texel : TEXCOORD0, float2 inv_size : TEXCOORD1, float2 raw_uv : TEXCOORD2) : COLOR {
+    float2 uv = raw_uv;
+    if (pixelSizeX < 0.0 && pixelSizeY < 0.0) {
+        float2 scale = float2(-pixelSizeX, -pixelSizeY);
+        float2 i = floor(texel);
+        float2 f = texel - i;
+        float2 sharp = saturate((f - 0.5) * scale + 0.5);
+        uv = (i + 0.5 + sharp) * inv_size;
+    }
+    return (half4)tex2D(_MainTex, uv);
+}
+#else
+half4 main(float2 raw_uv : TEXCOORD2) : COLOR {
+    return (half4)tex2D(_MainTex, raw_uv);
+}
+#endif

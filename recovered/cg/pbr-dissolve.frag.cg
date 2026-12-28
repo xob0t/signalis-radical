@@ -1,0 +1,52 @@
+// Cleanroom Shader Forge/PBR_dissolve_pixel ForwardBase FP16 fragment program for PS Vita GXM.
+uniform sampler2D _MainTex;
+uniform sampler2D _DissolvePattern;
+#ifdef HAS__Color
+uniform float4 _Color;
+#else
+#define _Color float4(1.0, 1.0, 1.0, 1.0)
+#endif
+#ifdef HAS__Amount
+uniform float _Amount;
+#else
+#define _Amount 0.0
+#endif
+#ifdef HAS__Cutoff
+uniform float _Cutoff;
+#else
+#define _Cutoff 0.5
+#endif
+#ifdef HAS__UVTiling
+uniform float _UVTiling;
+#else
+#define _UVTiling 1.0
+#endif
+#ifdef HAS__WorldSpaceLightPos0
+uniform float4 _WorldSpaceLightPos0;
+#else
+#define _WorldSpaceLightPos0 float4(0.0, 1.0, 0.0, 0.0)
+#endif
+#ifdef HAS__LightColor0
+uniform float4 _LightColor0;
+#else
+#define _LightColor0 float4(0.85, 0.85, 0.85, 1.0)
+#endif
+
+half4 main(float2 uv0 : TEXCOORD0,
+           half4 wnormal : TEXCOORD2,
+           half4 sh : TEXCOORD4) : COLOR {
+    half4 tex = (half4)tex2D(_MainTex, uv0) * (half4)_Color;
+    half pat = (half)tex2D(_DissolvePattern, uv0 * max(_UVTiling, 0.01)).r;
+    half d = pat - (half)_Amount;
+    if (_Amount > 0.001) {
+        clip(d);
+    }
+    half3 ldir = (half3)(_WorldSpaceLightPos0.xyz * rsqrt(max(dot(_WorldSpaceLightPos0.xyz, _WorldSpaceLightPos0.xyz), 1e-12)));
+    half ndl = saturate(dot(wnormal.xyz, ldir));
+    half3 col = tex.rgb * ((half3)_LightColor0.rgb * ndl + sh.xyz + half3(0.12, 0.12, 0.14));
+    if (_Amount > 0.001) {
+        half glow = saturate(half(1.0) - d * half(12.0));
+        col += half3(1.0, 0.35, 0.15) * glow;
+    }
+    return half4(saturate(col), tex.a);
+}

@@ -1,0 +1,222 @@
+// Cleanroom Standard / Standard (Specular setup) ForwardBase FP16 fragment program for PS Vita GXM.
+// Adapted from xob0t/superhot-radical recovered/cg/standard-fwd.frag.cg (MIT, (c) 2026 xob0t).
+// Never emits clip() on opaque materials (only under _ALPHATEST_ON) to preserve SGX543 HSR.
+// Triplanar diffuse inputs must agree between ForwardBase and ForwardAdd.
+#if defined(HAS__TopScale) && defined(HAS__SidesScale) && !defined(LIGHTMAP_ON)
+#define EXC_TRIPLANAR
+uniform sampler2D _TopTexture;
+uniform sampler2D _MainTexture;
+uniform float _TopScale;
+uniform float _SidesScale;
+#ifdef HAS__YScale
+uniform float _YScale;
+#else
+#define _YScale 1.0
+#endif
+#ifdef HAS__Tint
+uniform float4 _Tint;
+#else
+#define _Tint float4(1.0, 1.0, 1.0, 1.0)
+#endif
+#ifdef HAS_unity_WorldToObject
+uniform float4 unity_WorldToObject[4];
+#endif
+#ifdef HAS__ParallaxSide
+uniform sampler2D _MainRoughmet;
+uniform sampler2D _TopRoughmet;
+#endif
+
+half4 rockDiffuse(float3 world, half3 normal, out half3 reflectance) {
+    // EXC is Z-up. Blend in object axes, but anchor all three UVs in the room.
+    float3 axis = (float3)normal;
+#ifdef HAS_unity_WorldToObject
+    axis = unity_WorldToObject[0].xyz * axis.x + unity_WorldToObject[1].xyz * axis.y +
+           unity_WorldToObject[2].xyz * axis.z;
+#endif
+    half3 weight = (half3)((axis * axis) / max(dot(axis, axis), 1e-12));
+    float2 xUV = world.yz * _SidesScale;
+    float2 yUV = world.xz * _SidesScale;
+    float2 zUV = float2(world.x, world.y / _YScale) * _TopScale;
+    half3 rock = (half3)tex2D(_MainTexture, xUV).rgb * weight.x +
+                 (half3)tex2D(_MainTexture, yUV).rgb * weight.y +
+                 (half3)tex2D(_TopTexture, zUV).rgb * weight.z;
+#ifdef HAS__ParallaxSide
+    half metal = (half)tex2D(_MainRoughmet, xUV).r * weight.x +
+                 (half)tex2D(_MainRoughmet, yUV).r * weight.y +
+                 (half)tex2D(_TopRoughmet, zUV).r * weight.z;
+#else
+    // NoPara has fixed side and top metallic values and no roughmet samplers.
+    half metal = dot(weight, half3(0.98, 0.98, 0.60));
+#endif
+    half diffuse = half(0.779084) * (half(1.0) - metal);
+    rock *= (half3)_Tint.rgb;
+    reflectance = lerp(half3(0.220916, 0.220916, 0.220916), rock, metal);
+    return half4(rock * diffuse, half(1.0));
+}
+#elif defined(HAS__TriIntensity) && defined(HAS__MainColor) && defined(HAS__Mask_ST) && !defined(LIGHTMAP_ON)
+#define WALL_FLOOR_TRI
+uniform sampler2D _MainTex;
+uniform sampler2D _MainTexture;
+uniform sampler2D _Mask;
+uniform float4 _MainTexture_ST;
+uniform float4 _MainColor;
+uniform float4 _White;
+uniform float _TriIntensity;
+uniform float _Specularity;
+
+half4 tileDiffuse(float2 uv, float3 world, half3 normal, half3 tint) {
+    // WallFloorTri's shader does not reflect _MainTex_ST in its vertex program (standard-fwd /
+    // forward-add apply _MainTex_ST only when HAS__MainTex_ST is defined), and all shipped
+    // WallFloorTri materials use identity _MainTex_ST and _Mask_ST=(1,1,0,0), keeping _MainTex
+    // and _Mask as non-dependent reads on SGX543.
+    half3 tile = (half3)tex2D(_MainTex, uv).rgb;
+    half mask = (half)tex2D(_Mask, uv).r;
+    // 99.90% of WallFloorTri surface area is axis-aligned; scale-invariant 45-degree test
+    // (nz^2 > nx^2 + ny^2) works even for non-unit interpolated normals.
+    float2 projCoord = (float(normal.z) * float(normal.z) > dot((float2)normal.xy, (float2)normal.xy)) ? world.xy : float2(world.x, -world.z);
+    float2 projUV = projCoord * _MainTexture_ST.xy + _MainTexture_ST.zw;
+    half3 detail = (half3)tex2D(_MainTexture, projUV).rgb;
+    half3 layer = lerp((half3)_White.rgb, tint * detail, mask * (half)_TriIntensity);
+    half reflectivity = half(1.0) - (half)_Specularity;
+    return half4(tile * (half3)_MainColor.rgb * layer * (reflectivity * reflectivity), half(1.0));
+}
+#else
+uniform sampler2D _MainTex;
+#endif
+#ifdef _EMISSION
+uniform sampler2D _EmissionMap;
+#endif
+#ifdef LIGHTMAP_ON
+uniform sampler2D unity_Lightmap;
+#ifdef HAS_unity_Lightmap_HDR
+uniform float4 unity_Lightmap_HDR;
+#endif
+#endif
+#ifdef HAS__Color
+uniform float4 _Color;
+#else
+#define _Color float4(1.0, 1.0, 1.0, 1.0)
+#endif
+#ifdef _ALPHATEST_ON
+#ifdef HAS__Cutoff
+uniform float _Cutoff;
+#else
+#define _Cutoff 0.5
+#endif
+#endif
+#ifdef HAS__Glossiness
+uniform float _Glossiness;
+#else
+#define _Glossiness 0.35
+#endif
+#ifdef HAS__Metallic
+uniform float _Metallic;
+#else
+#define _Metallic 0.0
+#endif
+#ifdef HAS__SpecColor
+uniform float4 _SpecColor;
+#endif
+#ifdef HAS__EmissionColor
+uniform float4 _EmissionColor;
+#else
+#define _EmissionColor float4(0.0, 0.0, 0.0, 0.0)
+#endif
+#ifdef HAS__LightColor0
+uniform float4 _LightColor0;
+#endif
+#if (defined(FOG_LINEAR) || defined(FOG_EXP) || defined(FOG_EXP2)) && defined(HAS_unity_FogColor)
+uniform float4 unity_FogColor;
+#endif
+
+half4 main(float2 uv0 : TEXCOORD0,
+#ifdef LIGHTMAP_ON
+           float2 uv1 : TEXCOORD1,
+#elif defined(EXC_TRIPLANAR) || defined(WALL_FLOOR_TRI)
+           float4 world : TEXCOORD1,
+#endif
+           half4 wnormal_ndl : TEXCOORD2,
+           half4 hv_fog : TEXCOORD3
+#ifndef LIGHTMAP_ON
+           , half4 vlit : TEXCOORD4
+#endif
+) : COLOR {
+#ifdef EXC_TRIPLANAR
+    half3 reflectance;
+    half4 tex = rockDiffuse(world.xyz, wnormal_ndl.xyz, reflectance);
+#elif defined(WALL_FLOOR_TRI)
+    half4 tex = tileDiffuse(uv0, world.xyz, wnormal_ndl.xyz, (half3)_Color.rgb);
+#else
+    half4 tex = (half4)tex2D(_MainTex, uv0) * (half4)_Color;
+#endif
+#ifdef LIGHTMAP_ON
+    half4 lm_raw = (half4)tex2D(unity_Lightmap, uv1);
+#endif
+#ifdef _SMOOTHNESS_TEXTURE_ALBEDO_CHANNEL_A
+    half alpha = (half)_Color.a;
+#else
+    half alpha = tex.a;
+#endif
+#ifdef _ALPHATEST_ON
+    clip(alpha - (half)_Cutoff);
+#endif
+
+#ifdef _SPECULARHIGHLIGHTS_OFF
+    const half spec = half(0.0);
+#else
+    half ndh = saturate(dot(wnormal_ndl.xyz, hv_fog.xyz));
+    half s2 = ndh * ndh;
+    half s4 = s2 * s2;
+    half s8 = s4 * s4;
+    half s16 = s8 * s8;
+    half gloss = saturate((half)_Glossiness);
+    half spec = lerp(s8, s16 * s16, gloss) * gloss;
+#endif
+
+#ifdef HAS__LightColor0
+    half3 lcol = (half3)_LightColor0.rgb;
+#else
+    const half3 lcol = half3(0.0, 0.0, 0.0);
+#endif
+
+#ifdef LIGHTMAP_ON
+#ifdef HAS_unity_Lightmap_HDR
+    half lm_hdr = (half)unity_Lightmap_HDR.x;
+#else
+    half lm_hdr = half(5.0);
+#endif
+    half3 light = lcol * wnormal_ndl.w + (lm_hdr * lm_raw.a) * lm_raw.rgb + half3(0.04, 0.04, 0.05);
+#else
+    half3 light = vlit.xyz;
+#endif
+
+#ifdef EXC_TRIPLANAR
+    half3 diff_albedo = tex.rgb;
+    half3 spec_tint = reflectance;
+#elif defined(WALL_FLOOR_TRI)
+    half3 diff_albedo = tex.rgb;
+    half3 spec_tint = (half3)_Specularity.xxx;
+#elif defined(HAS__SpecColor)
+    half3 diff_albedo = tex.rgb;
+    half3 spec_tint = (half3)_SpecColor.rgb;
+#else
+    half met = saturate((half)_Metallic);
+    half3 diff_albedo = tex.rgb * (half(1.0) - met * half(0.7));
+    half3 spec_tint = lerp(half3(0.22, 0.22, 0.22), tex.rgb, met);
+#endif
+
+    half3 col = diff_albedo * light + spec_tint * (lcol * spec);
+#ifdef _EMISSION
+    col += (half3)tex2D(_EmissionMap, uv0).rgb * (half3)_EmissionColor.rgb;
+#endif
+#if (defined(FOG_LINEAR) || defined(FOG_EXP) || defined(FOG_EXP2)) && defined(HAS_unity_FogColor)
+    col = lerp((half3)unity_FogColor.rgb, col, hv_fog.w);
+#endif
+#if defined(_ALPHAPREMULTIPLY_ON)
+    return half4(saturate(col * alpha), alpha);
+#elif defined(_ALPHABLEND_ON)
+    return half4(saturate(col), alpha);
+#else
+    return half4(saturate(col), half(1.0));
+#endif
+}

@@ -1,0 +1,23 @@
+// Cleanroom Hidden/Kino/Glitch/Digital 1-pass FP16 block glitch for PS Vita GXM.
+uniform sampler2D _MainTex;
+uniform sampler2D _NoiseTex;
+uniform sampler2D _TrashTex;
+#ifdef HAS__Intensity
+uniform float _Intensity;
+#else
+#define _Intensity 0.0
+#endif
+
+half4 main(float2 uv : TEXCOORD0) : COLOR {
+    half4 glitch = (half4)tex2D(_NoiseTex, uv);
+    half thresh = half(1.0) - (half)_Intensity * half(1.001);
+    half w_d = step(thresh, pow(glitch.z, half(2.5)));
+    half w_f = step(thresh, pow(glitch.w, half(2.5)));
+    half w_c = step(thresh, pow(glitch.z, half(3.5)));
+    float2 duv = frac(uv + (float2)glitch.xy * (float)w_d);
+    half4 source = (half4)tex2D(_MainTex, duv);
+    half4 trash = (half4)tex2D(_TrashTex, duv);
+    half4 col = lerp(source, trash, w_f);
+    half3 neg = saturate(half3(1.0, 1.0, 1.0) - col.rgb);
+    return half4(lerp(col.rgb, neg, w_c * half(0.5)), col.a);
+}

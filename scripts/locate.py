@@ -50,6 +50,7 @@ REWIND = port_locate.Checkout(
     "rewind-fork",
     env="REWIND_ROOT",
     marker="src/Rewind.Cli/bin/Release/net10.0/rewind.exe",
+    aliases=("Rewind-IL2CPP-Decompiler", "rewind"),
     required=False,
 )
 LOCATOR = port_locate.Locator(REPO, API, checkouts=[REWIND])
@@ -59,7 +60,7 @@ git_revision, exe_status = port_locate.git_revision, port_locate.exe_status
 
 
 def rewind_checkout(required=False):
-    """Optional checkout of rewind-fork holding rewind.exe and Unity signature files."""
+    """Optional checkout of Rewind (fork or upstream) holding rewind.exe and Unity signature files."""
     return LOCATOR.checkout("rewind-fork", required=required)
 
 

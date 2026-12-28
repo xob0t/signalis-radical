@@ -1,0 +1,30 @@
+// Cleanroom Custom/Image Effects/Ion Beam Screen Off 1-pass FP16 CRT shutdown collapse for PS Vita GXM.
+uniform sampler2D _MainTex;
+#ifdef HAS__Intensity
+uniform float _Intensity;
+#else
+#define _Intensity 0.0
+#endif
+
+half4 main(float2 uv : TEXCOORD0) : COLOR {
+    float t = saturate(_Intensity);
+    if (t <= 0.001) {
+        return (half4)tex2D(_MainTex, uv);
+    }
+    if (t >= 0.999) {
+        return half4(0.0, 0.0, 0.0, 1.0);
+    }
+    float v_squeeze = saturate(t * 1.5);
+    float h_squeeze = saturate((t - 0.55) * 2.25);
+    float sy = max(1.0 - v_squeeze * 0.985, 0.004);
+    float sx = max(1.0 - h_squeeze * 0.99, 0.004);
+    float2 p = uv - float2(0.5, 0.5);
+    float2 cuv = float2(p.x / sx, p.y / sy) + float2(0.5, 0.5);
+    if (cuv.x < 0.0 || cuv.x > 1.0 || cuv.y < 0.0 || cuv.y > 1.0) {
+        return half4(0.0, 0.0, 0.0, 1.0);
+    }
+    half4 c = (half4)tex2D(_MainTex, cuv);
+    half flash = (half)(v_squeeze * (1.0 - h_squeeze * 0.85));
+    c.rgb = saturate(lerp(c.rgb, half3(1.0, 1.0, 1.0), flash * half(0.75)));
+    return c;
+}

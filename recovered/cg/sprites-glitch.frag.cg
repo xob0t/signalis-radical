@@ -1,0 +1,63 @@
+// Cleanroom Sprites/Glitch & Unlit/Transparent Modded FP16 fragment program for PS Vita GXM.
+// Lightweight 1-pass horizontal strip displacement and optional subtle RGB channel offset.
+uniform sampler2D _MainTex;
+#ifdef HAS__Time
+uniform float4 _Time;
+#else
+#define _Time float4(0.0, 0.0, 0.0, 0.0)
+#endif
+#ifdef HAS__GlitchInterval
+uniform float _GlitchInterval;
+#else
+#define _GlitchInterval 0.1
+#endif
+#ifdef HAS__DispIntensity
+uniform float _DispIntensity;
+#else
+#define _DispIntensity 0.0
+#endif
+#ifdef HAS__DispProbability
+uniform float _DispProbability;
+#else
+#define _DispProbability 0.0
+#endif
+#ifdef HAS__ColorIntensity
+uniform float _ColorIntensity;
+#else
+#define _ColorIntensity 0.0
+#endif
+#ifdef HAS__ColorProbability
+uniform float _ColorProbability;
+#else
+#define _ColorProbability 0.0
+#endif
+#ifdef HAS__DispGlitchOn
+uniform float _DispGlitchOn;
+#else
+#define _DispGlitchOn 0.0
+#endif
+#ifdef HAS__ColorGlitchOn
+uniform float _ColorGlitchOn;
+#else
+#define _ColorGlitchOn 0.0
+#endif
+
+half4 main(half4 color : COLOR0, float2 uv : TEXCOORD0) : COLOR {
+    float step_t = floor(_Time.y / max(_GlitchInterval, 0.01));
+    float band_row = floor(uv.y * 16.0);
+    float rnd = frac(sin(band_row * 12.9898 + step_t * 78.233) * 43758.5453);
+    float2 suv = uv;
+    if (_DispGlitchOn > 0.5 && rnd < _DispProbability) {
+        float shift = (frac(rnd * 19.31) - 0.5) * _DispIntensity * 0.25;
+        suv.x = frac(suv.x + shift);
+    }
+    half4 t = (half4)tex2D(_MainTex, suv);
+    if (_ColorGlitchOn > 0.5 && rnd < _ColorProbability) {
+        float off = (rnd - 0.5) * _ColorIntensity * 0.04;
+        t.r = (half)tex2D(_MainTex, float2(saturate(suv.x + off), suv.y)).r;
+        t.b = (half)tex2D(_MainTex, float2(saturate(suv.x - off), suv.y)).b;
+    }
+    half4 c = t * color;
+    c.rgb *= c.a;
+    return c;
+}

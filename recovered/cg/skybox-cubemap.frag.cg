@@ -1,0 +1,18 @@
+// Cleanroom Skybox/Cubemap FP16 fragment program for PS Vita GXM.
+uniform samplerCUBE _Tex;
+#ifdef HAS__Tint
+uniform float4 _Tint;
+#else
+#define _Tint float4(0.5, 0.5, 0.5, 1.0)
+#endif
+#ifdef HAS__Exposure
+uniform float _Exposure;
+#else
+#define _Exposure 1.0
+#endif
+
+half4 main(float3 dir : TEXCOORD0) : COLOR {
+    half4 tex = (half4)texCUBE(_Tex, dir);
+    half3 col = tex.rgb * (half3)_Tint.rgb * (half)(_Exposure * 2.0);
+    return half4(saturate(col), half(1.0));
+}

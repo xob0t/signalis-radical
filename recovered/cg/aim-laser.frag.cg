@@ -1,0 +1,29 @@
+// Cleanroom Shader Forge/AimLaser FP16 fragment program for PS Vita GXM.
+uniform sampler2D _MainTex;
+#ifdef HAS__UVTiling
+uniform float _UVTiling;
+#else
+#define _UVTiling 1.0
+#endif
+#ifdef HAS__PanSpeed
+uniform float _PanSpeed;
+#else
+#define _PanSpeed 10.0
+#endif
+#ifdef HAS__NoiseRemap
+uniform float4 _NoiseRemap;
+#else
+#define _NoiseRemap float4(1.0, 0.15, 0.15, 1.0)
+#endif
+#ifdef HAS__Time
+uniform float4 _Time;
+#else
+#define _Time float4(0.0, 0.0, 0.0, 0.0)
+#endif
+
+half4 main(half4 color : COLOR0, float2 uv : TEXCOORD0) : COLOR {
+    float2 puv = float2(uv.x * _UVTiling + _Time.y * _PanSpeed * 0.1, uv.y);
+    half4 tex = (half4)tex2D(_MainTex, puv);
+    half3 rgb = tex.rgb * (half3)_NoiseRemap.rgb * color.rgb;
+    return half4(rgb, tex.a * (half)_NoiseRemap.a * color.a);
+}

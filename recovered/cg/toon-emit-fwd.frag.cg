@@ -1,0 +1,60 @@
+// Cleanroom Toon/Cutoff with Emission ForwardBase FP16 fragment program for PS Vita GXM.
+// Adds _EmitTex * _Emission on top of stepped cel-shaded lighting and alpha cutout.
+uniform sampler2D _MainTex;
+uniform sampler2D _EmitTex;
+#ifdef HAS__Color
+uniform float4 _Color;
+#else
+#define _Color float4(1.0, 1.0, 1.0, 1.0)
+#endif
+#ifdef HAS__Cutoff
+uniform float _Cutoff;
+#else
+#define _Cutoff 0.5
+#endif
+#ifdef HAS__Emission
+uniform float _Emission;
+#else
+#define _Emission 1.0
+#endif
+#ifdef HAS__ShadowThreshold
+uniform float _ShadowThreshold;
+#else
+#define _ShadowThreshold 0.5
+#endif
+#ifdef HAS__ShadowSharpness
+uniform float _ShadowSharpness;
+#else
+#define _ShadowSharpness 20.0
+#endif
+#ifdef HAS__ShadowColor
+uniform float4 _ShadowColor;
+#else
+#define _ShadowColor float4(0.35, 0.35, 0.4, 1.0)
+#endif
+#ifdef HAS__LightColor0
+uniform float4 _LightColor0;
+#else
+#define _LightColor0 float4(0.85, 0.85, 0.85, 1.0)
+#endif
+#if (defined(FOG_LINEAR) || defined(FOG_EXP) || defined(FOG_EXP2)) && defined(HAS_unity_FogColor)
+uniform float4 unity_FogColor;
+#endif
+
+half4 main(float2 uv0 : TEXCOORD0,
+           half4 wnormal_ndl : TEXCOORD1,
+           half4 indirect_fog : TEXCOORD2) : COLOR {
+    half4 tex = (half4)tex2D(_MainTex, uv0) * (half4)_Color;
+    clip(tex.a - (half)_Cutoff);
+
+    half sharp = clamp((half)_ShadowSharpness, half(1.0), half(64.0));
+    half ramp = saturate((wnormal_ndl.w - (half)_ShadowThreshold) * sharp + half(0.5));
+    half3 shaded = lerp((half3)_ShadowColor.rgb, half3(1.0, 1.0, 1.0), ramp);
+    half3 light = (half3)_LightColor0.rgb * shaded + indirect_fog.xyz;
+    half3 emissive = (half3)tex2D(_EmitTex, uv0).rgb * (half)_Emission;
+    half3 col = tex.rgb * light + emissive;
+#if (defined(FOG_LINEAR) || defined(FOG_EXP) || defined(FOG_EXP2)) && defined(HAS_unity_FogColor)
+    col = lerp((half3)unity_FogColor.rgb, col, indirect_fog.w);
+#endif
+    return half4(saturate(col), tex.a);
+}

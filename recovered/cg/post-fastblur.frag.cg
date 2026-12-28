@@ -1,0 +1,21 @@
+// Cleanroom Hidden/FastBloom & Hidden/FastBlur lightweight 4-tap FP16 tent blur for PS Vita GXM.
+uniform sampler2D _MainTex;
+#ifdef HAS__MainTex_TexelSize
+uniform float4 _MainTex_TexelSize;
+#else
+#define _MainTex_TexelSize float4(1.0 / 480.0, 1.0 / 272.0, 480.0, 272.0)
+#endif
+#ifdef HAS__Parameter
+uniform float4 _Parameter;
+#else
+#define _Parameter float4(1.0, 1.0, 0.5, 0.5)
+#endif
+
+half4 main(float2 uv : TEXCOORD0) : COLOR {
+    float2 off = _MainTex_TexelSize.xy * max(_Parameter.x, 1.0);
+    half4 c = (half4)tex2D(_MainTex, uv + float2(-off.x, -off.y));
+    c += (half4)tex2D(_MainTex, uv + float2(off.x, -off.y));
+    c += (half4)tex2D(_MainTex, uv + float2(-off.x, off.y));
+    c += (half4)tex2D(_MainTex, uv + float2(off.x, off.y));
+    return c * half(0.25);
+}

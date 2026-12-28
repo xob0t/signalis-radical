@@ -1,0 +1,16 @@
+// Cleanroom Hidden/Vignetting 1-pass FP16 radial vignette for PS Vita GXM.
+uniform sampler2D _MainTex;
+#ifdef HAS__Intensity
+uniform float _Intensity;
+#else
+#define _Intensity 0.35
+#endif
+
+half4 main(float2 uv : TEXCOORD0) : COLOR {
+    half4 c = (half4)tex2D(_MainTex, uv);
+    float2 d = (uv - float2(0.5, 0.5)) * 2.0;
+    half r2 = (half)dot(d, d);
+    half vig = saturate(half(1.0) - r2 * (half)_Intensity * half(0.35));
+    c.rgb *= vig;
+    return c;
+}
