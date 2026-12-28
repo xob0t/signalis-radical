@@ -20,6 +20,7 @@ API = {
     "port_helpers": 1,
     "texture_subst": 3,
     "web_builder": 6,
+    "web_site": 1,
 }
 
 
