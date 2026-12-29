@@ -44,6 +44,14 @@ class RepairedMethods(unittest.TestCase):
             self.assertIn(f"stfld System.{value} DialogueriTween::{name}", args)
         self.assertIn("DialogueriTween::GetEasingFunction()", args)
 
+    def test_tile_rotation_replacement_uses_three_quarter_turns(self):
+        # The browser leaves this body to BootFixes. Check the implementation
+        # without relying on any instructions from the original declaration.
+        body = dump("Assembly-CSharp", "Rotorz.Tile.OrientationUtility::HasRotationalSymmetry(")
+        self.assertEqual(body.count("OrientationUtility::RotateClockwise("), 3)
+        self.assertNotIn("__Rewind::", body)
+        self.assertLess(len(body.splitlines()), 40)
+
     def test_interaction_icon_preserves_rgba_through_cursor_and_prompt_fades(self):
         body = dump("Assembly-CSharp", "InteractionTypeIcon::Update()")
         for invalid in ("__Rewind::", "UnityEngine.Rect::.ctor", "cpblk"):

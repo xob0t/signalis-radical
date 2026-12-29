@@ -9,9 +9,14 @@ public static partial class SignalisExports
     [JSExport]
     public static int Recover(string dir, string work, string targets)
     {
+        // BootFixes supplies the entire rotation check. Recovering it first
+        // expands the bitwise expression beyond the browser heap.
         return BrowserIl2Cpp.Recover(dir + "/GameAssembly.dll", dir + "/global-metadata.dat",
             dir + "/unity-2020.3.49f1-windows-x64.sig", work, "2020.3.36f1",
-            targets.TrimStart('!').Split(',', StringSplitOptions.RemoveEmptyEntries), targets.StartsWith('!'));
+            targets.TrimStart('!').Split(',', StringSplitOptions.RemoveEmptyEntries), targets.StartsWith('!'),
+            replacedByPort: method => method.DeclaringType.Assembly.Name == "Assembly-CSharp"
+                && method.DeclaringType.Namespace == "Rotorz.Tile" && method.DeclaringType.Name == "OrientationUtility"
+                && method.Name == "HasRotationalSymmetry" && method.IsStatic && method.Parameters.Length == 2);
     }
 
     [JSExport]
