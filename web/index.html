@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; object-src 'none'; base-uri 'none'">
+<title>SIGNALIS for PS Vita</title>
+<link rel="stylesheet" href="style.css">
+<header>
+  <a class="brand" href="https://github.com/xob0t/radical">Radical</a>
+  <span class="product">PS Vita</span>
+  <a class="source" href="https://github.com/xob0t/signalis-radical">Source code</a>
+</header>
+<main>
+  <article>
+    <div class="hero">
+      <h1>SIGNALIS</h1>
+      <p class="platform">PS Vita <span id="version"></span></p>
+    </div>
+    <div class="builder">
+      <div class="controls">
+        <div aria-live="polite">
+          <h2 id="heading">Loading builder</h2>
+          <p id="status">Checking browser support&hellip;</p>
+        </div>
+        <div class="actions">
+          <input id="dir-input" type="file" webkitdirectory multiple hidden>
+          <button id="save" hidden>Save SIGNALIS.vpk</button>
+          <button id="drop" disabled>Choose folder</button>
+        </div>
+      </div>
+      <div id="progress" hidden>
+        <progress max="1" value="0" aria-label="Build progress"></progress>
+        <div class="metrics"><span id="step"></span><span id="counter"></span></div>
+      </div>
+      <details id="log-box" hidden><summary>Build log</summary><pre id="log"></pre></details>
+      <div class="requirements"><span>Files stay on this computer</span><span>Desktop Chrome or Edge</span></div>
+    </div>
+  </article>
+  <div class="guide">
+    <section>
+      <h2>Prepare your copy on PC</h2>
+      <p>Use <span id="build"></span>. You can select your game folder here to check the version.</p>
+      <p>Follow the <a href="https://github.com/xob0t/signalis-radical#browser-vpk-builder">PC setup instructions</a>, then run <code>python -I port.py web --prepare</code> in the port checkout.</p>
+    </section>
+    <section>
+      <h2>Build and install</h2>
+      <p>Choose <code>work/web-input</code> above. Keep this tab open while the browser compiles the Vita executable.</p>
+      <p>Save the VPK, copy it to your Vita and install it with VitaShell. First launch compiles shaders and requires <code>libshacccg.suprx</code>.</p>
+    </section>
+  </div>
+</main>
+<script type="module" src="app.js"></script>
+</html>

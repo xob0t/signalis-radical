@@ -2,11 +2,32 @@
 
 Code-only port of SIGNALIS (rose-engine, Unity `2020.3.36f1` IL2CPP, Steam AppID `1262350`, build `20243420`) for [Radical](https://github.com/xob0t/radical), targeting **Windows x64** and **PS Vita (`SGNL00001`)**. Recovers IL from your own PC install via Rewind, applies offline repair and compatibility passes, compiles to C++ via Radical's `dn2cpp` AOT pipeline, and loads the original Unity data (`SIGNALIS_Data/data.unity3d`). No game, Unity, or Sony binaries live in this repository.
 
-## Browser install check
+## Browser VPK builder
 
-Run `python -I port.py web` with a Radical checkout providing `web_site` API 1. Serve the generated `work/web-site` over localhost or HTTPS and choose the folder containing the game. The page checks the binary and metadata against the same build pins as the PC port. Files stay on the device. Use a fresh output directory when restaging.
+The builder takes a **private folder prepared on your PC**. It runs the ARM compiler and writes a self-contained `SIGNALIS.vpk` in desktop Chrome or Edge. The PC step handles Rewind, the offline compatibility passes, dn2cpp and the asset conversions. You need the PC tools from [Setup](#setup-and-windows-build), including `radical.exe` and `radical-dump.exe`. No VitaSDK, build host or console connection is required.
 
-VPK creation still uses the Vita build tools below. The browser checker has no Rewind, FMOD or bundle conversion adapter.
+1. In this checkout, run `python -I port.py web --prepare`. Set `SIGNALIS_GAME` or use `--game <folder>` for a non-default Steam installation. Leave several GB free for intermediate files.
+2. Open the [builder](#staging-the-builder) in desktop Chrome or Edge. Choose `work/web-input`. Keep this folder private. It contains your game data and translated C++.
+3. Keep the tab open while it compiles. When prompted, save `SIGNALIS.vpk`. Install with VitaShell. The VPK includes the data, texture pack, audio banks, LiveArea, trophies and first-launch shader jobs. Install `libshacccg.suprx` before starting the game. The first launch compiles shaders and saves progress.
+
+Selecting an unprepared Steam installation checks the binary and metadata against the game pack. To stage just this small checker locally, run `python -I port.py web` and serve `work/web-site` over localhost or HTTPS.
+
+### Staging the builder
+
+Use the engine at [aot-toolchain-v3](https://github.com/xob0t/radical/tree/aot-toolchain-v3) for the PC step. Download the four compiler artifacts pinned in [web/aot-toolchain.json](web/aot-toolchain.json) and stage the site.
+
+```sh
+gh release download aot-toolchain-v3 -R xob0t/radical -D work/toolchain -p llvm.wasm.gz -p headers.tar.gz -p sdk-3d.tar.gz -p vita-elf-create.wasm
+python -I scripts/vita/stage_web.py --toolchain work/toolchain
+```
+
+Serve **only** `work/web-builder` over localhost or HTTPS. This directory contains the static builder and verified compiler downloads. Never serve `work/` or `work/web-input`.
+
+To test the whole flow headlessly with Playwright and Edge, run the following from the port checkout, adjusting the engine path as needed.
+
+```powershell
+python -I ../radical/tools/web-builder/check_web.py --site work/web-builder --game work/web-input --channel msedge
+```
 
 ## Status
 
@@ -60,7 +81,8 @@ Requires a sibling checkout of [xob0t/radical](https://github.com/xob0t/radical)
 ## PS Vita Build and Data Staging
 
 ```powershell
-# Stage compact data.unity3d bundle + pre-swizzled textures + schemas into work/vita-stage/
+# Export the audio metadata before staging the compact bundle, textures and schemas
+python -I tools/export_fmod.py
 python -I scripts/vita/stage_data.py
 
 # Build release VPK (exports app0:cg-jobs.bin for first-launch shader compilation via libshacccg.suprx,

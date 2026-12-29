@@ -210,13 +210,21 @@ def main():
     parser.add_argument("--game", type=Path, help="folder containing SIGNALIS_Data (or set SIGNALIS_GAME)")
     parser.add_argument("--frames", type=int, help="frame limit (run defaults to 120, play runs until closed)")
     parser.add_argument("--out", type=Path, help="new directory for the browser checker under work/")
+    parser.add_argument("--prepare", action="store_true", help="web: prepare private browser compiler inputs")
     args = parser.parse_args()
+    if args.prepare and (args.action != "web" or args.out or args.frames is not None):
+        parser.error("--prepare is for web and writes to work/web-input")
     if args.out and args.action != "web":
         parser.error("--out is only valid for web")
     if args.frames is not None and not 1 <= args.frames <= 2147483647:
         parser.error("--frames must be between 1 and 2147483647")
     if args.action != "build" and args.stages:
         parser.error("stages are only valid with the build action")
+    if args.prepare:
+        WORK.mkdir(exist_ok=True)
+        web = load_module("signalis_web", ROOT / "scripts/vita/stage_web.py")
+        web.prepare((args.game or installed_game()).resolve())
+        return 0
     if args.action == "web":
         engine = locate.radical(needs=("pipeline", "web_site"), exe=False)
         out = (args.out or WORK / "web-site").resolve()

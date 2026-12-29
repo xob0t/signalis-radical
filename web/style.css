@@ -1,0 +1,22 @@
+/* The backdrop uses only CSS so the public site needs no game art. */
+:root { --accent: #ff554e; }
+.hero {
+  position: relative;
+  overflow: hidden;
+  background: linear-gradient(115deg, #110e12 36%, #500e18 72%, #dc2c31);
+}
+.hero::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: repeating-linear-gradient(0deg, #08060b40 0 1px, transparent 1px 4px);
+  clip-path: polygon(46% 0,100% 0,100% 100%,63% 100%);
+}
+h1 { width: auto; font: 700 clamp(28px,6.6vw,78px)/1 monospace; letter-spacing: .11em; }
+.guide p + p { margin-top: 12px; }
+button:disabled { opacity: .55; cursor: wait; }
+.hero .platform { margin-top: 12px; }
+@media (max-width: 600px) {
+  .hero { min-height: 145px; }
+  .hero h1 { width: auto; }
+}
