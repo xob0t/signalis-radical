@@ -938,13 +938,14 @@ def build_pc_env(
         and not k.upper().startswith("SIGNALIS_BENCH_")
     }
     env["RADICAL_WINDOW"] = "hidden"
-    env.setdefault("RADICAL_AUDIO", "null")
+    env["RADICAL_AUDIO"] = (
+        "null" if capture_from_update else _load_port().hidden_audio(env.get("RADICAL_AUDIO", ""))
+    )
     env["RADICAL_FIXED_DT"] = "1" if capture_hz is None else str(capture_hz)
     env["RADICAL_FIXED_DT_AFTER_UPDATE"] = "1" if capture_from_update else "0"
     if capture_from_update:
         env["RADICAL_STATE_HASH"] = "1"
         env["RADICAL_STATE_HASH_DETAIL"] = f"0,{shot_frame}"
-        env["RADICAL_AUDIO"] = "null"
     env["RADICAL_FIXED_DISPLAY"] = f"{width}x{height}"
     env["RADICAL_FRAMES"] = "1"
     env["RADICAL_PROFILE"] = "1" if profile else "0"

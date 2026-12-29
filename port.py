@@ -166,6 +166,16 @@ def launch(engine, game, frames, work, env):
     )
 
 
+def hidden_audio(spec):
+    if spec.startswith("wav:"):
+        path = Path(spec[4:])
+        if path.is_absolute():
+            path = path.resolve()
+            if path.suffix.lower() == ".wav" and path.is_relative_to(WORK.resolve()):
+                return f"wav:{path}"
+    return "null"
+
+
 def run(engine, game, frames, *, work=WORK, env=None, capture_hz=None):
     if frames < 1:
         raise ValueError("a hidden run needs a positive frame count")
@@ -173,7 +183,7 @@ def run(engine, game, frames, *, work=WORK, env=None, capture_hz=None):
         raise ValueError("capture_hz must be an integer greater than 1")
     env = dict(os.environ if env is None else env)
     env["RADICAL_WINDOW"] = "hidden"
-    env.setdefault("RADICAL_AUDIO", "null")
+    env["RADICAL_AUDIO"] = hidden_audio(env.get("RADICAL_AUDIO", ""))
     # 1 selects the project's fixed timestep. Higher values match Unity's captureFramerate.
     env["RADICAL_FIXED_DT"] = "1" if capture_hz is None else str(capture_hz)
     if FMOD_EVENTS.is_file():
