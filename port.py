@@ -29,13 +29,17 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import locate  # noqa: E402
 
 
+def load_module(name, path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 @cache
 def run_harness(engine):
     path = engine / "tools/coverage/common.py"
-    spec = importlib.util.spec_from_file_location("radical_coverage", path)
-    module = importlib.util.module_from_spec(spec)
-    if path.is_file():
-        spec.loader.exec_module(module)
+    module = load_module("radical_coverage", path) if path.is_file() else None
     if not hasattr(module, "dn2cpp_command") or not hasattr(module, "verified_dn2cpp_assembly"):
         sys.exit("Update Radical to a version with verified dn2cpp launch helpers in tools/coverage/common.py.")
     return module
