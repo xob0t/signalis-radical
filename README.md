@@ -35,26 +35,30 @@ Playable on **Windows x64 (`x64-dn2cpp`)** and **PS Vita (`SGNL00001`)** with fu
 
 Requires a sibling checkout of [xob0t/radical](https://github.com/xob0t/radical) (or `RADICAL_ROOT`), a sibling checkout of `rewind-fork` / [Rewind-IL2CPP-Decompiler](https://github.com/ratman-bit/Rewind-IL2CPP-Decompiler) (or `REWIND_ROOT` / `REWIND_EXE` + `REWIND_SIGNATURES`), MinGW-w64, Python 3.11+ with `UnityPy` and `Pillow`, .NET Framework `csc`, the .NET SDK, and Radical's pinned [dn2cpp checkout](https://github.com/xob0t/radical/blob/main/docs/aot-runtime.md#setup-dn2cpp-external-checkout). Set `SIGNALIS_GAME` to the folder containing `SIGNALIS_Data` (or pass `--game <folder>`); Steam's default library path is checked automatically.
 
-1. Build Radical with 3D physics enabled:
+1. In the Radical checkout, build with 3D physics enabled:
    ```powershell
    cmake -G Ninja -B build -DRADICAL_PHYSICS3D=ON
    cmake --build build
    ```
-2. Validate the pack and run unit tests:
+2. In the SIGNALIS port checkout, validate the pack and run unit tests:
    ```powershell
    python -I -m unittest discover -s tests -v
    python -I tools/playtest_suite.py --self-test
    ```
-3. Run the recovered-IL pipeline and test headless on PC:
+3. Build the offline package and audit the generated C++ before playtesting. Adjust `../radical` if the engine checkout is elsewhere. The audit defaults enable both Physics3D and NavMesh, matching the game pack.
    ```powershell
    python -I port.py build recover
    python -I port.py build
+   python -I ../radical/tools/audit_icalls.py --cpp-dir work/recovered/x64-release-dn2cpp/il2cpp/cpp
+   ```
+4. Review missing and stubbed calls against their game callers, then test headless on PC.
+   ```powershell
    python -I port.py run --frames 120
    ```
 
 `port.py build` fetches SHA-256-verified `Mono.Cecil 0.10.0-beta6` into `work/`, generates Unity `2020.3.36f1` type-tree schemas, verifies the pinned Steam build (`GameAssembly.dll` + `global-metadata.dat`), recovers IL via Rewind, runs repair/compat passes, exports FMOD bank metadata, and builds `work/recovered-build/x64-dn2cpp/GameAssembly.dll`.
 
-- **Automated runs (`port.py run --frames N`):** Hidden window, silent audio, fixed timestep (`RADICAL_FIXED_DT=1`), saves in `work/sandbox/`, outputs in `work/run/` (`radical.log`, `icall-report.txt`, `frames.tsv`). Set `RADICAL_RENDER_SHOT=f1,f2` for backbuffer readbacks.
+- **Automated runs (`port.py run --frames N`):** Hidden window, silent audio, fixed timestep (`RADICAL_FIXED_DT=1`), saves in `work/sandbox/`, outputs in `work/run/` (`radical.log`, `icall-report.txt`, `frames.tsv`). Set `RADICAL_RENDER_SHOT=f1,f2` for backbuffer readbacks. To record the mix, set `RADICAL_AUDIO=wav:<absolute path to a .wav file under the port's work/>`. Other audio settings are muted.
 - **Interactive play (`port.py play`):** Normal window, device audio, real-time pacing, persistent saves in `work/desktop/sandbox/`, clears inherited `RADICAL_*` test switches.
 
 ## PS Vita Build and Data Staging

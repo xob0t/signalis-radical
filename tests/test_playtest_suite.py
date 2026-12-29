@@ -12,6 +12,7 @@ import playtest_suite as suite
 
 
 class PlaytestRunner(unittest.TestCase):
+    @patch.dict("os.environ", RADICAL_AUDIO="device")
     def test_relative_pc_paths_survive_route_working_directory(self):
         with tempfile.TemporaryDirectory(dir=".") as tmp, patch.object(suite.subprocess, "call") as call:
             out = Path(tmp).resolve().relative_to(Path.cwd().resolve())
@@ -24,6 +25,7 @@ class PlaytestRunner(unittest.TestCase):
                 self.assertEqual(suite.main(args), 0)
             cmd = call.call_args.args[0]
             env = call.call_args.kwargs["env"]
+            self.assertEqual(env["RADICAL_AUDIO"], "null")
             route_dir = out.resolve() / "cryo_turn_release"
             self.assertEqual(Path(call.call_args.kwargs["cwd"]), route_dir)
             self.assertEqual(Path(env["RADICAL_INPUT_SCRIPT"]), route_dir / "input.txt")

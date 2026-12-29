@@ -140,7 +140,8 @@ class CaseTableTests(unittest.TestCase):
             with (self.subTest(hz=hz), tempfile.TemporaryDirectory() as tmp,
                   patch.object(room_suite, "_load_locate"), patch.object(port, "verified_assembly"),
                   patch.object(port, "launch", return_value=0) as launch,
-                  patch.dict("os.environ", RADICAL_FIXED_DT="90", RADICAL_INITIAL_RANDOM_STATE=initial),
+                  patch.dict("os.environ", RADICAL_FIXED_DT="90", RADICAL_INITIAL_RANDOM_STATE=initial,
+                             RADICAL_AUDIO="device"),
                   redirect_stdout(io.StringIO())):
                 args = ["pc", "--cases", "title", "--out", tmp, "--game", tmp]
                 if hz is not None:
@@ -149,6 +150,7 @@ class CaseTableTests(unittest.TestCase):
                 env = launch.call_args.args[-1]
                 self.assertEqual(env["RADICAL_FIXED_DT"], "1" if hz is None else str(hz))
                 self.assertEqual(env["RADICAL_WINDOW"], "hidden")
+                self.assertEqual(env["RADICAL_AUDIO"], "null")
                 summary = json.loads((Path(tmp) / "summary.json").read_text(encoding="utf-8"))
                 metrics = json.loads((Path(tmp) / "title/metrics.json").read_text(encoding="utf-8"))
                 self.assertEqual(summary["capture_hz"], hz)
@@ -241,6 +243,46 @@ class CaseTableTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     port.run(None, None, 100, capture_hz=hz)
             launch.assert_not_called()
+
+    def test_hidden_run_rejects_missing_or_stale_package_before_launch(self):
+        port = room_suite._load_port()
+        with (tempfile.TemporaryDirectory() as tmp, patch.object(port, "load_module") as load,
+              patch.object(port, "rewind_env"), patch.object(port, "PACKAGE", Path(tmp)),
+              patch.object(port.subprocess, "call") as call):
+            pipeline = load.return_value
+            pipeline.packs.load.return_value.digest = "pack"
+            pipeline.check_game.return_value.build = "build"
+            pipeline.sha256.return_value = "current"
+            info = {"pack_digest": "pack", "game_build": "build", "backend": "dn2cpp",
+                    "GameAssembly.dll": "stale"}
+            (Path(tmp) / "build-info.json").write_text(json.dumps(info))
+            with self.assertRaisesRegex(SystemExit, "build first"):
+                port.run(Path(tmp), Path(tmp), 20)
+            (Path(tmp) / "GameAssembly.dll").touch()
+            with self.assertRaisesRegex(SystemExit, "build again"):
+                port.run(Path(tmp), Path(tmp), 20)
+            call.assert_not_called()
+
+    def test_hidden_audio_for_port_and_room_suite(self):
+        port = room_suite._load_port()
+        wav = f"wav:{port.WORK / 'mix.wav'}"
+        with patch.object(port, "launch") as launch:
+            for spec in ("device", "", "other", "wav:relative.wav", f"wav:{port.WORK / '../out.wav'}",
+                         f"wav:{port.WORK / 'events.json'}", wav):
+                with self.subTest(spec=spec), patch.dict("os.environ", RADICAL_AUDIO=spec):
+                    expected = wav if spec == wav else "null"
+                    port.run(None, None, 20)
+                    self.assertEqual(launch.call_args.args[-1]["RADICAL_AUDIO"], expected)
+                    for capture in (True, False):
+                        env = room_suite.build_pc_env(room_suite.CASES_BY_NAME["title"],
+                                                      case_dir=port.WORK, shot_frame=10,
+                                                      capture_from_update=capture)
+                        self.assertEqual(env["RADICAL_AUDIO"], "null" if capture else expected)
+            with patch.dict("os.environ", RADICAL_AUDIO=wav, RADICAL_WINDOW="hidden"):
+                port.play(None, None, 20)
+                env = launch.call_args.args[-1]
+                self.assertEqual(env["RADICAL_AUDIO"], "device")
+                self.assertEqual(env["RADICAL_WINDOW"], "normal")
 
     def test_pc_env_and_vita_cmd_builders(self):
         with tempfile.TemporaryDirectory() as tmp:
