@@ -18,7 +18,7 @@ namespace Signalis
         const BindingFlags AnyStatic = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static;
         const BindingFlags AnyInstance = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance;
         const int DefaultVitaFitMode = 1; // 0 = Pixel Perfect (640x360), 1 = Letterboxed (960x540), 2 = Distorted (960x544)
-        const int DefaultVitaRenderMode = 0; // 0 = 640x360, 1 = 480x272 (2x), 2 = 960x544 (Native)
+        const int DefaultVitaRenderMode = 0; // 640x360
         const int DefaultVitaFpsCap = 0; // 0 = 60 FPS (vSyncCount=1), 1 = 30 FPS (vSyncCount=2)
 
         static readonly string[] HiddenGraphicsRows =
@@ -929,11 +929,6 @@ namespace Signalis
             return (value >= 0 && value <= 2) ? value : DefaultVitaFitMode;
         }
 
-        static int NormalizeRenderMode(int value)
-        {
-            return (value >= 0 && value <= 2) ? value : DefaultVitaRenderMode;
-        }
-
         internal static int ActiveRenderMode
         {
             get { return s_ActiveRenderMode; }
@@ -953,22 +948,14 @@ namespace Signalis
 
         static string FormatRenderModeLabel(int mode)
         {
-            switch (NormalizeRenderMode(mode))
-            {
-                case 1: return "480x272 (2x)";
-                case 2: return "960x544 (Native)";
-                default: return "640x360";
-            }
+            return mode == VitaRuntime.NativeRenderMode ? "960x544 (Native)" : "640x360";
         }
 
         static string FormatRenderModeHint(int mode)
         {
-            switch (NormalizeRenderMode(mode))
-            {
-                case 1: return "480x272 2x integer 3D + crisp native UI";
-                case 2: return "960x544 native 1:1 3D + crisp native UI";
-                default: return "640x360 with Sharp-Bilinear per Fitting";
-            }
+            return mode == VitaRuntime.NativeRenderMode
+                ? "960x544 native 1:1 3D + crisp native UI"
+                : "640x360 with Sharp-Bilinear per Fitting";
         }
 
         static string FormatFpsCapLabel(int fpsCap)
@@ -1008,7 +995,7 @@ namespace Signalis
         static void ApplyRenderMode(int renderMode)
         {
             EnsureScalingLookups();
-            int clamped = NormalizeRenderMode(renderMode);
+            int clamped = VitaRuntime.NormalizeRenderMode(renderMode);
             s_ActiveRenderMode = clamped;
             try
             {
@@ -1038,7 +1025,7 @@ namespace Signalis
             try
             {
                 if (s_SettingsFileScaleField != null)
-                    renderMode = NormalizeRenderMode((int)s_SettingsFileScaleField.GetValue(null));
+                    renderMode = VitaRuntime.NormalizeRenderMode((int)s_SettingsFileScaleField.GetValue(null));
             }
             catch { renderMode = DefaultVitaRenderMode; }
             ApplyScalingType(fit);
@@ -1046,8 +1033,7 @@ namespace Signalis
             VitaRuntime.RevertFpsCapToSaved();
         }
 
-        // Vita postfix for ScalePPCamera::Update(): applies Sharp-Bilinear / Point filtering on MainScreen
-        // and routes RenderCam's presentation quad to VitaWorldRT in 480x272 (2x) mode.
+        // Vita postfix for ScalePPCamera::Update(): applies Sharp-Bilinear / Point filtering on MainScreen.
         public static void ApplyScalePPCameraPost(Component scalePP)
         {
             if (!VitaRuntime.IsVita() || scalePP == null) return;
@@ -1251,7 +1237,7 @@ namespace Signalis
 
                 if (s_OptScaleField != null)
                 {
-                    int renderMode = NormalizeRenderMode((int)s_OptScaleField.GetValue(optionsMenu));
+                    int renderMode = VitaRuntime.NormalizeRenderMode((int)s_OptScaleField.GetValue(optionsMenu));
                     s_OptScaleField.SetValue(optionsMenu, renderMode);
                     ApplyRenderMode(renderMode);
                 }
@@ -1312,7 +1298,7 @@ namespace Signalis
 
         // Vita pre-ApplySettings hook for OptionsMenu::Load(): restores saved Vita fitMode and 3D Resolution
         // BEFORE ApplySettings()->SaveChanges() runs, preventing Load()'s desktop resolution width >= scale*640
-        // guard from clamping saved scale=2/1 back to 0 and overwriting settings.ini on disk.
+        // guard from clamping saved scale=2 back to 0 and overwriting settings.ini on disk.
         public static void OnOptionsLoaded(Component optionsMenu)
         {
             if (!VitaRuntime.IsVita() || optionsMenu == null) return;
@@ -1329,7 +1315,7 @@ namespace Signalis
 
                 int renderMode = DefaultVitaRenderMode;
                 if (s_SettingsFileScaleField != null)
-                    renderMode = NormalizeRenderMode((int)s_SettingsFileScaleField.GetValue(null));
+                    renderMode = VitaRuntime.NormalizeRenderMode((int)s_SettingsFileScaleField.GetValue(null));
                 if (s_OptScaleField != null)
                     s_OptScaleField.SetValue(optionsMenu, renderMode);
 
@@ -1401,7 +1387,7 @@ namespace Signalis
         }
 
         // Vita replacement for OptionsMenu::nextScale() (+1) and lastScale() (-1): cycles the
-        // 3D Resolution mode through 0 (640x360), 1 (480x272 2x), and 2 (960x544 Native).
+        // 3D Resolution between 640x360 and Native. Both directions toggle the same pair.
         public static void CycleVitaRenderMode(Component optionsMenu, int delta)
         {
             if (!VitaRuntime.IsVita() || optionsMenu == null) return;
@@ -1411,10 +1397,10 @@ namespace Signalis
             try
             {
                 int cur = s_OptScaleField != null
-                    ? NormalizeRenderMode((int)s_OptScaleField.GetValue(optionsMenu))
+                    ? VitaRuntime.NormalizeRenderMode((int)s_OptScaleField.GetValue(optionsMenu))
                     : s_ActiveRenderMode;
-                int next = (cur + delta) % 3;
-                if (next < 0) next += 3;
+                int next = (delta & 1) == 0 ? cur :
+                    (cur == DefaultVitaRenderMode ? VitaRuntime.NativeRenderMode : DefaultVitaRenderMode);
 
                 if (s_OptScaleField != null)
                     s_OptScaleField.SetValue(optionsMenu, next);
@@ -1450,7 +1436,7 @@ namespace Signalis
                 if (s_OptScaleField != null)
                 {
                     int raw = (int)s_OptScaleField.GetValue(optionsMenu);
-                    mode = NormalizeRenderMode(raw);
+                    mode = VitaRuntime.NormalizeRenderMode(raw);
                     if (mode != raw)
                         s_OptScaleField.SetValue(optionsMenu, mode);
                 }
@@ -1754,7 +1740,7 @@ namespace Signalis
 
         // Keeps the native Graphics tab visible on Vita with three rows exposed:
         //   Row 0 (top):    Fitting (Pixel Perfect / Letterboxed / Distorted)
-        //   Row 1 (second): 3D Resolution (repurposed Graphics/Scale: 640x360 / 480x272 (2x) / 960x544 (Native))
+        //   Row 1 (second): 3D Resolution (repurposed Graphics/Scale: 640x360 / 960x544 (Native))
         //   Row 2 (third):  FPS Cap (repurposed Graphics/Fog: 60 FPS / 30 FPS via QualitySettings.vSyncCount)
         // plus FittingTester; hides the remaining 5 PC-only / Vita-disabled Graphics rows cleanly so D-pad/stick
         // navigation and Apply/Defaults/Back remain intact.

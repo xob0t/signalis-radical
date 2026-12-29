@@ -37,7 +37,7 @@ Playable on **Windows x64 (`x64-dn2cpp`)** and **PS Vita (`SGNL00001`)** with fu
 
 - **Graphics & Scaling (`Settings -> Graphics`):**
   - **Fitting:** `Pixel Perfect` (`640x360`), `Letterboxed` (`960x540`, default), and `Distorted` (`960x544`) with Sharp-Bilinear presentation (`CRT/Blur` custom Cg shader).
-  - **3D Resolution:** `640x360` (default), `480x272 (2x)` split-resolution 3D with crisp native-resolution UI, and `960x544 (Native)`.
+  - **3D Resolution:** `640x360` (default) or `960x544 (Native)`.
   - **FPS Cap:** `60 FPS` (default) or `30 FPS` via hardware V-Sync (`QualitySettings.vSyncCount`), persisted in `PlayerPrefs` (`VitaFpsCap`).
   - **Shaders & Textures:** 75 cleanroom FP16 PS Vita Cg shader sources (`recovered/cg/cg-programs.txt`) covering core 3D/Toon/TMP/post-processing/scene shaders, plus a pre-swizzled Vita texture substitution pack (`tools/build_vita_textures.py`) and compact `data.unity3d` bundle staging (`scripts/vita/stage_data.py`).
 - **Controls & Remapping (`Settings -> Controls`):**

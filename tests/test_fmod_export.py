@@ -159,8 +159,7 @@ namespace UnityEngine
         public override int GetHashCode() { return base.GetHashCode(); }
         public static void DontDestroyOnLoad(Object obj) { }
         public static Object lastDestroyed;
-        public static int destroyedCount;
-        public static void Destroy(Object obj) { lastDestroyed = obj; destroyedCount++; }
+        public static void Destroy(Object obj) { lastDestroyed = obj; }
         public static void DestroyImmediate(Object obj) { }
         public static Object FindObjectOfType(Type type) { return null; }
         public static T[] FindObjectsOfType<T>() where T : Object { return new T[0]; }
@@ -261,8 +260,6 @@ namespace UnityEngine
     }
     public class RenderTexture : Texture
     {
-        public static bool NextCreateFails;
-        public static int NextCreateWidthOverride;
         public int antiAliasing = 1;
         public int depth;
         public bool created;
@@ -276,8 +273,6 @@ namespace UnityEngine
         }
         public bool Create()
         {
-            if (NextCreateFails) { NextCreateFails = false; created = false; return false; }
-            if (NextCreateWidthOverride > 0) { width = NextCreateWidthOverride; NextCreateWidthOverride = 0; }
             created = true;
             return true;
         }
@@ -302,25 +297,13 @@ namespace UnityEngine
     }
     public class Material : Object
     {
-        public static bool NextCopyThrows;
-        Shader _shader;
-        public bool ignoreShaderSet;
-        public Shader shader
-        {
-            get { return _shader; }
-            set { if (!ignoreShaderSet) _shader = value; }
-        }
+        public Shader shader { get; set; }
         public Texture mainTexture;
         public readonly System.Collections.Generic.Dictionary<string, float> floats =
             new System.Collections.Generic.Dictionary<string, float>();
         public Material(Shader shader) { this.shader = shader; }
         public Material(Material source)
         {
-            if (NextCopyThrows)
-            {
-                NextCopyThrows = false;
-                throw new Exception("material clone failed");
-            }
             if (source != null)
             {
                 shader = source.shader;
@@ -719,7 +702,7 @@ public class OptionsMenu : Component
             scale = 0;
             ScalingManager.scaleMode = 0;
         }
-        // Hook #12 runs right BEFORE ApplySettings() so saved scale=2/1 survives SaveChanges()!
+        // Hook #12 restores the saved native mode before ApplySettings() writes the settings.
         Signalis.VitaControls.OnOptionsLoaded(this);
         Signalis.VitaControls.ApplyVitaOptions(this);
     }
@@ -905,7 +888,7 @@ static class CompatSmokeDriver
         minimapCam.targetTexture = minimapRt;
         minimapCam.enabled = true;
 
-        // ScreenSpaceCamera Canvas without CanvasScaler (scaled 1.5x in split mode) + ScaleWithScreenSize (untouched).
+        // Native mode scales ConstantPixelSize canvases by 1.5x and leaves ScaleWithScreenSize alone.
         GameObject hudCanvasGo = new GameObject("HudCanvas");
         hudCanvasGo.scene.handle = 1;
         Canvas hudCanvas = hudCanvasGo.AddComponent<Canvas>();
@@ -981,8 +964,8 @@ static class CompatSmokeDriver
         Action tick = () => monitor.GetMethod("LateUpdate", hidden).Invoke(watcher, null);
         scan();
 
-        // 1. Exhaustive 9-combination matrix: fit (0/1/2) x scale (0/1/2).
-        for (int scaleMode = 0; scaleMode <= 2; scaleMode++)
+        // 1. Exercise all three fitting options at both supported resolutions.
+        foreach (int scaleMode in new int[] { 0, 2 })
         {
             for (int fitMode = 0; fitMode <= 2; fitMode++)
             {
@@ -994,7 +977,7 @@ static class CompatSmokeDriver
                 Signalis.VitaControls.ApplyScalePPCameraPost(scalePP);
                 tick();
 
-                // Original shared MainScreenMaterial MUST NEVER be mutated in any of the 9 combinations!
+                // Neither resolution may mutate the shared MainScreenMaterial.
                 Assert(sharedScreenMat.shader == origShader && sharedScreenMat.mainTexture == mainScreenRt &&
                        sharedScreenMat.floats.Count == 0,
                        "shared MainScreenMaterial never mutated in scale=" + scaleMode + " fit=" + fitMode);
@@ -1023,140 +1006,32 @@ static class CompatSmokeDriver
                                "Mode 0 fit=" + fitMode + " uses owned clone + negative sharp-bilinear sentinel");
                     }
                 }
-                else if (scaleMode == 1)
-                {
-                    RenderTexture wrt = main.targetTexture;
-                    Assert(wrt != null && wrt.name == "VitaWorldRT" && wrt.width == 480 && wrt.height == 272 &&
-                           wrt.filterMode == FilterMode.Point && wrt.IsCreated(),
-                           "Mode 1 allocates 480x272 Point VitaWorldRT fit=" + fitMode);
-                    Material activeMat = meshRenderer.sharedMaterial;
-                    Assert(!ReferenceEquals(activeMat, sharedScreenMat) && activeMat.mainTexture == wrt &&
-                           activeMat.shader == origShader &&
-                           Math.Abs(screenQuad.transform.localScale.x - 96f) < 0.001f &&
-                           Math.Abs(screenQuad.transform.localScale.y - 54.4f) < 0.001f,
-                           "Mode 1 blits VitaWorldRT 2x via owned clone fit=" + fitMode);
-                    Assert(diag.targetTexture == null && diag.depth == 100f &&
-                           diag.clearFlags == CameraClearFlags.Depth && renderCam.enabled &&
-                           Math.Abs(hudCanvas.scaleFactor - 1.5f) < 0.001f &&
-                           Math.Abs(hudScaler.scaleFactor - 1.5f) < 0.001f &&
-                           Math.Abs(dynamicCanvas.scaleFactor - 1f) < 0.001f,
-                           "Mode 1 configures Diag/Effects UI directly to SCREEN fit=" + fitMode);
-                }
                 else
                 {
                     Assert(main.targetTexture == null && !renderCam.enabled &&
                            diag.targetTexture == null && diag.depth == 100f &&
                            diag.clearFlags == CameraClearFlags.Depth &&
                            Math.Abs(hudCanvas.scaleFactor - 1.5f) < 0.001f &&
+                           Math.Abs(hudScaler.scaleFactor - 1.5f) < 0.001f &&
                            Math.Abs(dynamicCanvas.scaleFactor - 1f) < 0.001f,
                            "Mode 2 renders Main+UI directly to SCREEN and suppresses RenderCam fit=" + fitMode);
                 }
             }
         }
 
-        // 2. Failed VitaWorldRT.Create() (returns false OR wrong dimensions) -> stays cleanly in unified mode!
-        SettingsFile.fit = 1;
-        SettingsFile.scale = 0;
-        Signalis.VitaControls.SyncScalingFromSettings();
-        tick();
-        RenderTexture.NextCreateFails = true;
-        int prevDestroyed = UnityEngine.Object.destroyedCount;
-        SettingsFile.scale = 1;
-        Signalis.VitaControls.SyncScalingFromSettings();
-        tick();
-        Assert(main.targetTexture == mainScreenRt && diag.targetTexture == mainScreenRt &&
-               diag.depth == 50f && diag.clearFlags == CameraClearFlags.SolidColor &&
-               Math.Abs(hudCanvas.scaleFactor - 1f) < 0.001f &&
-               UnityEngine.Object.destroyedCount > prevDestroyed,
-               "Create()==false destroys RT and keeps unified mode with 0 camera mutations");
-
-        RenderTexture.NextCreateWidthOverride = 320;
-        prevDestroyed = UnityEngine.Object.destroyedCount;
-        tick();
-        Assert(main.targetTexture == mainScreenRt && diag.targetTexture == mainScreenRt &&
-               UnityEngine.Object.destroyedCount > prevDestroyed,
-               "wrong VitaWorldRT dimensions destroys RT and keeps unified mode");
-
-        // 2b. Mode 1 presentation material binding failure -> rolls back all Mode 1 mutations cleanly!
+        // 2. Loading a legacy profile while native mode is active restores the unified target.
         SettingsFile.fit = 0;
-        SettingsFile.scale = 0;
+        SettingsFile.scale = 1;
         Signalis.VitaControls.SyncScalingFromSettings();
         Signalis.VitaControls.ApplyScalePPCameraPost(scalePP);
         tick();
-        Assert(ReferenceEquals(meshRenderer.sharedMaterial, sharedScreenMat), "Mode 0 fit=0 starts on shared mat");
-        Material.NextCopyThrows = true;
-        prevDestroyed = UnityEngine.Object.destroyedCount;
-        SettingsFile.scale = 1;
-        Signalis.VitaControls.SyncScalingFromSettings();
-        tick();
-        Assert(main.targetTexture == mainScreenRt && diag.targetTexture == mainScreenRt &&
-               diag.depth == 50f && diag.clearFlags == CameraClearFlags.SolidColor &&
-               renderCam.enabled && Math.Abs(hudCanvas.scaleFactor - 1f) < 0.001f &&
+        Assert(Signalis.VitaControls.ActiveRenderMode == 0 &&
+               main.targetTexture == mainScreenRt && diag.targetTexture == mainScreenRt &&
+               diag.depth == 50f && diag.clearFlags == CameraClearFlags.SolidColor && renderCam.enabled &&
+               Math.Abs(hudCanvas.scaleFactor - 1f) < 0.001f &&
                Math.Abs(hudCanvas2.scaleFactor - 1f) < 0.001f &&
-               ReferenceEquals(meshRenderer.sharedMaterial, sharedScreenMat) &&
-               UnityEngine.Object.destroyedCount > prevDestroyed,
-               "Mode 1 presentation material clone failure rolls back all mutations and destroys VitaWorldRT");
-
-        // Missing presentation rig in Mode 1 also rolls back cleanly (never renders world into undisplayed RT).
-        typeof(Signalis.VitaRuntime).GetMethod("ResetRenderCamPresentation", hiddenStatic).Invoke(null, null);
-        prevDestroyed = UnityEngine.Object.destroyedCount;
-        tick();
-        Assert(main.targetTexture == mainScreenRt && diag.targetTexture == mainScreenRt &&
-               Math.Abs(hudCanvas.scaleFactor - 1f) < 0.001f &&
-               UnityEngine.Object.destroyedCount > prevDestroyed,
-               "Mode 1 missing presentation rig rolls back cleanly instead of stranding Main Camera on VitaWorldRT");
-        // Re-bind presentation rig and test null original shader rejection in Mode 1.
-        SettingsFile.fit = 0;
-        sharedScreenMat.shader = null;
-        Signalis.VitaControls.SyncScalingFromSettings();
-        Signalis.VitaControls.ApplyScalePPCameraPost(scalePP);
-        prevDestroyed = UnityEngine.Object.destroyedCount;
-        tick();
-        Assert(main.targetTexture == mainScreenRt && diag.targetTexture == mainScreenRt &&
-               Math.Abs(hudCanvas.scaleFactor - 1f) < 0.001f &&
-               ReferenceEquals(meshRenderer.sharedMaterial, sharedScreenMat) &&
-               UnityEngine.Object.destroyedCount > prevDestroyed,
-               "Mode 1 rejects null original shader and rolls back cleanly");
-        sharedScreenMat.shader = origShader;
-
-        // Enter Mode 1 cleanly, then verify subsequent-tick shader mismatch rebind AND unfixable mismatch rollback!
-        tick();
-        Assert(main.targetTexture != null && main.targetTexture.name == "VitaWorldRT" &&
-               ReferenceEquals(meshRenderer.sharedMaterial.shader, origShader) &&
-               ReferenceEquals(meshRenderer.sharedMaterial.mainTexture, main.targetTexture),
-               "Mode 1 succeeds once presentation rig and original shader are valid");
-
-        Material mode1Owned = meshRenderer.sharedMaterial;
-        Shader wrongShader = new Shader { name = "WrongShader" };
-        mode1Owned.shader = wrongShader;
-        tick();
-        Assert(main.targetTexture != null && main.targetTexture.name == "VitaWorldRT" &&
-               ReferenceEquals(meshRenderer.sharedMaterial.shader, origShader),
-               "subsequent tick detects and rebinds drifted Mode 1 shader back to original shader");
-
-        mode1Owned.shader = wrongShader;
-        mode1Owned.ignoreShaderSet = true;
-        prevDestroyed = UnityEngine.Object.destroyedCount;
-        tick();
-        Assert(main.targetTexture == mainScreenRt && diag.targetTexture == mainScreenRt &&
-               ReferenceEquals(meshRenderer.sharedMaterial, sharedScreenMat) &&
-               Math.Abs(hudCanvas.scaleFactor - 1f) < 0.001f &&
-               UnityEngine.Object.destroyedCount > prevDestroyed,
-               "unfixable Mode 1 shader mismatch triggers full rollback");
-
-        // NotifyDisplayModeChanged() in Mode 1 must also roll back cleanly if presentation bind fails!
-        tick();
-        Assert(main.targetTexture != null && main.targetTexture.name == "VitaWorldRT", "Mode 1 re-entered cleanly");
-        Material mode1Owned2 = meshRenderer.sharedMaterial;
-        mode1Owned2.shader = wrongShader;
-        mode1Owned2.ignoreShaderSet = true;
-        prevDestroyed = UnityEngine.Object.destroyedCount;
-        typeof(Signalis.VitaRuntime).GetMethod("NotifyDisplayModeChanged", hiddenStatic).Invoke(null, null);
-        Assert(main.targetTexture == mainScreenRt && diag.targetTexture == mainScreenRt &&
-               ReferenceEquals(meshRenderer.sharedMaterial, sharedScreenMat) &&
-               Math.Abs(hudCanvas.scaleFactor - 1f) < 0.001f &&
-               UnityEngine.Object.destroyedCount > prevDestroyed,
-               "NotifyDisplayModeChanged rolls back Mode 1 when presentation binding fails");
+               mainScreenRt.filterMode == FilterMode.Point && ReferenceEquals(meshRenderer.sharedMaterial, sharedScreenMat),
+               "legacy resolution restores 640x360 and respects pixel-perfect fitting");
 
         // 3. Transactional rollback when EnterSplitMode throws mid-way (after mutating main/renderCam/uiCam)!
         SettingsFile.scale = 0;
@@ -1820,41 +1695,51 @@ static class CompatSmokeDriver
         Assert(optMgr.refreshCalls == 2 && optMgr.scaleText.text == "640x360",
                "UpdateVitaScale safely formats 640x360 and refreshes labels with empty resolutions");
 
-        // Verify 3D Resolution mode cycling (+1/-1 wrap), real Load->OnOptionsLoaded->ApplySettings->SaveChanges order,
-        // Back/OnDisable revert, active-menu profile switch, and Defaults reset.
+        // Both directions toggle between the two persisted IDs, including the wrap back to 0.
         optMgr.unsavedChanges = false;
         optMgr.sfxCalls = 0;
-        Signalis.VitaControls.CycleVitaRenderMode(optMgr, 1);
-        Assert(optMgr.scale == 1 && optMgr.scaleText.text == "480x272 (2x)" && optMgr.unsavedChanges &&
-               optMgr.sfxCalls == 1 && ScalingManager.scaleMode == 0 && !String.IsNullOrEmpty(optMgr.HintText.text),
-               "cycle 0 -> 1 (480x272 2x)");
-        Signalis.VitaControls.CycleVitaRenderMode(optMgr, 1);
-        Assert(optMgr.scale == 2 && optMgr.scaleText.text == "960x544 (Native)" && optMgr.sfxCalls == 2 &&
-               ScalingManager.scaleMode == 0, "cycle 1 -> 2 (960x544 Native)");
-        Signalis.VitaControls.CycleVitaRenderMode(optMgr, 1);
-        Assert(optMgr.scale == 0 && optMgr.scaleText.text == "640x360" && optMgr.sfxCalls == 3, "cycle 2 -> 0 wrap");
-        Signalis.VitaControls.CycleVitaRenderMode(optMgr, -1);
-        Assert(optMgr.scale == 2 && optMgr.scaleText.text == "960x544 (Native)" && optMgr.sfxCalls == 4, "reverse wrap 0 -> 2");
+        foreach (int delta in new int[] { 1, -1 })
+        {
+            Signalis.VitaControls.CycleVitaRenderMode(optMgr, delta);
+            Assert(optMgr.scale == 2 && optMgr.scaleText.text == "960x544 (Native)" &&
+                   optMgr.unsavedChanges && optMgr.HintText.text.Contains("960x544") &&
+                   Signalis.VitaControls.ActiveRenderMode == 2 && ScalingManager.scaleMode == 0 &&
+                   SettingsFile.scale == 0, "preview native without saving, direction=" + delta);
+            Signalis.VitaControls.CycleVitaRenderMode(optMgr, delta);
+            Assert(optMgr.scale == 0 && optMgr.scaleText.text == "640x360" &&
+                   optMgr.HintText.text.Contains("640x360") && Signalis.VitaControls.ActiveRenderMode == 0,
+                   "return to default resolution, direction=" + delta);
+        }
+        Assert(optMgr.sfxCalls == 4, "each resolution change plays one sound");
 
-        // Real Load() -> clamp(scale=2 -> 0) -> OnOptionsLoaded -> ApplySettings -> SaveChanges preserves scale=2 & scale=1!
+        // Native retains its original ID across Load's desktop resolution clamp and SaveChanges().
+        Signalis.VitaControls.CycleVitaRenderMode(optMgr, 1);
         Signalis.VitaControls.ApplyVitaOptions(optMgr);
         Assert(SettingsFile.scale == 2, "ApplyVitaOptions persists SettingsFile.scale=2");
         optMgr.SimulateLoadWithVitaHook();
         Assert(SettingsFile.scale == 2 && optMgr.scale == 2 && optMgr.scaleText.text == "960x544 (Native)" &&
-               ScalingManager.scaleMode == 0,
-               "OptionsMenu.Load preserves saved scale=2 across ApplySettings()->SaveChanges()");
-        SettingsFile.scale = 1;
-        SettingsFile.fit = 2;
-        optMgr.SimulateLoadWithVitaHook();
-        Assert(SettingsFile.scale == 1 && SettingsFile.fit == 2 && optMgr.scale == 1 && optMgr.fitMode == 2 &&
-               optMgr.scaleText.text == "480x272 (2x)",
-               "OptionsMenu.Load preserves saved scale=1 + fit=2 across ApplySettings()->SaveChanges()");
-
-        // Back / OnDisable without Apply reverts active render mode back to saved SettingsFile.scale.
-        Signalis.VitaControls.CycleVitaRenderMode(optMgr, 1);
-        Assert(Signalis.VitaControls.ActiveRenderMode == 2 && SettingsFile.scale == 1, "unapplied cycle previews mode 2");
+               ScalingManager.scaleMode == 0, "OptionsMenu.Load preserves native resolution");
+        Signalis.VitaControls.CycleVitaRenderMode(optMgr, -1);
+        Assert(Signalis.VitaControls.ActiveRenderMode == 0 && SettingsFile.scale == 2,
+               "previewing the default keeps the saved native resolution");
         Signalis.VitaControls.SyncScalingFromSettings();
-        Assert(Signalis.VitaControls.ActiveRenderMode == 1, "OnDisable reverts unapplied scale to saved SettingsFile.scale=1");
+        Assert(Signalis.VitaControls.ActiveRenderMode == 2, "Back cancels preview and restores native resolution");
+
+        // Previous releases persisted ID 1. Opening the menu must save the fallback without changing fitting.
+        foreach (int invalidScale in new int[] { 1, -1, 3 })
+        {
+            SettingsFile.scale = invalidScale;
+            SettingsFile.fit = 2;
+            optMgr.SimulateLoadWithVitaHook();
+            Assert(SettingsFile.scale == 0 && SettingsFile.fit == 2 && optMgr.scale == 0 && optMgr.fitMode == 2 &&
+                   Signalis.VitaControls.ActiveRenderMode == 0 && optMgr.scaleText.text == "640x360",
+                   "unsupported resolution falls back to 640x360, previous ID=" + invalidScale);
+        }
+        Signalis.VitaControls.CycleVitaRenderMode(optMgr, 1);
+        Assert(Signalis.VitaControls.ActiveRenderMode == 2 && SettingsFile.scale == 0,
+               "native preview leaves the migrated default in place");
+        Signalis.VitaControls.SyncScalingFromSettings();
+        Assert(Signalis.VitaControls.ActiveRenderMode == 0, "Back cancels preview and restores default resolution");
 
         // Active-menu profile switch (LoadSettings -> OnSettingsLoaded) applies new profile's scale & fit cleanly.
         SettingsFile.fit = 0;

@@ -2920,7 +2920,7 @@ static class VitaOpt
             hits++;
         }
 
-        // 10-11. OptionsMenu::nextScale() and lastScale(): cycle Vita 3D Resolution mode (0/1/2).
+        // 10-11. OptionsMenu::nextScale() and lastScale(): cycle Vita 3D Resolution mode (0/2).
         var cycleScale = new MethodReference("CycleVitaRenderMode", module.TypeSystem.Void, MakeVitaControlsRef(module))
         { HasThis = false };
         cycleScale.Parameters.Add(new ParameterDefinition(compRefRes));
@@ -2946,7 +2946,7 @@ static class VitaOpt
 
         // 12. OptionsMenu::Load(): restore saved Vita fitMode and 3D Resolution mode IMMEDIATELY BEFORE
         //     OptionsMenu::ApplySettings() so Load()'s desktop resolution width >= scale*640 guard never
-        //     clamps saved scale=2/1 back to 0 and clobbers settings.ini via ApplySettings()->SaveChanges().
+        //     clamps saved scale=2 back to 0 and clobbers settings.ini via ApplySettings()->SaveChanges().
         MethodDefinition loadOpt = om.Methods.FirstOrDefault(
             m => m.Name == "Load" && m.Parameters.Count == 0 && m.HasBody && !m.IsStatic);
         if (loadOpt != null)
@@ -3226,7 +3226,7 @@ static class VitaOpt
         // 4. ScalePPCamera::Update(): on Vita, intercept right before the tail `if (tex.filterMode != Point)
         //    tex.filterMode = Point` block so Vita avoids resetting MainScreen to Point every frame (which would
         //    bump texture_state_generation() twice per frame when Sharp-Bilinear uses Bilinear), and delegate
-        //    final presentation (Sharp-Bilinear / Point / 480x272 2x VitaWorldRT) to VitaControls.ApplyScalePPCameraPost.
+        //    final presentation (Sharp-Bilinear / Point) to VitaControls.ApplyScalePPCameraPost.
         MethodDefinition sppUpdate = spp.Methods.FirstOrDefault(
             m => m.Name == "Update" && m.Parameters.Count == 0 && m.HasBody && !m.IsStatic);
         if (sppUpdate != null)
