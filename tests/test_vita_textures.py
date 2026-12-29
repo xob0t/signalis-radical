@@ -6,6 +6,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import numpy as np
 
@@ -64,6 +65,30 @@ class BundleTests(unittest.TestCase):
 
 
 class VitaStagingOptions(unittest.TestCase):
+    def test_staging_uses_verified_events_and_unpacked_bundle_digest(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            game = Path(tmp).resolve()
+            data = game / "SIGNALIS_Data"
+            data.mkdir()
+            (data / "data.unity3d").touch()
+            unpacked = game / "unpacked"
+            unpacked.mkdir()
+            digest = hashlib.sha256(b"").hexdigest()
+            (unpacked / stage_data.UNPACK_STAMP).write_text(digest + "\n")
+            events = unpacked / "events.json"
+            events.write_text("{}")
+            modules = {name: mock.Mock() for name in ("vita_staging", "build", "pack", "subst")}
+            with (mock.patch.dict(sys.modules, modules),
+                  mock.patch.object(stage_data.locate, "radical", return_value=game),
+                  mock.patch.object(stage_data, "ensure_schemas", return_value=[]),
+                  mock.patch.object(stage_data, "unpack_data_bundle", return_value=unpacked),
+                  mock.patch.object(stage_data, "maybe_build_shader_catalog", return_value=None),
+                  mock.patch.object(stage_data.port, "ensure_fmod_events", return_value=events) as ensure,
+                  mock.patch.object(stage_data, "write_stage_dir") as write):
+                stage_data.main(["--game", str(game), "--full", "--dry-run"])
+            ensure.assert_called_once_with(game, game, bundle_sha=digest)
+            self.assertIn((events, "StreamingAssets/events.json"), write.call_args.args[2])
+
     def test_probe_requires_console_dry_run(self):
         for args in (["--probe"], ["--probe", "--dry-run"], ["--console", "test", "--probe"]):
             with self.subTest(args=args), self.assertRaisesRegex(SystemExit, "--probe is for"):
