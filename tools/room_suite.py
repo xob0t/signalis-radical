@@ -966,8 +966,8 @@ def cmd_pc(args: argparse.Namespace) -> int:
 
     width, height = parse_size_spec(args.size)
     frames = args.frames
-    if frames < 1:
-        raise ValueError("--frames must be >= 1")
+    if not 1 <= frames <= 2147483647:
+        raise ValueError("--frames must be between 1 and 2147483647")
     if args.capture_hz is not None and args.capture_hz <= 1:
         raise ValueError("--capture-hz must be an integer greater than 1")
     shot_frame = args.shot_frame if args.shot_frame is not None else default_shot_frame(frames)
@@ -989,7 +989,7 @@ def cmd_pc(args: argparse.Namespace) -> int:
 
     locate = _load_locate()
     port = _load_port()
-    engine = locate.radical(needs=("pipeline",), exe=True)
+    engine = locate.radical(needs=("pipeline", "run_harness"), exe=True)
     game = (args.game or port.installed_game()).resolve()
     port.verified_assembly(engine, game)
 

@@ -2636,7 +2636,8 @@ class FmodCacheTests(unittest.TestCase):
 
     def test_launch_rechecks_default_events_without_rehashing_unchanged_inputs(self):
         events = self.ensure()
-        with (mock.patch.object(self.port, "verified_assembly"),
+        with (mock.patch.object(self.port, "run_harness"),
+              mock.patch.object(self.port, "rewind_env"),
               mock.patch.object(subprocess, "call") as launch,
               mock.patch.dict(os.environ, SIGNALIS_FMOD_EVENTS=str(events))):
             with mock.patch.object(hashlib, "file_digest", side_effect=AssertionError):
