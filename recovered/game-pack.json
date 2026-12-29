@@ -102,12 +102,23 @@
     {
       "name": "Assembly-CSharp",
       "passes": [
+        "GameplayBefore",
         "Platform",
         "BootFixes",
+        "PuzzleArrayFixes",
+        "ProgressionFixes",
+        "MapSaveFixes",
+        "BookFixes",
+        "GameplayReferenceFixes",
+        "CombatFixes",
+        "RuntimeMathFixes",
+        "TimerFixes",
+        "EventCameraFixes",
         "RadioFix",
         "SignalisFmodPass",
         "VitaOpt",
-        "BclCompat"
+        "BclCompat",
+        "GameplayAudit"
       ],
       "forbid": [
         "com.rlabrecque.steamworks.net",
@@ -124,10 +135,13 @@
     {
       "name": "Assembly-CSharp-firstpass",
       "passes": [
+        "GameplayBefore",
         "Platform",
         "BootFixes",
+        "RuntimeMathFixes",
         "VitaOpt",
-        "BclCompat"
+        "BclCompat",
+        "GameplayAudit"
       ],
       "forbid_native": [
         "fccore"
