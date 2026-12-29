@@ -372,6 +372,7 @@ class VitaHeightFogTests(unittest.TestCase):
             ("pen-cryo", 7, "", 1),
             ("pen-cryo", 7, marker * 2, 1),
             ("pen-cryo", 7, marker.replace("Cryogenics", "Other"), 1),
+            ("pen-cryo", 7, room + marker.replace("Cryogenics", "Other"), 1),
             ("rot-metro", 0, disabled.replace("active=0", "active=1"), 1),
             ("pen-cryo", 7, marker.replace("layers=7", "layers=1"), 1),
             ("pen-cryo", 7, inactive, 1),

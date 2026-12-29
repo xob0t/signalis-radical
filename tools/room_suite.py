@@ -1234,8 +1234,11 @@ def _height_fog_metrics(run_dir: Path, case: BenchCase, requested: int) -> dict[
     result.update(height_fog_layers=layers, height_fog_active=active, height_fog_split=split)
     if layers != requested:
         result["height_fog_error"] = f"requested {requested} height fog layers, observed {layers}"
-    elif case.name == "pen-cryo" and "SIGNALIS_BENCH: activated room 'Cryogenics' (RoomComp=True)" not in text:
-        result["height_fog_error"] = "Cryogenics activation missing"
+    elif case.name == "pen-cryo" and (
+        text.count("SIGNALIS_BENCH: activated room ") != 1
+        or "SIGNALIS_BENCH: activated room 'Cryogenics' (RoomComp=True)" not in text
+    ):
+        result["height_fog_error"] = "expected exactly one room activation for Cryogenics"
     elif (case.name == "pen-cryo" or requested == 0) and active != int(requested > 0):
         result["height_fog_error"] = f"expected {int(requested > 0)} active height fog stacks, observed {active}"
     return result
