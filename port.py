@@ -199,8 +199,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument(
         "action",
-        choices=("build", "run", "play"),
-        help="build the package, run a hidden test, or play in a normal PC window",
+        choices=("build", "run", "play", "web"),
+        help="build, run a hidden test, play, or stage the browser install checker",
     )
     parser.add_argument(
         "stages",
@@ -209,11 +209,23 @@ def main():
     )
     parser.add_argument("--game", type=Path, help="folder containing SIGNALIS_Data (or set SIGNALIS_GAME)")
     parser.add_argument("--frames", type=int, help="frame limit (run defaults to 120, play runs until closed)")
+    parser.add_argument("--out", type=Path, help="new directory for the browser checker under work/")
     args = parser.parse_args()
+    if args.out and args.action != "web":
+        parser.error("--out is only valid for web")
     if args.frames is not None and not 1 <= args.frames <= 2147483647:
         parser.error("--frames must be between 1 and 2147483647")
     if args.action != "build" and args.stages:
         parser.error("stages are only valid with the build action")
+    if args.action == "web":
+        engine = locate.radical(needs=("pipeline", "web_site"), exe=False)
+        out = (args.out or WORK / "web-site").resolve()
+        if not out.is_relative_to(WORK.resolve()):
+            parser.error("--out must be under work/")
+        return subprocess.call([
+            sys.executable, "-I", engine / "tools/web-builder/stage_port.py",
+            "--port", ROOT, "--out", out,
+        ])
     engine = locate.radical(needs=("pipeline",), exe=args.action != "build")
     game = (args.game or installed_game()).resolve()
     WORK.mkdir(exist_ok=True)
