@@ -2565,6 +2565,23 @@ class FmodCacheTests(unittest.TestCase):
         self.ensure()
         self.assertEqual(self.export.call_count, 4)
 
+    def test_stream_threshold_invalidates_launch_cache(self):
+        with mock.patch.dict(os.environ, RADICAL_FMOD_STREAM_MIN="10"):
+            self.ensure()
+            os.environ["RADICAL_FMOD_STREAM_MIN"] = "20"
+            self.ensure(launching=True)
+        self.assertEqual(self.export.call_count, 2)
+
+    def test_legacy_stamp_and_metadata_only_changes(self):
+        events = self.ensure()
+        events.with_suffix(".exporter.sha256").write_text("old-stamp")
+        self.ensure(launching=True)
+        os.utime(self.bank, (1_700_000_000, 1_700_000_000))
+        self.ensure(launching=True)
+        with mock.patch.object(hashlib, "file_digest", side_effect=AssertionError):
+            self.ensure(launching=True)
+        self.assertEqual(self.export.call_count, 2)
+
     def test_bank_inventory_content_and_install_identity(self):
         self.assertEqual(self.ensure().read_bytes(), b"A")
         (self.banks / "unrelated.txt").touch()
@@ -2625,7 +2642,8 @@ class FmodCacheTests(unittest.TestCase):
             with mock.patch.object(hashlib, "file_digest", side_effect=AssertionError):
                 self.port.run(self.engine, self.game, 10)
             self.bank.write_bytes(b"A2")
-            self.port.run(self.engine, self.game, 10)
+            self.port.run(self.engine, self.game, 10, work=self.port.WORK,
+                          env={"SIGNALIS_FMOD_EVENTS": "fmod/../fmod/events.json"})
             self.assertEqual(events.read_bytes(), b"A2")
             self.bank.write_bytes(b"A3!")
             self.port.run(self.engine, self.game, 10, env={"SIGNALIS_FMOD_EVENTS": "custom.json"})

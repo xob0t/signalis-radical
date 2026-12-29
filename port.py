@@ -76,7 +76,7 @@ def ensure_fmod_events(engine, game, *, bundle_sha=None, launching=False):
     bundle = data / "data.unity3d"
     assets = bundle if bundle.is_file() else data / "resources.assets"
     inputs = [assets, *sorted((data / "StreamingAssets").glob("*.bank"))]
-    digest.update(json.dumps([str(path) for path in inputs]).encode())
+    digest.update(json.dumps([os.environ.get("RADICAL_FMOD_STREAM_MIN"), *map(str, inputs)]).encode())
     # Launches (including each room in a suite) can reuse a build's content
     # check while the install, converter and file identities are unchanged.
     stats = [(s.st_size, s.st_mtime_ns, s.st_ino) for s in map(Path.stat, inputs)]
@@ -170,7 +170,8 @@ def verified_assembly(engine, game):
 def launch(engine, game, frames, work, env):
     dll = verified_assembly(engine, game)
     override = env.get("SIGNALIS_FMOD_EVENTS")
-    if not override or Path(override) == FMOD_EVENTS:
+    # The suite passes resolved paths. Relative overrides run from the child's work directory.
+    if not override or FMOD_EVENTS.resolve() in (Path(override).resolve(), (work / override).resolve()):
         env["SIGNALIS_FMOD_EVENTS"] = str(ensure_fmod_events(engine, game, launching=True))
     work.mkdir(parents=True, exist_ok=True)
     return subprocess.call(
