@@ -42,6 +42,7 @@ static class BootFixes
             n += RepairLayoutSwitcherGetIcon(module, changed, log, errors);
             n += RepairPauseMenuShowControls(module, changed, log, errors);
             n += RepairPatternCtors(module, changed, log, errors);
+            n += RepairPatternLock(module, changed, log, errors);
             n += RepairPuzzleReaders(module, changed, log, errors);
             n += RepairTimedTrail(module, changed, log, errors);
             n += RepairInteractionIcon(module, changed, errors);
@@ -5719,6 +5720,10 @@ static class BootFixes
 
         var tiCharCount = textInfoTd.Fields.Single(f => f.Name == "characterCount");
         var tiLineCount = textInfoTd.Fields.Single(f => f.Name == "lineCount");
+        var tiPageCount = textInfoTd.Fields.Single(f => f.Name == "pageCount");
+        var overflow = tmpText.Fields.Single(f => f.Name == "m_overflowMode");
+        var pageToDisplay = tmpText.Fields.Single(f => f.Name == "m_pageToDisplay");
+        int pageMode = (int)module.GetType("TMPro.TextOverflowModes").Fields.Single(f => f.Name == "Page").Constant;
 
         var sheet = module.GetType("TMPro.TMP_StyleSheet");
         var getSheet = sheet.Methods.Single(m => m.Name == "get_instance");
@@ -5727,6 +5732,22 @@ static class BootFixes
         var style = module.GetType("TMPro.TMP_Style");
         var getDefinition = style.Methods.Single(m => m.Name == "get_styleOpeningDefinition");
         var markup = VitaOpt.MakeCompatTypeRef(module, "TmpMarkup");
+        var pageBreaks = new MethodReference("PageBreaks", module.TypeSystem.String, markup);
+        pageBreaks.Parameters.Add(new ParameterDefinition(module.TypeSystem.String));
+        var selectPage = new MethodReference("SelectPage", module.TypeSystem.Int32, markup);
+        var ints = new ArrayType(module.TypeSystem.Int32);
+        var flags = new ArrayType(module.TypeSystem.Boolean);
+        var byRefInt = new ByReferenceType(module.TypeSystem.Int32);
+        foreach (var t in new TypeReference[] { ints, ints, ints, new ArrayType(module.TypeSystem.Single), flags,
+            module.TypeSystem.Int32, module.TypeSystem.Single, module.TypeSystem.Single,
+            module.TypeSystem.Int32, module.TypeSystem.Int32, byRefInt, byRefInt, byRefInt })
+            selectPage.Parameters.Add(new ParameterDefinition(t));
+        var alignmentAt = new MethodReference("AlignmentAt", module.TypeSystem.Int32, markup) { HasThis = true };
+        alignmentAt.Parameters.Add(new ParameterDefinition(module.TypeSystem.Int32));
+        alignmentAt.Parameters.Add(new ParameterDefinition(module.TypeSystem.Int32));
+        var isTagStart = new MethodReference("IsTagStart", module.TypeSystem.Boolean, markup);
+        isTagStart.Parameters.Add(new ParameterDefinition(module.TypeSystem.String));
+        isTagStart.Parameters.Add(new ParameterDefinition(module.TypeSystem.Int32));
         var markupCtor = new MethodReference(".ctor", module.TypeSystem.Void, markup) { HasThis = true };
         markupCtor.Parameters.Add(new ParameterDefinition(module.TypeSystem.Int32));
         markupCtor.Parameters.Add(new ParameterDefinition(col32Type));
@@ -5788,6 +5809,9 @@ static class BootFixes
         var vCh = new VariableDefinition(module.TypeSystem.Int32);
         var vTagStart = new VariableDefinition(module.TypeSystem.Int32);
         var vMarkup = new VariableDefinition(markup);
+        var vDrawable = new VariableDefinition(flags);
+        var vLineAlign = new VariableDefinition(module.TypeSystem.Int32);
+        var vPageCount = new VariableDefinition(module.TypeSystem.Int32);
         var vStyleHash = new VariableDefinition(module.TypeSystem.Int32);
         var vStyle = new VariableDefinition(style);
         var vWordGap = new VariableDefinition(module.TypeSystem.Single);
@@ -5836,7 +5860,7 @@ static class BootFixes
             vGlyph, vCurW, vMaxW, vAdv, vQuadCnt, vGap, vPendingGap,
             vBreakAt, vBreakWidth, vBreakQuads,
             vVerts, vUv0, vUv2, vCols, vTris, vQi, vLineIdx, vPenX, vPenY,
-            vX0, vX1, vY0, vY1, vU0, vU1, vV0, vV1, vVi, vTi, vUv2Val, vCr, vMf })
+            vX0, vX1, vY0, vY1, vU0, vU1, vV0, vV1, vVi, vTi, vUv2Val, vCr, vMf, vPageCount, vDrawable, vLineAlign })
             helper.Body.Variables.Add(v);
 
         ILProcessor il = helper.Body.GetILProcessor();
@@ -6058,6 +6082,24 @@ static class BootFixes
         il.Emit(OpCodes.And);
         il.Emit(OpCodes.Stloc, vVAlign);
 
+        // Page mode retains all lines until wrapping has established the
+        // actual page count. Keep the backing text untouched across turns.
+        Instruction beginText = il.Create(OpCodes.Nop);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldfld, overflow);
+        il.Emit(OpCodes.Ldc_I4, pageMode);
+        il.Emit(OpCodes.Bne_Un, beginText);
+        il.Emit(OpCodes.Ldloc, vText);
+        il.Emit(OpCodes.Call, pageBreaks);
+        il.Emit(OpCodes.Stloc, vText);
+        il.Emit(OpCodes.Ldloc, vText);
+        il.Emit(OpCodes.Callvirt, strGetLen);
+        il.Emit(OpCodes.Stloc, vLen);
+        il.Emit(OpCodes.Ldloc, vLen);
+        il.Emit(OpCodes.Newarr, module.TypeSystem.Boolean);
+        il.Emit(OpCodes.Stloc, vDrawable);
+        il.Append(beginText);
+
         // Pass 1: strip <...> rich text tags into vChars[0..vCharCnt-1]
         il.Emit(OpCodes.Ldloc, vLen);
         il.Emit(OpCodes.Newarr, module.TypeSystem.Int32);
@@ -6126,6 +6168,10 @@ static class BootFixes
         il.Append(p1NotInTag);
         il.Emit(OpCodes.Ldc_I4, (int)'<');
         il.Emit(OpCodes.Bne_Un, p1StoreChar);
+        il.Emit(OpCodes.Ldloc, vText);
+        il.Emit(OpCodes.Ldloc, vI);
+        il.Emit(OpCodes.Call, isTagStart);
+        il.Emit(OpCodes.Brfalse, p1StoreChar);
         il.Emit(OpCodes.Ldloc, vI);
         il.Emit(OpCodes.Ldc_I4_1);
         il.Emit(OpCodes.Add);
@@ -6231,6 +6277,11 @@ static class BootFixes
         // if (ch == '\n') finish current line and start next at i+1
         il.Emit(OpCodes.Ldloc, vCh);
         il.Emit(OpCodes.Ldc_I4, (int)'\n');
+        il.Emit(OpCodes.Beq, finishLine);
+        il.Emit(OpCodes.Ldloc, vDrawable);
+        il.Emit(OpCodes.Brfalse, p2NotNl);
+        il.Emit(OpCodes.Ldloc, vCh);
+        il.Emit(OpCodes.Ldc_I4, (int)'\f');
         il.Emit(OpCodes.Bne_Un, p2NotNl);
         il.Append(finishLine);
         il.Emit(OpCodes.Ldloc, vLineCnt);
@@ -6423,7 +6474,11 @@ static class BootFixes
         il.Emit(OpCodes.Ldloc, vGap);
         il.Emit(OpCodes.Stloc, vPendingGap);
 
-        // Both limits define prefixes. Pass 3 already stops emitting at vQuadCnt.
+        // Page mode applies both visibility limits relative to the selected
+        // page. Ordinary text keeps its original typewriter prefix.
+        var testInk = il.Create(OpCodes.Ldloc, vCh);
+        il.Emit(OpCodes.Ldloc, vDrawable);
+        il.Emit(OpCodes.Brtrue, testInk);
         il.Emit(OpCodes.Ldloc, vLineCnt);
         il.Emit(OpCodes.Ldarg_0);
         il.Emit(OpCodes.Ldfld, maxLines);
@@ -6432,7 +6487,7 @@ static class BootFixes
         il.Emit(OpCodes.Ldarg_0);
         il.Emit(OpCodes.Ldfld, maxChars);
         il.Emit(OpCodes.Bge, p2Next);
-        il.Emit(OpCodes.Ldloc, vCh);
+        il.Append(testInk);
         il.Emit(OpCodes.Ldc_I4, 32);
         il.Emit(OpCodes.Ble, p2Next);
         il.Emit(OpCodes.Ldloc, vGlyph);
@@ -6443,7 +6498,14 @@ static class BootFixes
         il.Emit(OpCodes.Ldfld, gH);
         il.Emit(OpCodes.Ldc_R4, 0f);
         il.Emit(OpCodes.Ble_Un, p2Next);
-        il.Emit(OpCodes.Ldloc, vQuadCnt);
+        var countInk = il.Create(OpCodes.Ldloc, vQuadCnt);
+        il.Emit(OpCodes.Ldloc, vDrawable);
+        il.Emit(OpCodes.Brfalse, countInk);
+        il.Emit(OpCodes.Ldloc, vDrawable);
+        il.Emit(OpCodes.Ldloc, vI);
+        il.Emit(OpCodes.Ldc_I4_1);
+        il.Emit(OpCodes.Stelem_I1);
+        il.Append(countInk);
         il.Emit(OpCodes.Ldc_I4_1);
         il.Emit(OpCodes.Add);
         il.Emit(OpCodes.Stloc, vQuadCnt);
@@ -6470,7 +6532,27 @@ static class BootFixes
         il.Emit(OpCodes.Add);
         il.Emit(OpCodes.Stloc, vLineCnt);
 
-        il.Emit(OpCodes.Ldloc, vQuadCnt);
+        var checkQuads = il.Create(OpCodes.Ldloc, vQuadCnt);
+        il.Emit(OpCodes.Ldloc, vDrawable);
+        il.Emit(OpCodes.Brfalse, checkQuads);
+        foreach (var v in new[] { vChars, vLineStart, vLineEnd, vLineWidth, vDrawable })
+            il.Emit(OpCodes.Ldloc, v);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldfld, pageToDisplay);
+        il.Emit(OpCodes.Ldloc, vYMax);
+        il.Emit(OpCodes.Ldloc, vYMin);
+        il.Emit(OpCodes.Sub);
+        il.Emit(OpCodes.Ldloc, vLineH);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldfld, maxChars);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldfld, maxLines);
+        il.Emit(OpCodes.Ldloca, vCharCnt);
+        il.Emit(OpCodes.Ldloca, vLineCnt);
+        il.Emit(OpCodes.Ldloca, vQuadCnt);
+        il.Emit(OpCodes.Call, selectPage);
+        il.Emit(OpCodes.Stloc, vPageCount);
+        il.Append(checkQuads);
         il.Emit(OpCodes.Ldc_I4_0);
         il.Emit(OpCodes.Ble, clearAndReturn);
 
@@ -6582,7 +6664,7 @@ static class BootFixes
 
         Instruction lineCond = il.Create(OpCodes.Ldloc, vLineIdx);
         Instruction lineBody = il.Create(OpCodes.Ldloc, vHAlign);
-        Instruction hCenter = il.Create(OpCodes.Ldloc, vHAlign);
+        Instruction hCenter = il.Create(OpCodes.Ldloc, vLineAlign);
         Instruction hLeft = il.Create(OpCodes.Ldloc, vXMin);
         Instruction startLineChars = il.Create(OpCodes.Ldloc, vPenX);
         Instruction charCond = il.Create(OpCodes.Ldloc, vI);
@@ -6594,6 +6676,20 @@ static class BootFixes
 
         // Compute penX from hAlign (4=Right, 2/32=Center, else Left)
         il.Append(lineBody);
+        il.Emit(OpCodes.Stloc, vLineAlign);
+        var haveAlignment = il.Create(OpCodes.Ldloc, vLineAlign);
+        il.Emit(OpCodes.Ldloc, vDrawable);
+        il.Emit(OpCodes.Brfalse, haveAlignment);
+        il.Emit(OpCodes.Ldloc, vMarkup);
+        il.Emit(OpCodes.Brfalse, haveAlignment);
+        il.Emit(OpCodes.Ldloc, vMarkup);
+        il.Emit(OpCodes.Ldloc, vLineStart);
+        il.Emit(OpCodes.Ldloc, vLineIdx);
+        il.Emit(OpCodes.Ldelem_I4);
+        il.Emit(OpCodes.Ldloc, vHAlign);
+        il.Emit(OpCodes.Callvirt, alignmentAt);
+        il.Emit(OpCodes.Stloc, vLineAlign);
+        il.Append(haveAlignment);
         il.Emit(OpCodes.Ldc_I4_4);
         il.Emit(OpCodes.Bne_Un, hCenter);
         il.Emit(OpCodes.Ldloc, vXMax);
@@ -6945,6 +7041,15 @@ static class BootFixes
             il.Emit(OpCodes.Stfld, tiCharCount);
             il.Emit(OpCodes.Ldloc, vLineCnt);
             il.Emit(OpCodes.Stfld, tiLineCount);
+            // BookScreen consumes this count even on its blank cover.
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Ldfld, overflow);
+            il.Emit(OpCodes.Ldc_I4, pageMode);
+            il.Emit(OpCodes.Bne_Un, skipTi);
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Ldfld, fTextInfo);
+            il.Emit(OpCodes.Ldloc, vPageCount);
+            il.Emit(OpCodes.Stfld, tiPageCount);
             il.Append(skipTi);
         }
 
@@ -7512,6 +7617,166 @@ static class BootFixes
             count++;
         }
         return count;
+    }
+
+    // IL2CPP inlined the rank-two array operations in the delayed press.
+    // Keep the original button decoding, yields, SFX and solved callback.
+    static int RepairPatternLock(ModuleDefinition module, ISet<MethodDefinition> changed,
+                                 List<string> log, List<string> errors)
+    {
+        const string owner = "LAB_PatternLock";
+        var type = module.GetType(owner);
+        var delayed = module.GetType(owner + "/<delayed>d__16");
+        var check = FindBody(type, "checkSolution", owner, errors);
+        var set = FindBody(type, "setButtonState", owner, errors);
+        var move = FindBody(delayed, "MoveNext", owner + ".delayed", errors);
+        if (set == null || move == null || check == null) return 0;
+
+        var states = type.Fields.FirstOrDefault(f => f.Name == "states");
+        var solution = type.Fields.FirstOrDefault(f => f.Name == "solution");
+        var busy = type.Fields.FirstOrDefault(f => f.Name == "busy");
+        var buttons = type.Fields.FirstOrDefault(f => f.Name == "Buttons");
+        var lights = type.Fields.FirstOrDefault(f => f.Name == "Lights");
+        var on = type.Fields.FirstOrDefault(f => f.Name == "On");
+        var off = type.Fields.FirstOrDefault(f => f.Name == "Off");
+        var column = delayed.Fields.FirstOrDefault(f => f.Name == "<column>5__3");
+        var row = delayed.Fields.FirstOrDefault(f => f.Name == "<row>5__2");
+        var material = FindCall(set, "System.Void UnityEngine.Renderer::set_material(UnityEngine.Material)");
+        var active = FindCall(set, "System.Void UnityEngine.GameObject::SetActive(System.Boolean)");
+        var code = move.Body.Instructions;
+        var uses = code.Where(i => i.OpCode == OpCodes.Ldfld && i.Operand == busy).ToArray();
+        var effects = code.Where(i => Convert.ToString(i.Operand) == "System.Void __Rewind::Effect(System.String)").ToArray();
+        var click = UniqueOrNull(code, i => Convert.ToString(i.Operand) ==
+            "System.Void FMODUnity.RuntimeManager::PlayOneShot(System.String,UnityEngine.Vector3)");
+        var lit = UniqueOrNull(code, i => active != null && Convert.ToString(i.Operand) == active.FullName);
+        var branch = uses.Length == 2 ? code.SkipWhile(i => i != uses[1]).FirstOrDefault(i =>
+            i.OpCode == OpCodes.Brtrue || i.OpCode == OpCodes.Brtrue_S) : null;
+        var reads = check.Body.Instructions.Where(IsFrameCall).ToArray();
+        if (new[] { states, solution, busy, buttons, lights, on, off, column, row }.Any(f => f == null) ||
+            material == null || active == null || set.Parameters.Count != 3 || uses.Length != 2 ||
+            effects.Length != 3 || click == null || lit == null || reads.Length != 2 ||
+            !(uses[0].Offset < effects[0].Offset && effects[0].Offset < click.Offset &&
+              click.Offset < effects[1].Offset && effects[1].Offset < lit.Offset &&
+              lit.Offset < uses[1].Offset && branch != null && branch.Offset < effects[2].Offset) ||
+            effects[2].Previous.OpCode != OpCodes.Ldstr ||
+            move.Body.Variables.Count <= 4 || move.Body.Variables[4].VariableType.FullName != owner ||
+            check.Body.Variables.Count <= 4 || check.Body.Variables[1].VariableType.FullName != "System.Int32" ||
+            check.Body.Variables[4].VariableType.FullName != "System.Int32")
+        {
+            errors.Add(Tag + ": unexpected pattern lock grid or coroutine");
+            return 0;
+        }
+
+        var get = GridAccess(module, states, false);
+        var put = GridAccess(module, states, true);
+        set.Body = new MethodBody(set);
+        var il = set.Body.GetILProcessor();
+        Action<FieldDefinition> cell = field =>
+        {
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Ldfld, field);
+            il.Emit(OpCodes.Ldarg_1);
+            il.Emit(OpCodes.Ldarg_2);
+        };
+        cell(states);
+        il.Emit(OpCodes.Ldarg_3);
+        il.Emit(OpCodes.Call, put);
+        var useOff = il.Create(OpCodes.Ldarg_0);
+        var chosen = new VariableDefinition(on.FieldType);
+        set.Body.Variables.Add(chosen);
+        var apply = il.Create(OpCodes.Stloc, chosen);
+        il.Emit(OpCodes.Ldarg_3);
+        il.Emit(OpCodes.Brfalse, useOff);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldfld, on);
+        il.Emit(OpCodes.Br, apply);
+        il.Append(useOff);
+        il.Emit(OpCodes.Ldfld, off);
+        il.Append(apply);
+        cell(buttons);
+        il.Emit(OpCodes.Call, GridAccess(module, buttons, false));
+        il.Emit(OpCodes.Ldloc, chosen);
+        il.Emit(OpCodes.Callvirt, material);
+        cell(lights);
+        il.Emit(OpCodes.Call, GridAccess(module, lights, false));
+        il.Emit(OpCodes.Ldarg_3);
+        il.Emit(OpCodes.Callvirt, active);
+        il.Emit(OpCodes.Ret);
+
+        // Replace just the two missing reads in the original comparison loop.
+        Repairs.Cleanup.LongBranches(check.Body);
+        ClearRewindNote(check.Body);
+        il = check.Body.GetILProcessor();
+        foreach (var read in reads)
+        {
+            var field = read == reads[0] ? states : solution;
+            read.Previous.OpCode = OpCodes.Ldarg_0;
+            read.Previous.Operand = null;
+            il.InsertBefore(read, il.Create(OpCodes.Ldfld, field));
+            il.InsertBefore(read, il.Create(OpCodes.Ldloc_1));
+            il.InsertBefore(read, il.Create(OpCodes.Ldloc, check.Body.Variables[4]));
+            il.InsertBefore(read, il.Create(OpCodes.Call, get));
+            read.OpCode = OpCodes.Conv_I8;
+            read.Operand = null;
+        }
+
+        // All four grids are indexed [column, row], including busy. Keep the
+        // original early return for a second press while that button is busy.
+        Repairs.Cleanup.LongBranches(move.Body);
+        ClearRewindNote(move.Body);
+        il = move.Body.GetILProcessor();
+        var self = move.Body.Variables[4];
+        Action<Instruction> indices = end =>
+        {
+            il.InsertBefore(end, il.Create(OpCodes.Ldarg_0));
+            il.InsertBefore(end, il.Create(OpCodes.Ldfld, column));
+            il.InsertBefore(end, il.Create(OpCodes.Ldarg_0));
+            il.InsertBefore(end, il.Create(OpCodes.Ldfld, row));
+        };
+        Action<Instruction, Instruction> clear = (start, end) =>
+            ClearInstructions(move.Body, code.IndexOf(start), code.IndexOf(end) - code.IndexOf(start));
+        clear(uses[1].Next, branch);
+        indices(branch);
+        il.InsertBefore(branch, il.Create(OpCodes.Call, get));
+        clear(effects[2].Previous, effects[2].Next);
+        var mark = effects[2].Next;
+        il.InsertBefore(mark, il.Create(OpCodes.Ldloc, self));
+        il.InsertBefore(mark, il.Create(OpCodes.Ldfld, busy));
+        indices(mark);
+        il.InsertBefore(mark, il.Create(OpCodes.Ldc_I4_1));
+        il.InsertBefore(mark, il.Create(OpCodes.Call, put));
+
+        var toggle = lit.Next;
+        clear(click.Next, toggle);
+        il.InsertBefore(toggle, il.Create(OpCodes.Ldloc, self));
+        indices(toggle);
+        il.InsertBefore(toggle, il.Create(OpCodes.Ldloc, self));
+        il.InsertBefore(toggle, il.Create(OpCodes.Ldfld, states));
+        indices(toggle);
+        il.InsertBefore(toggle, il.Create(OpCodes.Call, get));
+        il.InsertBefore(toggle, il.Create(OpCodes.Ldc_I4_0));
+        il.InsertBefore(toggle, il.Create(OpCodes.Ceq));
+        il.InsertBefore(toggle, il.Create(OpCodes.Callvirt, set));
+
+        var release = effects[0].Next;
+        clear(uses[0].Next, release);
+        indices(release);
+        il.InsertBefore(release, il.Create(OpCodes.Ldc_I4_0));
+        il.InsertBefore(release, il.Create(OpCodes.Call, put));
+        changed.UnionWith(new[] { move, set, check });
+        log.Add(Tag + " restored pattern lock press, display and solution reads");
+        return 3;
+    }
+
+    static MethodReference GridAccess(ModuleDefinition module, FieldDefinition field, bool write)
+    {
+        var array = (ArrayType)field.FieldType;
+        var method = new MethodReference(write ? "Set" : "Get",
+            write ? module.TypeSystem.Void : array.ElementType, array) { HasThis = true };
+        method.Parameters.Add(new ParameterDefinition(module.TypeSystem.Int32));
+        method.Parameters.Add(new ParameterDefinition(module.TypeSystem.Int32));
+        if (write) method.Parameters.Add(new ParameterDefinition(array.ElementType));
+        return method;
     }
 
     // Retain emission, distance/angle thresholds, camera throttling and expiry.

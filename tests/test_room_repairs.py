@@ -213,6 +213,18 @@ class RepairedMethods(unittest.TestCase):
         self.assertIn(f"TMP_TextInfo::characterCount ldloc {lines} stfld System.Int32 "
                       "TMPro.TMP_TextInfo::lineCount", counts)
 
+    def test_tmp_page_selection_and_blank_cover_count(self):
+        mesh = dump("Assembly-CSharp-firstpass", "TMPro.TMP_Text::__RadicalGenerateMesh(")
+        select = mesh.index("TmpMarkup::SelectPage(")
+        self.assertIn("::m_pageToDisplay", mesh[:select])
+        self.assertIn("::m_overflowMode", mesh[:select])
+        self.assertLess(mesh.index("TmpMarkup::PageBreaks("), mesh.index("TmpMarkup::Tag("))
+        self.assertLess(mesh.index("::m_enableWordWrapping"), select)
+        self.assertLess(select, mesh.index("TmpMarkup::AlignmentAt("))
+        self.assertIn("TmpMarkup::IsTagStart(", mesh)
+        self.assertNotIn("stfld System.String TMPro.TMP_Text::m_text", mesh)
+        self.assertLess(mesh.rindex("UnityEngine.Mesh::Clear()"), mesh.index("TMP_TextInfo::pageCount"))
+
     def test_tmp_wrap_restores_measurement_at_space(self):
         mesh = dump("Assembly-CSharp-firstpass", "TMPro.TMP_Text::__RadicalGenerateMesh(")
         code = re.sub(r"\s+IL_\w+: ", " ", mesh)
@@ -535,6 +547,39 @@ class RepairedMethods(unittest.TestCase):
                 self.assertLess(body.index("stfld UnityEngine.EventSystems.EventSystem"), update)
             else:
                 self.assertLess(update, base)
+
+    def test_pattern_lock_press_and_release(self):
+        body = dump("Assembly-CSharp", "LAB_PatternLock/<delayed>d__16::MoveNext()")
+        self.assertNotIn("__Rewind::", body)
+        self.assertEqual(body.count("UnityEngine.WaitForSeconds::.ctor("), 2)
+        self.assertEqual(body.count("System.Boolean[,]::Set("), 2)
+        self.assertEqual(body.count("System.Boolean[,]::Get("), 2)
+        indices = re.findall(r"ldfld System.Int32 [^\s]+::(<(?:column|row)>5__\d)", body)
+        self.assertEqual(indices, ["<column>5__3", "<row>5__2"] * 5)
+        code = re.sub(r"\s+IL_\w+: ", " ", body).replace(" nop", "")
+        # State 2 releases the same button before firing any solved event.
+        release, rest = code.split("UnityEvent::Invoke()", 1)
+        self.assertRegex(release, r"::busy .*?ldc.i4.0 call System.Void System.Boolean\[,\]::Set\(.*?::solved ")
+        # State 1 plays a click, flips the current bit, updates the display, then checks the grid.
+        click, press = rest.split("WaitForSeconds::.ctor", 1)
+        self.assertRegex(click, r"::PlayOneShot\(.*?::states .*?Boolean\[,\]::Get\(.*?ldc.i4.0 ceq "
+                                r"callvirt System.Void LAB_PatternLock::setButtonState\(.*?::checkSolution\(")
+        self.assertRegex(press, r"::busy .*?Boolean\[,\]::Get\(.*?brtrue(?:\.s)? IL_\w+ .*?::busy .*?"
+                                r"ldc.i4.1 call System.Void System.Boolean\[,\]::Set\(.*?WaitForSeconds::.ctor")
+
+    def test_pattern_lock_display_and_solution(self):
+        body = dump("Assembly-CSharp", "LAB_PatternLock::setButtonState(")
+        self.assertNotIn("__Rewind::", body)
+        self.assertIn("System.Boolean[,]::Set(System.Int32,System.Int32,System.Boolean)", body)
+        self.assertIn("UnityEngine.MeshRenderer[,]::Get(System.Int32,System.Int32)", body)
+        self.assertIn("UnityEngine.GameObject[,]::Get(System.Int32,System.Int32)", body)
+        for name in ("::On", "::Off", "Renderer::set_material(", "GameObject::SetActive("):
+            self.assertIn(name, body)
+        check = dump("Assembly-CSharp", "LAB_PatternLock::checkSolution()")
+        self.assertNotIn("__Rewind::", check)
+        self.assertEqual(check.count("System.Boolean[,]::Get("), 2)
+        self.assertEqual(re.findall(r"LAB_PatternLock::(states|solution|solved)\b", check),
+                         ["states", "solution", "solved"])
 
     def test_odin_dispatch_and_typed_records(self):
         body = dump("Sirenix.Serialization",
@@ -1545,6 +1590,55 @@ class RoomHelpers(unittest.TestCase):
                         layout.Tag("<mspace=0.6>",1,11,9);
                         if (layout.CellAt(1) != 0 || layout.CellAt(2) != 6 || layout.CellAt(5) != 6 ||
                             layout.CellAt(6) != 0 || layout.CellAt(10) != 0.6f) return 7;
+                        string book = TmpMarkup.PageBreaks("<page>a\\na\\nb\\n<page>d<PAGE>");
+                        if (book != "\\fa\\na\\nb\\n\\fd\\f") return 8;
+                        int[] chars = new int[book.Length];
+                        bool[] draw = new bool[book.Length];
+                        for (int i = 0; i < book.Length; ++i) {
+                            chars[i] = book[i];
+                            draw[i] = book[i] > 32;
+                        }
+                        // A cover, a three-line section flowing onto a second page,
+                        // another section, and an intentional blank final page.
+                        foreach (int request in new[] { 1,2,3,4,5,8,4,3,2,1,0 }) {
+                            int[] starts = { 0,1,3,5,7,8,10 };
+                            int[] ends = { 0,2,4,6,7,9,10 };
+                            float[] widths = { 0,1,2,3,0,4,0 };
+                            int count = chars.Length, lines = starts.Length, quads;
+                            int pages = TmpMarkup.SelectPage(chars, starts, ends, widths, draw,
+                                request, 40, 20, 1, 2, ref count, ref lines, out quads);
+                            if (pages != 5) return 9;
+                            if (request <= 1 || request >= 5) {
+                                if (quads != 0 || count != 0 || lines != 0) return 10;
+                            } else {
+                                int first = request == 2 ? 1 : request == 3 ? 5 : 8;
+                                if (starts[0] != first || quads != 1 || widths[0] != (request == 2 ? 1 : request))
+                                    return 11;
+                            }
+                        }
+                        var heading = new TmpMarkup(20, new Color32(), 16f, 4);
+                        heading.Tag("<align=center>",1,13,2);
+                        heading.Tag("</align>",1,7,12);
+                        if (heading.AlignmentAt(0,1) != 1 || heading.AlignmentAt(2,1) != 2 ||
+                            heading.AlignmentAt(10,1) != 2 || heading.AlignmentAt(12,1) != 1) return 12;
+                        if (TmpMarkup.IsTagStart("< 01 / 03 >",0) || TmpMarkup.IsTagStart("<",0) ||
+                            TmpMarkup.IsTagStart("<2nm average <style=red>",0) ||
+                            !TmpMarkup.IsTagStart("</style>",0) || !TmpMarkup.IsTagStart("<#123456>",0) ||
+                            !TmpMarkup.IsTagStart("<alpha=#00>",0)) return 14;
+                        var footer = new TmpMarkup(24, new Color32(250,240,230,128), 20f, 4);
+                        footer.Tag("<alpha=#00>",1,10,0);
+                        footer.Tag("</color>",1,7,2);
+                        if (footer.ColorAt(0).a != 0 || footer.ColorAt(2).a != 128 || footer.ColorAt(1).r != 250) return 15;
+                        const string cover = "<alpha=#00><alpha=#00>< </color><alpha=#00>00 / 00</color> >";
+                        int printed = 0;
+                        for (int i = 0; i < cover.Length; ++i) {
+                            if (cover[i] == '<' && TmpMarkup.IsTagStart(cover, i)) {
+                                int close = cover.IndexOf('>', i);
+                                footer.Tag(cover, i+1, close, printed);
+                                i = close;
+                            } else ++printed;
+                        }
+                        if (footer.ColorAt(8).a != 0 || footer.ColorAt(10).a != 128) return 16;
                         return 0;
                     }
                 }

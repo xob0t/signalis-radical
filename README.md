@@ -95,6 +95,24 @@ Stage `work/vita-stage/Data` and `work/vita-stage/typetrees` under `ux0:radical-
 - `python -I tools/playtest_suite.py --list-routes` — automated gamepad playtest routes (Title first-press, Cryogenics Left Stick & door traversal, Options/Graphics/Controls menus, Metro combat/rear-touch/HUD controls, and `BOS_Adler` `CRT/Blur` passthrough).
 - `python -I tools/room_suite.py` — multi-room PC/Vita rendering and performance benchmark suite.
 
+### Checking recovered gameplay
+
+The repair stage scans both script assemblies, including nested coroutine bodies and handlers with no managed callers. The two `repair-Assembly-CSharp*.log` files under `work/recovered` list findings marked `GAMEPLAY`. Region scripts and the shared gameplay types listed in `GameplayAudit.cs` fail repair on unresolved operations, discarded implementations or unsupported bodies. Recovery notes alone are informational.
+
+After a dn2cpp build, run `python -I tools/audit_gameplay.py`. If several builds exist, select one with `--events work/recovered/armv7-release-dn2cpp/persistent-calls.tsv`. Use `--recovered` to select a different recovery directory. Keep the event list, original assemblies and repaired assemblies from the same build.
+
+The command reports a path from a serialized Unity event to each suspect method and exits with status 1 when it finds any. It follows direct script references, delegates and iterator construction. Review the path and the relevant branch conditions. Offline platform stubs, alternate save formats and unused controller screens can appear. Dynamic dispatch, reflection, native behavior and visual layout still need separate checks.
+
+On the pinned Steam build, the Vita scan reports 16 sites for review. Six Trello calls and one Steam check use offline stubs. Seven calls belong to the inactive Rewired ControlMapper screens. Vita uses the separate `RebindMenu`. The remaining two calls are in `SProgress` text and debug branches. The normal PNG paths are checked by `tests/test_save_paths.py`. Recheck these assumptions if the platform configuration or scene data changes.
+
+For automated checks on the pinned offline Vita build, add `--check-vita`. It prints the reviewed findings and fails on other findings or changed counts of script targets and external bases. Each review covers the reported flags, the first caller chain's signatures and the affected method body. Inspect changed instructions and branch conditions before updating a review in `tools/GameplayEvents.cs`. Each method is visited once, so a clean result cannot establish that every route through a shared method is safe.
+
+For Vita builds use a Radical revision containing the ARM triangle-mesh collision fix from [Radical #1097](https://github.com/xob0t/radical/pull/1097). The optional `personell_bed` route in `tools/playtest_suite.py` walks into the recessed bed in the Penrose crew quarters, releases the stick and backs away. It checks the player capsule against the authored collision surface. Run this route on the target architecture.
+
+The optional `cryo_panel` route opens the Cryogenics override and toggles its center button twice. It checks both the active light and the displayed button. The Vita runner also checks shader diagnostics, including the separate StylizedWater spot pass warning.
+
+The optional `field_manual` route reads the English Penrose manual in Stern Hall. It checks that the cover, title and three body pages appear separately, that the page indicator stays clear and that turning back and forward restores the same pages. Other alphabets and alternate fonts need separate rendering checks.
+
 ### Measuring Vita height fog
 
 Low samples one translucent layer and High samples three from the original 19, 35 or 127 planes. Both settings preserve full-stack opacity and approximate the lighting. More layers soften depth transitions and cost more to render. Edges where a plane intersects scenery can still be visible.

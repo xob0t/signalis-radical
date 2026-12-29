@@ -480,20 +480,12 @@ def screenshot_metrics(path: pathlib.Path) -> Optional[Dict[str, float]]:
 
 def find_shot(run_dir: pathlib.Path, frame: int) -> Optional[pathlib.Path]:
     """Locates a captured backbuffer PNG for `frame` across Radical probe naming patterns."""
-    candidates = [
-        run_dir / f"shot-{frame}.png",
-        run_dir / f"frame-{frame}-backbuffer.png",
-        run_dir / f"f{frame:04d}-backbuffer.png",
-        run_dir / "run" / f"shot-{frame}.png",
-    ]
-    for c in candidates:
-        if c.is_file():
-            return c
-    matches = sorted(run_dir.glob(f"**/*{frame}*backbuffer*.png"))
-    if matches:
-        return matches[0]
-    matches = sorted(run_dir.glob(f"**/*shot*{frame}*.png"))
-    return matches[0] if matches else None
+    name = re.compile(rf"(?:shot-0*{frame}(?:-backbuffer)?|(?:frame-|f)0*{frame}-backbuffer)\.png")
+    for folder in (run_dir, run_dir / "run"):
+        for path in folder.glob("*.png"):
+            if name.fullmatch(path.name) and path.is_file():
+                return path
+    return None
 
 
 # ---------------------------------------------------------------------------
@@ -521,6 +513,7 @@ class RouteSpec:
     extra_env: Dict[str, str]
     build_script: Callable[[], str]
     verify: Callable[[pathlib.Path, str, StateTsvData, int, bool], OracleResult]
+    opt_in: bool = False
 
 
 def _build_title_and_firstpress_script() -> str:
@@ -712,6 +705,235 @@ def _verify_cryo_turn_release(
     if peak_tilt > 0.1:
         res.failures.append(f"Character Root tilted {peak_tilt:.4f} degrees (limit 0.1)")
     res.notes.append(f"down={down:.3f} right={right:.3f} drift={drift:.5f} peak tilt={peak_tilt:.5f} deg")
+    res.passed = not res.failures
+    return res
+
+
+# Sample every frame while pushing against the lip and releasing the stick.
+BED_FRAMES = (38, 65, *range(90, 221), 240, 259, 285, 309)
+BED_STICK = ((40, -1), (170, 0), (210, 1), (260, 0))
+
+
+def _build_personell_bed_script() -> str:
+    sb = ScriptBuilder("Personell: approach the bed between its shutters, stop and back away")
+    for frame, value in BED_STICK:
+        sb.axis(frame, AXIS_LS_Y, float(value))
+    return sb.end(310).render()
+
+
+def _verify_personell_bed(
+    run_dir: pathlib.Path, log_text: str, state: StateTsvData, exit_code: int, check_cg: bool = True
+) -> OracleResult:
+    res = OracleResult(route="personell_bed", passed=False)
+    if exit_code:
+        res.failures.append(f"non-zero exit code: {exit_code}")
+    res.failures.extend(scan_log_for_fatals(log_text, check_cg=check_cg))
+    if "activated room 'Personell' (RoomComp=True)" not in log_text:
+        res.failures.append("missing Personell room activation")
+    for frame, value in BED_STICK:
+        event = f"input-script frame {frame}: axis joystick1 {AXIS_LS_Y} {value}"
+        if not re.search(re.escape(event) + r"(?:\.0+)?(?:\s|$)", log_text):
+            res.failures.append(f"missing {event}")
+
+    positions = {}
+    gaps = {}
+    for frame in BED_FRAMES:
+        rows = state.details.get(frame, [])
+        roots = [r for kind, path, r in rows if kind == "go" and path.endswith("Character Origin/Character Root")]
+        beds = [r for kind, path, r in rows if kind == "go" and path.endswith("Personell/Chunk/Static Objects/Bed")]
+        if len(roots) != 1 or len(beds) != 1:
+            res.failures.append(f"f{frame}: expected one player and one bed")
+            continue
+        root, bed = roots[0], beds[0]
+        if not all(math.isfinite(root.get(k, math.nan)) for k in ("px", "py", "pz", "rx", "ry", "rz", "rw")):
+            res.failures.append(f"f{frame}: incomplete player pose")
+            continue
+        if not all(abs(bed.get(k, math.inf) - v) < 0.01 for k, v in
+                   (("px", 933.1), ("py", -580.21), ("sy", 1.735))):
+            res.failures.append(f"f{frame}: unexpected bed transform")
+            continue
+        x, y, z, w = (root[k] for k in ("rx", "ry", "rz", "rw"))
+        norm = x*x + y*y + z*z + w*w
+        if abs(norm - 1) > 0.001 or abs(root["pz"]) > 0.1 or -2*(y*z + x*w) / norm < 0.99:
+            res.failures.append(f"f{frame}: invalid capsule orientation or depth")
+            continue
+        positions[frame] = (root["px"], root["py"])
+        # At local (0, 2, 0.5) the player capsule has its full 1.8-unit radius.
+        # The lower lip of PEN-Bed_Wall spans the opening at world Y=-580.2318.
+        # Rotate the sample into world space to account for turning during release.
+        up_x, up_y = 2 * (x*y - z*w) / norm, 1 - 2 * (x*x + z*z) / norm
+        forward_x, forward_y = 2 * (x*z + y*w) / norm, 2 * (y*z - x*w) / norm
+        cx = root["px"] + 2 * up_x + 0.5 * forward_x
+        cy = root["py"] + 2 * up_y + 0.5 * forward_y
+        if 90 <= frame <= 209 and not 932 <= cx <= 936:
+            res.failures.append(f"f{frame}: approach missed the bed opening at X={cx:.3f}")
+        gaps[frame] = -580.2318 - 1.8 - cy
+    if len(positions) != len(BED_FRAMES):
+        return res
+
+    closest = min(gaps, key=gaps.get)
+    if gaps[closest] < -0.1:
+        res.failures.append(f"bed penetration at f{closest}: {-gaps[closest]:.3f} world units")
+    if math.dist(positions[38], (934.25, -590)) > 1 or max(gaps[f] for f in (145, 169, 209)) > 1:
+        res.failures.append("did not approach and stay against the bed")
+    drift = math.dist(positions[190], positions[209])
+    reverse = positions[209][1] - positions[309][1]
+    if drift > 0.3 or reverse < 4:
+        res.failures.append(f"failed stop or reversal: drift={drift:.3f}, reverse={reverse:.3f}")
+    res.notes.append(f"minimum clearance={gaps[closest]:.3f} at f{closest}, drift={drift:.3f}, reverse={reverse:.3f}")
+    res.passed = not res.failures
+    return res
+
+
+CRYO_PANEL_FRAMES = (161, 208, 260)
+
+
+def _build_cryo_panel_script() -> str:
+    sb = ScriptBuilder("Cryogenics: open the override panel, toggle the center button twice")
+    sb.axis(40, AXIS_LS_Y, -1.0)
+    sb.button(83, BTN_CROSS, True)
+    sb.axis(85, AXIS_LS_Y, 0.0)
+    sb.button(87, BTN_CROSS, False)
+    # The event camera centers its cursor on button 5 on entry.
+    sb.tap_button(165, BTN_CROSS)
+    sb.tap_button(225, BTN_CROSS)
+    return sb.end(266).render()
+
+
+def _verify_cryo_panel(
+    run_dir: pathlib.Path, log_text: str, state: StateTsvData, exit_code: int, check_cg: bool = True
+) -> OracleResult:
+    res = OracleResult(route="cryo_panel", passed=False)
+    if exit_code:
+        res.failures.append(f"non-zero exit code: {exit_code}")
+    res.failures.extend(scan_log_for_fatals(log_text, check_cg=check_cg))
+    if "activated room 'Cryogenics' (RoomComp=True)" not in log_text:
+        res.failures.append("missing Cryogenics room activation")
+    for frame in (83, 165, 225):
+        for f, action in ((frame, "down"), (frame + 4, "up")):
+            event = f"input-script frame {f}: button joystick1 {BTN_CROSS} {action}"
+            if event not in log_text:
+                res.failures.append(f"missing {event}")
+
+    prefix = "Events/PEN_CryoOverride/Pivot/Empty/LAB_PatternLockButton "
+    centers = []
+    for frame in CRYO_PANEL_FRAMES:
+        paths = {p for kind, p, _ in state.details.get(frame, []) if kind == "go"}
+        if not all(f"{prefix}{i}" in paths for i in range(1, 10)):
+            res.failures.append(f"f{frame}: missing active override buttons")
+        lights = [i for i in range(1, 10) if any(p.startswith(f"{prefix}{i}/Point light") for p in paths)]
+        expected = [5] if frame == 208 else []
+        if lights != expected:
+            res.failures.append(f"f{frame}: lit buttons {lights}, expected {expected}")
+
+        # Check the displayed button, independently of the active point light.
+        shot = find_shot(run_dir, frame)
+        rgb = _load_rgb_array(shot) if shot and "-rt-" not in shot.name else None
+        if rgb is None:
+            res.failures.append(f"f{frame}: need backbuffer, NumPy and Pillow")
+            continue
+        h, w = rgb.shape[:2]
+        r = max(1, h // 32)
+
+        def brightness(x: int) -> float:
+            return float(rgb[h // 2 - r:h // 2 + r, x - r:x + r].mean())
+
+        center = brightness(w // 2)
+        centers.append(center)
+        sides = max(brightness(w * 40 // 100), brightness(w * 60 // 100))
+        res.notes.append(f"f{frame}: center={center:.1f}, sides={sides:.1f}")
+        correct = center > sides + 60 if expected else 5 < center < sides + 40
+        if not 5 < sides < 125 or not correct:
+            res.failures.append(f"f{frame}: incorrect center button feedback")
+    if len(centers) == 3:
+        before, lit, after = centers
+        if lit < max(before, after) + 60 or abs(before - after) > 25:
+            res.failures.append("center button feedback did not brighten and return to baseline")
+    res.passed = not res.failures
+    return res
+
+
+MANUAL_FRAMES = (152, 204, 254, 304, 354, 404, 454)
+
+
+def _build_field_manual_script() -> str:
+    sb = ScriptBuilder("Stern Hall, approach FieldGuide from the south")
+    sb.axis(40, AXIS_LS_Y, -1.0)
+    sb.button(83, BTN_CROSS, True)
+    sb.axis(85, AXIS_LS_Y, 0.0)
+    sb.button(87, BTN_CROSS, False)
+    for frame in (170, 220, 270, 320, 370, 420):
+        sb.tap_dpad(frame, "left" if frame == 370 else "right")
+    return sb.end(460).render()
+
+
+def _verify_field_manual(
+    run_dir: pathlib.Path, log_text: str, state: StateTsvData, exit_code: int, check_cg: bool = True
+) -> OracleResult:
+    res = OracleResult(route="field_manual", passed=False)
+    if exit_code:
+        res.failures.append(f"non-zero exit code: {exit_code}")
+    res.failures.extend(scan_log_for_fatals(log_text, check_cg=check_cg))
+    if "activated room 'Stern Hall' (RoomComp=True)" not in log_text:
+        res.failures.append("missing Stern Hall room activation")
+    if not any(k == "go" and p.endswith("/FieldGuide") for k, p, _ in state.details.get(82, [])):
+        res.failures.append("missing FieldGuide before opening the manual")
+
+    pages = {}
+    counters = {}
+    for frame in MANUAL_FRAMES:
+        if not any(k == "go" and p.endswith("/Book Content") for k, p, _ in state.details.get(frame, [])):
+            res.failures.append(f"f{frame}: missing active book content")
+        shot = find_shot(run_dir, frame)
+        rgb = _load_rgb_array(shot) if shot and "-rt-" not in shot.name else None
+        if rgb is None:
+            res.failures.append(f"f{frame}: need backbuffer, NumPy and Pillow")
+            continue
+
+        # Keep gray and white glyphs, excluding the orange cover and the FPS overlay.
+        h, w = rgb.shape[:2]
+        ink = rgb.min(axis=2) >= 110
+        body = ink[h * 128 // 544:h * 374 // 544, w // 10:-w // 10]
+        pages[frame] = body
+        strokes = (body[:, 1:] & ~body[:, :-1]).sum(axis=1)
+        text_rows = int((strokes >= 6).sum())
+        res.notes.append(f"f{frame}: text rows={text_rows}, ink={body.sum()}")
+        orange = (rgb[:, :, 0] - rgb[:, :, 1] > 65).mean() >= 0.002
+        if frame == 152:
+            if text_rows or not orange:
+                res.failures.append("expected an orange cover without body text")
+            continue
+        if orange:
+            res.failures.append(f"f{frame}: cover still visible behind manual text")
+        if text_rows < 3 or (frame >= 254 and body.mean() < 0.0025):
+            res.failures.append(f"f{frame}: missing manual text")
+        # Only one compact line of counter glyphs belongs in the footer.
+        footer = ink[h * 374 // 544:, w // 10:-w // 10]
+        left = footer.shape[1] * 3 // 8
+        counter = footer[h * 3 // 544:h * 96 // 544, left:-left]
+        counters[frame] = counter
+        rows = np.flatnonzero(counter.any(axis=1))
+        if (body[-3:].any() or footer.sum() - counter.sum() > 10 or
+                (rows.size and rows[-1] - rows[0] > h // 20)):
+            res.failures.append(f"f{frame}: text extends into footer")
+        starts = (counter[:, 1:] & ~counter[:, :-1]).sum(axis=1)
+        if frame >= 254 and (counter.sum() < 15 or not (starts >= 3).any()):
+            res.failures.append(f"f{frame}: missing page indicator")
+
+    if len(pages) != len(MANUAL_FRAMES):
+        return res
+    if len({page.shape for page in pages.values()}) != 1:
+        res.failures.append("manual capture size changed")
+        return res
+    if any(np.array_equal(counters[a], counters[b]) for a, b in ((254, 304), (304, 354))):
+        res.failures.append("page indicator did not change")
+    # Expect cover, title, three different body pages, then revisit pages 4 and 5.
+    if pages[204].sum() >= min(pages[f].sum() for f in (254, 304, 354)):
+        res.failures.append("expected a separate title page")
+    changes = [(pages[a] != pages[b]).mean() for a, b in ((204, 254), (254, 304), (304, 354), (254, 354))]
+    repeats = [(pages[a] != pages[b]).mean() for a, b in ((304, 404), (354, 454))]
+    if min(changes) < 0.001 or max(repeats) > min(changes) / 3:
+        res.failures.append("manual pages did not turn or match on revisit")
     res.passed = not res.failures
     return res
 
@@ -994,6 +1216,51 @@ ROUTES: Dict[str, RouteSpec] = {
         build_script=_build_cryo_turn_release_script,
         verify=_verify_cryo_turn_release,
     ),
+    "personell_bed": RouteSpec(
+        name="personell_bed",
+        description="Penrose Personell - walk into the bed lip, stop and reverse",
+        frames=311,
+        bench_scene="PEN_Wreck",
+        bench_room="Personell",
+        bench_menu=None,
+        shots=(38, 90, 120, 169, 209, 220, 240, 309),
+        detail_frames=BED_FRAMES,
+        extra_env={"RADICAL_GAME_BENCH_POS": "934.25,-590,0",
+                   "RADICAL_FIXED_DT": "60", "RADICAL_FIXED_DT_AFTER_UPDATE": "1"},
+        build_script=_build_personell_bed_script,
+        verify=_verify_personell_bed,
+        opt_in=True,
+    ),
+    "cryo_panel": RouteSpec(
+        name="cryo_panel",
+        description="Cryogenics - open the override panel and toggle the center button on and off",
+        frames=267,
+        bench_scene="PEN_Wreck",
+        bench_room="Cryo",
+        bench_menu=None,
+        shots=CRYO_PANEL_FRAMES,
+        detail_frames=CRYO_PANEL_FRAMES,
+        extra_env={"RADICAL_GAME_BENCH_POS": "607.05,-312,0",
+                   "RADICAL_FIXED_DT": "60", "RADICAL_FIXED_DT_AFTER_UPDATE": "1"},
+        build_script=_build_cryo_panel_script,
+        verify=_verify_cryo_panel,
+        opt_in=True,
+    ),
+    "field_manual": RouteSpec(
+        name="field_manual",
+        description="Stern Hall - read the Penrose manual, turn back and revisit its last page",
+        frames=461,
+        bench_scene="PEN_Wreck",
+        bench_room="Stern_Hall",
+        bench_menu=None,
+        shots=MANUAL_FRAMES,
+        detail_frames=(82,) + MANUAL_FRAMES,
+        extra_env={"RADICAL_GAME_BENCH_POS": "604.79,-615.2,0",
+                   "RADICAL_FIXED_DT": "60", "RADICAL_FIXED_DT_AFTER_UPDATE": "1"},
+        build_script=_build_field_manual_script,
+        verify=_verify_field_manual,
+        opt_in=True,
+    ),
     "cockpit_dialogue": RouteSpec(
         name="cockpit_dialogue",
         description="Forward Hall to Flight Deck, read the controls dialogue and dismiss with Cross",
@@ -1185,6 +1452,8 @@ def run_route(
 ) -> OracleResult:
     run_dir = out_root / route.name
     run_dir.mkdir(parents=True, exist_ok=True)
+    if args.target == "pc" and any(run_dir.iterdir()):
+        run_dir = pathlib.Path(tempfile.mkdtemp(prefix="pc-", dir=run_dir))
     script_text = route.build_script()
     errs = validate_input_script(script_text)
     if errs:
@@ -1547,10 +1816,11 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     ap.add_argument("--self-test", action="store_true", help="Run built-in validator & oracle self-tests (no game/console)")
     ap.add_argument("--list-routes", action="store_true", help="List available playtest routes and exit")
     ap.add_argument("--target", choices=("pc", "vita"), default="pc", help="Execution target (default: pc)")
-    ap.add_argument("--routes", nargs="+", default=["all"], help="Route names to run, or 'all'")
+    ap.add_argument("--routes", nargs="+", default=[name for name, spec in ROUTES.items() if not spec.opt_in],
+                    help="Route names to run, or 'all' to include optional routes")
     ap.add_argument("--dry-run", action="store_true", help="Write/validate input.txt scripts and print commands without executing")
     ap.add_argument("--out", default=str(pathlib.Path(__file__).resolve().parent.parent / "work" / "playtest-runs"), help="Output directory for artifacts")
-    ap.add_argument("--timeout", type=int, default=300, help="Per-route subprocess timeout in seconds")
+    ap.add_argument("--timeout", type=int, help="Per-route subprocess timeout in seconds (PC 300, Vita 900)")
 
     # PC offline x64-dn2cpp arguments
     ap.add_argument("--radical-exe", help="Path to Radical PC radical.exe (never SIGNALIS.exe)")
@@ -1566,7 +1836,12 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     ap.add_argument("--screen", choices=("off", "on"), default="off", help="Vita screen mode (default: off)")
     ap.add_argument("--deploy", choices=("none", "auto", "full"), default="none", help="Vita deploy mode (default: none)")
     ap.add_argument("--install", action="store_true", help="Install VPK on Vita (default passes --no-install)")
-    return ap.parse_args(argv)
+    args = ap.parse_args(argv)
+    if args.timeout is None:
+        # Vita's inner game timeout is 600 s. Allow the console runner to
+        # finish pulling dense state traces and close its session afterwards.
+        args.timeout = 900 if args.target == "vita" else 300
+    return args
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:

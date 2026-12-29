@@ -83,8 +83,15 @@ half4 tileDiffuse(float2 uv, float3 world, half3 normal, half3 tint) {
 #else
 uniform sampler2D _MainTex;
 #endif
-#ifdef _EMISSION
+#if defined(_EMISSION) || defined(_EMISSION_ANIMATED)
 uniform sampler2D _EmissionMap;
+#endif
+#if defined(_EMISSION_ANIMATED) && defined(HAS__Time) && defined(HAS__PulsateEmission) && defined(HAS__EmissionPulsateSpeed) && defined(HAS__MinPulseBrightness)
+#define PULSE_EMISSION
+uniform float4 _Time;
+uniform float _PulsateEmission;
+uniform float _EmissionPulsateSpeed;
+uniform float _MinPulseBrightness;
 #endif
 #ifdef LIGHTMAP_ON
 uniform sampler2D unity_Lightmap;
@@ -206,8 +213,14 @@ half4 main(float2 uv0 : TEXCOORD0,
 #endif
 
     half3 col = diff_albedo * light + spec_tint * (lcol * spec);
-#ifdef _EMISSION
-    col += (half3)tex2D(_EmissionMap, uv0).rgb * (half3)_EmissionColor.rgb;
+#if defined(_EMISSION) || defined(_EMISSION_ANIMATED)
+    // UBER puzzle keys select the animated keyword independently of Standard.
+    half3 emission = (half3)tex2D(_EmissionMap, uv0).rgb * (half3)_EmissionColor.rgb;
+#ifdef PULSE_EMISSION
+    half wave = half(0.5) + half(0.5) * (half)sin(_Time.y * _EmissionPulsateSpeed);
+    emission *= lerp(half(1.0), (half)_MinPulseBrightness, wave * (half)_PulsateEmission);
+#endif
+    col += emission;
 #endif
 #if (defined(FOG_LINEAR) || defined(FOG_EXP) || defined(FOG_EXP2)) && defined(HAS_unity_FogColor)
     col = lerp((half3)unity_FogColor.rgb, col, hv_fog.w);
