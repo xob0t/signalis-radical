@@ -459,7 +459,14 @@ namespace Signalis
             ApplyFpsCap(s_ActiveFpsCap);
         }
 
-        // Cached RenderCam presentation state for Sharp-Bilinear (Mode 0) and 480x272 2x integer (Mode 1).
+        // Keep the saved Native ID. Retired mode 1 and unknown values use 640x360.
+        internal const int NativeRenderMode = 2;
+
+        internal static int NormalizeRenderMode(int value)
+        {
+            return value == NativeRenderMode ? NativeRenderMode : 0;
+        }
+
         static int s_ActiveFitMode = 1;
         static int s_ActiveRenderMode;
         static Func<int> s_LiveFitModeProvider;
@@ -474,7 +481,7 @@ namespace Signalis
         internal static void SetDisplayModes(int fitMode, int renderMode)
         {
             s_ActiveFitMode = (fitMode >= 0 && fitMode <= 2) ? fitMode : 1;
-            s_ActiveRenderMode = (renderMode >= 0 && renderMode <= 2) ? renderMode : 0;
+            s_ActiveRenderMode = NormalizeRenderMode(renderMode);
             NotifyDisplayModeChanged();
         }
 
@@ -495,9 +502,6 @@ namespace Signalis
         static Material s_OwnedScreenMat;
         static Shader s_SharpBilinearShader;
         static bool s_SharpShaderLookedUp;
-        static Vector3 s_BaseScreenScale;
-        static bool s_HasBaseScreenScale;
-        static bool s_LastAppliedSplit1;
         static int s_LastAppliedFit = -1;
         static RenderTexture s_LastAppliedTex;
         static float s_LastScaleX = -1f;
@@ -538,8 +542,7 @@ namespace Signalis
             if (!IsVita()) return;
             if (s_CamMonitor != null)
                 s_CamMonitor.OnDisplayModeChanged();
-            if (!SyncRenderCamPresentation() && s_CamMonitor != null && s_CamMonitor.ActiveWorldRt != null)
-                s_CamMonitor.OnPresentationBindFailed();
+            SyncRenderCamPresentation();
         }
 
         internal static void ApplyRenderCamPresentation(Component scalePP, Transform screenTr, RenderTexture mainScreenTex)
@@ -554,91 +557,20 @@ namespace Signalis
                     ? screenTr.gameObject.GetComponent<Renderer>()
                     : screenTr.GetComponent<Renderer>();
                 s_OrigSharedMat = s_RenderScreenRenderer != null ? s_RenderScreenRenderer.sharedMaterial : null;
-                s_LastAppliedSplit1 = false;
                 s_LastAppliedFit = -1;
                 s_LastAppliedTex = null;
                 s_LastScaleX = -1f;
                 s_LastScaleY = -1f;
             }
             s_RenderMainTex = mainScreenTex;
-            if (!s_LastAppliedSplit1)
-            {
-                s_BaseScreenScale = screenTr.localScale;
-                s_HasBaseScreenScale = true;
-            }
-            if (!SyncRenderCamPresentation() && s_CamMonitor != null && s_CamMonitor.ActiveWorldRt != null)
-                s_CamMonitor.OnPresentationBindFailed();
+            SyncRenderCamPresentation();
         }
 
-        internal static bool SyncRenderCamPresentation()
+        static void SyncRenderCamPresentation()
         {
-            if (!IsVita()) return false;
-            RenderTexture worldRt = s_CamMonitor != null ? s_CamMonitor.ActiveWorldRt : null;
-            if (worldRt != null)
-            {
-                if (s_RenderScreenTr == null || s_RenderMainTex == null ||
-                    s_RenderScreenRenderer == null || s_OrigSharedMat == null)
-                    return false;
-                try
-                {
-                    Shader origShader = s_OrigSharedMat.shader;
-                    if (origShader == null)
-                    {
-                        RestoreAndDestroyOwnedScreenMat();
-                        return false;
-                    }
-                    Material owned = EnsureOwnedScreenMat();
-                    if (owned == null)
-                        return false;
-                    if (!s_LastAppliedSplit1 || !ReferenceEquals(s_LastAppliedTex, worldRt) ||
-                        !ReferenceEquals(owned.shader, origShader) ||
-                        !ReferenceEquals(owned.mainTexture, worldRt))
-                    {
-                        if (!ReferenceEquals(owned.shader, origShader))
-                            owned.shader = origShader;
-                        if (!ReferenceEquals(owned.mainTexture, worldRt))
-                            owned.mainTexture = worldRt;
-                    }
-                    if (!ReferenceEquals(s_RenderScreenRenderer.sharedMaterial, owned) ||
-                        !ReferenceEquals(owned.shader, origShader) ||
-                        !ReferenceEquals(owned.mainTexture, worldRt))
-                    {
-                        RestoreAndDestroyOwnedScreenMat();
-                        return false;
-                    }
-                    if (worldRt.filterMode != FilterMode.Point)
-                        worldRt.filterMode = FilterMode.Point;
-                    float sw = Screen.width > 0 ? (float)Screen.width * 0.1f : 96f;
-                    float sh = Screen.height > 0 ? (float)Screen.height * 0.1f : 54.4f;
-                    Vector3 curScale = s_RenderScreenTr.localScale;
-                    if (Mathf.Abs(curScale.x - sw) > 0.001f || Mathf.Abs(curScale.y - sh) > 0.001f || curScale.z != 1f)
-                        s_RenderScreenTr.localScale = new Vector3(sw, sh, 1f);
-                    s_LastAppliedSplit1 = true;
-                    s_LastAppliedTex = worldRt;
-                    s_LastAppliedFit = -1;
-                    s_LastScaleX = -1f;
-                    s_LastScaleY = -1f;
-                    return true;
-                }
-                catch
-                {
-                    try
-                    {
-                        if (s_RenderScreenTr != null && s_HasBaseScreenScale)
-                            s_RenderScreenTr.localScale = s_BaseScreenScale;
-                    }
-                    catch { }
-                    RestoreAndDestroyOwnedScreenMat();
-                    return false;
-                }
-            }
-
-            if (s_RenderScreenTr == null || s_RenderMainTex == null) return false;
+            if (!IsVita() || s_RenderScreenTr == null || s_RenderMainTex == null) return;
             try
             {
-                if (s_LastAppliedSplit1 && s_HasBaseScreenScale)
-                    s_RenderScreenTr.localScale = s_BaseScreenScale;
-
                 int fit = QueryLiveFitMode();
                 bool sharp = (fit != 0);
                 FilterMode wantFilter = sharp ? FilterMode.Bilinear : FilterMode.Point;
@@ -659,7 +591,7 @@ namespace Signalis
                             Material owned = EnsureOwnedScreenMat();
                             if (owned != null)
                             {
-                                if (s_LastAppliedSplit1 || !ReferenceEquals(s_LastAppliedTex, s_RenderMainTex))
+                                if (!ReferenceEquals(s_LastAppliedTex, s_RenderMainTex))
                                     owned.mainTexture = s_RenderMainTex;
                                 if (!ReferenceEquals(owned.shader, s_SharpBilinearShader))
                                     owned.shader = s_SharpBilinearShader;
@@ -668,7 +600,7 @@ namespace Signalis
                                 Vector3 ls = s_RenderScreenTr.localScale;
                                 float sx = ls.x > 1f ? Mathf.Max(ls.x * 10f / texW, 1f) : 1.5f;
                                 float sy = ls.y > 1f ? Mathf.Max(ls.y * 10f / texH, 1f) : 1.5f;
-                                if (s_LastAppliedSplit1 || s_LastAppliedFit != fit ||
+                                if (s_LastAppliedFit != fit ||
                                     Mathf.Abs(sx - s_LastScaleX) > 0.0005f || Mathf.Abs(sy - s_LastScaleY) > 0.0005f)
                                 {
                                     // Negative sentinel activates sharp-bilinear in CRT/Blur while leaving
@@ -692,20 +624,16 @@ namespace Signalis
                         s_LastScaleY = -1f;
                     }
                 }
-                s_LastAppliedSplit1 = false;
                 s_LastAppliedFit = fit;
                 s_LastAppliedTex = s_RenderMainTex;
-                return true;
             }
-            catch { return false; }
+            catch { }
         }
 
         internal static void ResetRenderCamPresentation()
         {
             try
             {
-                if (s_RenderScreenTr != null && s_HasBaseScreenScale)
-                    s_RenderScreenTr.localScale = s_BaseScreenScale;
                 if (s_RenderMainTex != null && s_RenderMainTex.filterMode != FilterMode.Point)
                     s_RenderMainTex.filterMode = FilterMode.Point;
                 RestoreAndDestroyOwnedScreenMat();
@@ -715,8 +643,6 @@ namespace Signalis
             s_RenderScreenRenderer = null;
             s_RenderMainTex = null;
             s_OrigSharedMat = null;
-            s_HasBaseScreenScale = false;
-            s_LastAppliedSplit1 = false;
             s_LastAppliedFit = -1;
             s_LastAppliedTex = null;
             s_LastScaleX = -1f;
@@ -850,17 +776,16 @@ namespace Signalis
             bool _covered;
             PauseCover _pause;
 
-            // Split 3D resolution state (Mode 1: 480x272 2x integer; Mode 2: 960x544 native).
+            // Native resolution renders the world and UI directly to the backbuffer.
             Camera _mainCam;
             Camera _uiCam;
             Camera _renderCam;
             RenderTexture _mainScreenRt;
             Camera[] _otherMainScreenCams;
             Camera[] _activeCamBuf = new Camera[16];
-            RenderTexture _worldRt;
-            int _activeSplitMode;
+            bool _splitActive;
 
-            // Transactional rollback state (restored independently of _activeSplitMode on any error).
+            // Restore partially applied changes even if native setup fails.
             bool _mutatedMainTarget;
             RenderTexture _savedMainTarget;
             bool _mutatedUiTarget;
@@ -897,11 +822,6 @@ namespace Signalis
             static Type s_CanvasScalerType;
             static PropertyInfo s_CanvasScalerModeProp;
             static PropertyInfo s_CanvasScalerScaleProp;
-
-            internal RenderTexture ActiveWorldRt
-            {
-                get { return (_activeSplitMode == 1) ? _worldRt : null; }
-            }
 
             static void EnsureFallbackStateLookups()
             {
@@ -1106,52 +1026,6 @@ namespace Signalis
                 }
             }
 
-            void ReleaseWorldRt()
-            {
-                if (_worldRt == null) return;
-                try
-                {
-                    if (_mainCam != null && _mainCam.targetTexture == _worldRt)
-                        _mainCam.targetTexture = _mainScreenRt;
-                    if (_worldRt.IsCreated())
-                        _worldRt.Release();
-                    UnityEngine.Object.Destroy(_worldRt);
-                }
-                catch { }
-                _worldRt = null;
-            }
-
-            bool EnsureWorldRt()
-            {
-                int w = Screen.width >= 640 ? (Screen.width / 2) : 480;
-                int h = Screen.height >= 360 ? (Screen.height / 2) : 272;
-                if (_worldRt != null)
-                {
-                    if (_worldRt.IsCreated() && _worldRt.width == w && _worldRt.height == h)
-                        return true;
-                    ReleaseWorldRt();
-                }
-                var rt = new RenderTexture(w, h, 24, RenderTextureFormat.ARGB32);
-                rt.name = "VitaWorldRT";
-                rt.filterMode = FilterMode.Point;
-                bool ok = false;
-                try
-                {
-                    ok = rt.Create() && rt.IsCreated() && rt.width == w && rt.height == h;
-                }
-                catch { ok = false; }
-                if (!ok)
-                {
-                    try { if (rt.IsCreated()) rt.Release(); }
-                    catch { }
-                    try { UnityEngine.Object.Destroy(rt); }
-                    catch { }
-                    return false;
-                }
-                _worldRt = rt;
-                return true;
-            }
-
             bool AnyOtherMainScreenCamActive()
             {
                 if (_mainScreenRt == null) return false;
@@ -1193,7 +1067,7 @@ namespace Signalis
 
             bool ShouldUseSplitMode(int wantMode, bool inventory)
             {
-                if (wantMode != 1 && wantMode != 2) return false;
+                if (wantMode != NativeRenderMode) return false;
                 if (_mainCam == null || _uiCam == null || _renderCam == null || _mainScreenRt == null) return false;
                 if (!_mainCam.enabled || !_mainCam.gameObject.activeInHierarchy) return false;
                 if (!_uiCam.enabled || !_uiCam.gameObject.activeInHierarchy) return false;
@@ -1204,11 +1078,11 @@ namespace Signalis
                 return true;
             }
 
-            void RollbackSplitMutations(bool releaseWorldRt)
+            void RollbackSplitMutations()
             {
-                bool hadChanges = (_activeSplitMode != 0) || _mutatedMainTarget || _mutatedUiTarget ||
+                bool hadChanges = _splitActive || _mutatedMainTarget || _mutatedUiTarget ||
                                   _mutatedUiDepth || _mutatedUiClearFlags || _renderCamSuppressed || _uiCanvasesScaled;
-                _activeSplitMode = 0;
+                _splitActive = false;
                 if (_mutatedMainTarget)
                 {
                     try { if (_mainCam != null) _mainCam.targetTexture = _savedMainTarget; }
@@ -1243,68 +1117,23 @@ namespace Signalis
                 }
                 if (_uiCanvasesScaled)
                     ApplyUiCanvasScale(false);
-                if (releaseWorldRt)
-                    ReleaseWorldRt();
                 if (hadChanges)
                     SyncRenderCamPresentation();
             }
 
-            void ExitSplitMode(bool releaseWorldRt)
+            void EnterSplitMode()
             {
-                RollbackSplitMutations(releaseWorldRt);
-            }
-
-            internal void OnPresentationBindFailed()
-            {
-                if (_activeSplitMode == 1 || _worldRt != null)
-                    RollbackSplitMutations(true);
-            }
-
-            void EnterSplitMode(int mode)
-            {
-                if (_activeSplitMode == mode)
-                {
-                    if (mode == 1 && !SyncRenderCamPresentation())
-                        RollbackSplitMutations(true);
-                    return;
-                }
+                if (_splitActive) return;
                 if (_mainCam == null || _uiCam == null || _renderCam == null || _mainScreenRt == null) return;
-                if (mode != 1 && mode != 2) return;
-
-                // Allocate and verify VitaWorldRT BEFORE mutating any camera or canvas state.
-                if (mode == 1 && !EnsureWorldRt())
-                    return;
-
                 try
                 {
-                    if (mode == 1)
+                    _savedMainTarget = _mainCam.targetTexture;
+                    _mutatedMainTarget = true;
+                    _mainCam.targetTexture = null;
+                    if (_renderCam.enabled)
                     {
-                        if (!_mutatedMainTarget)
-                        {
-                            _savedMainTarget = _mainCam.targetTexture;
-                            _mutatedMainTarget = true;
-                        }
-                        _mainCam.targetTexture = _worldRt;
-                        if (_renderCamSuppressed && _renderCam != null)
-                        {
-                            _renderCam.enabled = true;
-                            _renderCamSuppressed = false;
-                        }
-                    }
-                    else
-                    {
-                        ReleaseWorldRt();
-                        if (!_mutatedMainTarget)
-                        {
-                            _savedMainTarget = _mainCam.targetTexture;
-                            _mutatedMainTarget = true;
-                        }
-                        _mainCam.targetTexture = null;
-                        if (_renderCam.enabled)
-                        {
-                            _renderCam.enabled = false;
-                            _renderCamSuppressed = true;
-                        }
+                        _renderCam.enabled = false;
+                        _renderCamSuppressed = true;
                     }
 
                     if (!_mutatedUiTarget)
@@ -1329,33 +1158,19 @@ namespace Signalis
                     _uiCam.clearFlags = CameraClearFlags.Depth;
 
                     ApplyUiCanvasScale(true);
-                    _activeSplitMode = mode;
-                    if (mode == 1)
-                    {
-                        if (!SyncRenderCamPresentation())
-                            RollbackSplitMutations(true);
-                    }
-                    else
-                    {
-                        SyncRenderCamPresentation();
-                    }
+                    _splitActive = true;
+                    SyncRenderCamPresentation();
                 }
                 catch
                 {
-                    RollbackSplitMutations(true);
+                    RollbackSplitMutations();
                 }
             }
 
             internal void OnDisplayModeChanged()
             {
-                int wantMode = s_ActiveRenderMode;
-                if (wantMode == 0)
-                {
-                    ExitSplitMode(true);
-                    return;
-                }
-                if (_activeSplitMode != 0 && _activeSplitMode != wantMode)
-                    ExitSplitMode(wantMode != 1);
+                if (s_ActiveRenderMode != NativeRenderMode)
+                    RollbackSplitMutations();
             }
 
             // The persistent UI rig owns the menu, while each level supplies its own
@@ -1669,7 +1484,7 @@ namespace Signalis
             {
                 s_Frame = -1;
                 s_NonRebindMenuOpen = false;
-                ExitSplitMode(true);
+                RollbackSplitMutations();
                 ResetRenderCamPresentation();
                 SetWorldCovered(false, false);
             }
@@ -1681,7 +1496,7 @@ namespace Signalis
 
             public void Rescan()
             {
-                ExitSplitMode(true);
+                RollbackSplitMutations();
                 SetWorldCovered(false, false);
                 _mapRequested = _mapMoved = false;
                 _pause = null;
@@ -1826,30 +1641,28 @@ namespace Signalis
                     s_NonRebindMenuOpen = _pause != null && _pause.IsAnyNonRebindMenuOpen();
                     // Exit split mode BEFORE PauseCover.CoversWorld() when Pause/Options/Inventory/Cutscene/
                     // SaveUI/EventCam activates so Main Camera and Diag/Effects Camera both target MainScreen again.
-                    if (_activeSplitMode != 0 && (!ShouldUseSplitMode(wantMode, inventory) || _activeSplitMode != wantMode))
-                        ExitSplitMode(wantMode != 1);
+                    if (_splitActive && !ShouldUseSplitMode(wantMode, inventory))
+                        RollbackSplitMutations();
                     paused = _pause != null && _pause.CoversWorld();
                 }
                 catch
                 {
                     // A stale scene binding must leave the world visible and
                     // let the decorative camera tick run during transitions.
-                    ExitSplitMode(wantMode != 1);
+                    RollbackSplitMutations();
                     inventory = paused = false;
                 }
                 SetWorldCovered(inventory, paused);
                 try
                 {
                     if (!inventory && !paused && ShouldUseSplitMode(wantMode, false))
-                        EnterSplitMode(wantMode);
-                    else if (_activeSplitMode != 0 || _uiCanvasesScaled)
-                        ExitSplitMode(wantMode != 1);
-                    else if (wantMode != 1 && _worldRt != null)
-                        ReleaseWorldRt();
+                        EnterSplitMode();
+                    else if (_splitActive || _uiCanvasesScaled)
+                        RollbackSplitMutations();
                 }
                 catch
                 {
-                    ExitSplitMode(true);
+                    RollbackSplitMutations();
                 }
                 int phase = Frame % 6;
                 if (phase != 0)

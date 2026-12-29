@@ -260,6 +260,7 @@ class PackTests(unittest.TestCase):
         self.assertIn("DisablePcOnlyElement(scaleTr);", controls)
         self.assertIn("DisablePcOnlyElement(fpsCapTr);", controls)
         self.assertIn('"3D Resolution"', controls)
+        self.assertNotIn('"480x272', controls)
         self.assertIn('"FPS Cap"', controls)
 
         runtime = (ROOT / "recovered/compat/VitaRuntime.cs").read_text()
@@ -273,7 +274,6 @@ class PackTests(unittest.TestCase):
             'SetFloat("pixelSizeX", -sx)',
             'SetFloat("pixelSizeY", -sy)',
             'new Material(s_OrigSharedMat)',
-            '"VitaWorldRT"',
             "RollbackSplitMutations(",
             '"VitaFpsCap"',
             "QualitySettings.vSyncCount =",
@@ -283,6 +283,7 @@ class PackTests(unittest.TestCase):
             "PlayerPrefs.Save();",
         ):
             self.assertIn(needle, runtime)
+        self.assertNotIn('"VitaWorldRT"', runtime)
         for forbidden in ('GetProperty("vSyncCount"', 'GetProperty("targetFrameRate"', 'FindUnityType("UnityEngine.PlayerPrefs")'):
             self.assertNotIn(forbidden, runtime)
             self.assertNotIn(forbidden, controls)
