@@ -658,6 +658,119 @@ namespace Signalis
             s_CamMonitor = go.AddComponent<VitaCameraMonitor>();
         }
 
+        // A room owns its fog through the original lighting group. Keep the
+        // renderer and its light selection, but draw only a few depth slices.
+        // This never enables the volumetric camera effects or mirror passes.
+        static int HeightFogLayers()
+        {
+            int n = ReadEnvInt("RADICAL_GAME_HEIGHT_FOG", 0);
+            return n >= 1 && n <= 7 ? n : 0;
+        }
+
+        public static void SetHeightFogActive(GameObject go, bool active)
+        {
+            if (!IsVita()) { go.SetActive(active); return; }
+            int layers = HeightFogLayers();
+            bool show = false;
+            if (layers > 0 && go.name == "3pxHeightFog")
+            {
+                try
+                {
+                    show = PrepareHeightFog(go, layers);
+                }
+                catch (Exception ex)
+                {
+                    Debug.LogWarning("SIGNALIS_VITA: height fog disabled: " + ex.Message);
+                }
+            }
+            go.SetActive(show);
+        }
+
+        static bool PrepareHeightFog(GameObject go, int layers)
+        {
+            Transform group = go.transform.parent;
+            if (go.scene.name != "PEN_Wreck" || group == null ||
+                group.gameObject.name != "Lighting Crashed Adjusted") return false;
+            var renderer = go.GetComponent<MeshRenderer>();
+            var filter = go.GetComponent<MeshFilter>();
+            if (renderer == null || !renderer.enabled || renderer.isPartOfStaticBatch || filter == null)
+                return false;
+            var owner = go.GetComponent<HeightFog>();
+            if (owner != null)
+                return owner.slices != null && owner.tint != null &&
+                       filter.sharedMesh == owner.slices && renderer.sharedMaterial == owner.tint;
+
+            Mesh source = filter.sharedMesh;
+            Material fade = renderer.sharedMaterial;
+            if (source == null || !source.isReadable || source.subMeshCount != 1 ||
+                fade == null || fade.name != "PEN_Cryo" || fade.shader == null ||
+                fade.shader.name != "Standard" || !fade.IsKeywordEnabled("_ALPHABLEND_ON") ||
+                fade.GetTexture("_MainTex") != null) return false;
+            Color color = fade.GetColor("_Color");
+            if (!(color.a > 0 && color.a < 1)) return false;
+
+            const int planes = 35;
+            Vector3[] positions = source.vertices, normals = source.normals;
+            int[] indices = source.triangles;
+            if (positions.Length != planes * 4 || normals.Length != positions.Length ||
+                indices.Length != planes * 6) return false;
+            var vertices = new Vector3[layers * 4];
+            var directions = new Vector3[vertices.Length];
+            var triangles = new int[layers * 6];
+            for (int i = 0; i < layers; ++i)
+            {
+                // Midpoints of equal ranges in the authored depth order.
+                int plane = (2 * i + 1) * planes / (2 * layers);
+                int first = plane * 4;
+                for (int k = 0; k < 4; ++k)
+                {
+                    // Exported corners differ slightly even on one plane.
+                    if (Math.Abs(positions[first + k].z - positions[first].z) > 0.0001f) return false;
+                    vertices[i * 4 + k] = positions[first + k];
+                    directions[i * 4 + k] = normals[first + k];
+                }
+                for (int k = 0; k < 6; ++k)
+                {
+                    int corner = indices[plane * 6 + k] - first;
+                    if (corner < 0 || corner >= 4) return false;
+                    triangles[i * 6 + k] = i * 4 + corner;
+                }
+            }
+            // Preserve transmission through the entire stack for SrcAlpha,
+            // OneMinusSrcAlpha. Opaque scenery can still occlude each slice.
+            color.a = 1f - (float)Math.Pow(1.0 - color.a, (double)planes / layers);
+            // A single midpoint samples the spotlights near their peak. Scale
+            // the scattered light separately from transmission, calibrated
+            // against the upper wall and doorway in Cryogenics.
+            const float scatter = 0.18f;
+            color.r *= scatter;
+            color.g *= scatter;
+            color.b *= scatter;
+            owner = go.AddComponent<HeightFog>();
+            owner.slices = new Mesh();
+            owner.slices.vertices = vertices;
+            owner.slices.normals = directions;
+            owner.slices.triangles = triangles;
+            owner.slices.bounds = source.bounds;
+            owner.tint = new Material(fade);
+            owner.tint.SetColor("_Color", color);
+            filter.sharedMesh = owner.slices;
+            renderer.sharedMaterial = owner.tint;
+            return true;
+        }
+
+        sealed class HeightFog : MonoBehaviour
+        {
+            public Mesh slices;
+            public Material tint;
+
+            void OnDestroy()
+            {
+                if (slices != null) UnityEngine.Object.Destroy(slices);
+                if (tint != null) UnityEngine.Object.Destroy(tint);
+            }
+        }
+
         // The main camera uses VolumetricFogPosT, not RenderSettings fog.
         // Reuse a single blit shader without starting the depth/noise controllers.
         sealed class RoomAtmosphere : MonoBehaviour
@@ -784,6 +897,7 @@ namespace Signalis
             Camera[] _otherMainScreenCams;
             Camera[] _activeCamBuf = new Camera[16];
             bool _splitActive;
+            public bool SplitActive { get { return _splitActive; } }
 
             // Restore partially applied changes even if native setup fails.
             bool _mutatedMainTarget;
@@ -2454,9 +2568,15 @@ namespace Signalis
                     PositionInRoom();
                     return;
                 }
+                ++_afterPosFrames;
+                if (_afterPosFrames == 120 && IsVita() && Environment.GetEnvironmentVariable("RADICAL_GAME_HEIGHT_FOG") != null)
+                {
+                    int count = UnityEngine.Object.FindObjectsOfType<HeightFog>().Length;
+                    Debug.Log("SIGNALIS_BENCH: height fog layers=" + HeightFogLayers() + " active=" + count +
+                              " split=" + (s_CamMonitor != null && s_CamMonitor.SplitActive ? 1 : 0));
+                }
                 if (!_menuOpened && !string.IsNullOrEmpty(TargetMenu))
                 {
-                    _afterPosFrames++;
                     if (_afterPosFrames < 15) return;
                     _menuOpened = true;
                     OpenRequestedMenu(TargetMenu.Trim());

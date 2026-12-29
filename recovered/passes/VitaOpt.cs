@@ -3065,6 +3065,23 @@ static class VitaOpt
             il.InsertBefore(first, il.Create(OpCodes.Brfalse, first));
             il.InsertBefore(first, il.Create(OpCodes.Ldc_I4_0));
             il.InsertBefore(first, il.Create(OpCodes.Starg, setFog.Parameters[0]));
+            // Only the regular fog list passes fogEnabled directly. Imposters
+            // use its inverse and must keep their original SetActive call.
+            var setters = setFog.Body.Instructions.Where(ins =>
+                ins.OpCode == OpCodes.Callvirt && ins.Previous.OpCode == OpCodes.Ldsfld &&
+                Convert.ToString(ins.Previous.Operand) == "System.Boolean FogMirrorManager::fogEnabled" &&
+                Convert.ToString(ins.Operand) == "System.Void UnityEngine.GameObject::SetActive(System.Boolean)").ToArray();
+            if (setters.Length != 1)
+                errors.Add(Tag + ": expected one regular fog activation in FogMirrorManager.setFog");
+            else
+            {
+                var setActive = (MethodReference)setters[0].Operand;
+                var hook = new MethodReference("SetHeightFogActive", module.TypeSystem.Void, isVita.DeclaringType);
+                hook.Parameters.Add(new ParameterDefinition(setActive.DeclaringType));
+                hook.Parameters.Add(new ParameterDefinition(module.TypeSystem.Boolean));
+                setters[0].OpCode = OpCodes.Call;
+                setters[0].Operand = hook;
+            }
             changed.Add(setFog);
             log.Add(Tag + " guarded FogMirrorManager::setFog(bool) to force false on Vita");
             hits++;

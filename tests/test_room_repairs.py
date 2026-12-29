@@ -359,6 +359,11 @@ class RepairedMethods(unittest.TestCase):
         )
         set_fog = dump("Assembly-CSharp", "FogMirrorManager::setFog(")
         self.assertIn("Signalis.VitaRuntime::IsVita()", set_fog)
+        hook = "Signalis.VitaRuntime::SetHeightFogActive(UnityEngine.GameObject,System.Boolean)"
+        self.assertEqual(set_fog.count(hook), 1)
+        self.assertLess(set_fog.index("FogMirrorManager::fogs"), set_fog.index(hook))
+        self.assertLess(set_fog.index(hook), set_fog.index("FogMirrorManager::imposters"))
+        self.assertIn("GameObject::SetActive(System.Boolean)", set_fog.split("FogMirrorManager::imposters")[1])
         self.assertLess(
             set_fog.index("Signalis.VitaRuntime::IsVita()"),
             set_fog.index("stsfld System.Boolean FogMirrorManager::fogEnabled"),

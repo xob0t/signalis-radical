@@ -5,7 +5,7 @@ Subcommands:
     python -I tools/room_suite.py unity [--source work/unity-oracle/incoming] [--cases ...] [--frames N]
     python -I tools/room_suite.py compare --gate --pc work/room-suite/pc --unity work/room-suite/unity
     python -I tools/room_suite.py pc [--cases ...] [--tag ...] [--frames 300] [--out work/room-suite/pc]
-    python -I tools/room_suite.py vita [--cases ...] [--tag ...] [--frames 750] [--profile 1|0] [--install-first] [--out work/room-suite/vita]
+    python -I tools/room_suite.py vita [--cases ...] [--tag ...] [--frames 750] [--profile 1|0] [--height-fog 0..7] [--install-first] [--out work/room-suite/vita]
     python -I tools/room_suite.py compare [--pc work/room-suite/pc] [--vita work/room-suite/vita] [--unity work/room-suite/unity] [--out work/room-suite/report]
 
 Keep local machine paths, console addresses, and lock paths out of tracked files:
@@ -1125,6 +1125,7 @@ def build_vita_run_cmd(
     schemas_path: str = DEFAULT_VITA_SCHEMAS,
     screen: str = "off",
     seconds: int = 600,
+    height_fog: int | None = None,
 ) -> list[str]:
     """Build the exact Radical tools/vita-console/run.py command line for a case."""
     run_py = radical_root / "tools" / "vita-console" / "run.py"
@@ -1161,6 +1162,10 @@ def build_vita_run_cmd(
     ]
     if profile and window[0] > 0:
         envs.append(f"RADICAL_PROFILE_WINDOW={window[0]}-{window[1]}")
+    if height_fog is not None:
+        if type(height_fog) is not int or not 0 <= height_fog <= 7:
+            raise ValueError("--height-fog must be an integer from 0 to 7")
+        envs.append(f"RADICAL_GAME_HEIGHT_FOG={height_fog}")
     for k, v in case.bench_env().items():
         pair = f"{k}={v}"
         if not VITA_ENV_RE.fullmatch(pair):
@@ -1211,6 +1216,32 @@ def _resolve_vita_host(device_mod: Any, requested_host: str | None) -> str:
     raise RuntimeError(
         f"Multiple Vita consoles configured ({', '.join(sorted(table))}); pass --host explicitly."
     )
+
+
+def _height_fog_metrics(run_dir: Path, case: BenchCase, requested: int) -> dict[str, Any]:
+    log = run_dir / "radical.log"
+    text = log.read_text(encoding="utf-8", errors="replace") if log.is_file() else ""
+    markers = re.findall(r"SIGNALIS_BENCH: height fog (.*)", text)
+    result: dict[str, Any] = {"height_fog_requested": requested}
+    if len(markers) != 1:
+        result["height_fog_error"] = f"expected one height fog marker, found {len(markers)}"
+        return result
+    match = re.fullmatch(r"layers=(\d+) active=(\d+) split=([01])\s*", markers[0])
+    if not match:
+        result["height_fog_error"] = "invalid height fog marker"
+        return result
+    layers, active, split = map(int, match.groups())
+    result.update(height_fog_layers=layers, height_fog_active=active, height_fog_split=split)
+    if layers != requested:
+        result["height_fog_error"] = f"requested {requested} height fog layers, observed {layers}"
+    elif case.name == "pen-cryo" and (
+        text.count("SIGNALIS_BENCH: activated room ") != 1
+        or "SIGNALIS_BENCH: activated room 'Cryogenics' (RoomComp=True)" not in text
+    ):
+        result["height_fog_error"] = "expected exactly one room activation for Cryogenics"
+    elif (case.name == "pen-cryo" or requested == 0) and active != int(requested > 0):
+        result["height_fog_error"] = f"expected {int(requested > 0)} active height fog stacks, observed {active}"
+    return result
 
 
 def cmd_vita(args: argparse.Namespace, raw_argv: list[str]) -> int:
@@ -1283,6 +1314,7 @@ def cmd_vita(args: argparse.Namespace, raw_argv: list[str]) -> int:
             schemas_path=args.schemas,
             screen=args.screen,
             seconds=args.seconds,
+            height_fog=args.height_fog,
         )
         print(
             f"[{idx}/{len(selected)}] VITA {case.name} (deploy={deploy_mode}, scene={case.scene}, "
@@ -1294,6 +1326,10 @@ def cmd_vita(args: argparse.Namespace, raw_argv: list[str]) -> int:
 
         run_dir = find_latest_console_subdir(case_dir) or case_dir
         metrics = parse_run_directory(run_dir, window=window, shot_frames=(shot_frame,))
+        if args.height_fog is not None:
+            metrics.update(_height_fog_metrics(run_dir, case, args.height_fog))
+            if "height_fog_error" in metrics:
+                print(f"  {case.name}: {metrics['height_fog_error']}", file=sys.stderr)
         shot = find_latest_backbuffer_shot(run_dir, preferred_frame=shot_frame)
         screenshot_path: str | None = None
         if shot is not None:
@@ -1320,7 +1356,7 @@ def cmd_vita(args: argparse.Namespace, raw_argv: list[str]) -> int:
         (case_dir / "metrics.json").write_text(json.dumps(entry, indent=2) + "\n", encoding="utf-8")
         results[case.name] = entry
 
-        if rc != 0:
+        if rc != 0 or "height_fog_error" in metrics:
             failures += 1
         fps_str = f"{entry['fps']:.1f} fps" if isinstance(entry.get("fps"), (int, float)) else "n/a"
         p95_str = f"{entry['p95_frame_ms']:.1f}ms" if isinstance(entry.get("p95_frame_ms"), (int, float)) else "n/a"
@@ -1345,7 +1381,8 @@ def cmd_vita(args: argparse.Namespace, raw_argv: list[str]) -> int:
     }
     summary_path = out_root / "summary.json"
     summary_path.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
-    print(f"Vita suite summary: {summary_path} ({len(selected) - failures}/{len(selected)} exited 0)", flush=True)
+    status = "passed" if args.height_fog is not None else "exited 0"
+    print(f"Vita suite summary: {summary_path} ({len(selected) - failures}/{len(selected)} {status})", flush=True)
     return 0 if failures == 0 else 1
 
 
@@ -2060,6 +2097,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_vita.add_argument("--shot-frame", type=int, default=None, help="frame to capture screenshot (default: 680)")
     p_vita.add_argument("--window", default=None, help="steady-state frames window FIRST-LAST (default: 300-700)")
     p_vita.add_argument("--profile", type=int, choices=(0, 1), default=1, help="RADICAL_PROFILE 1 or 0 (default: 1)")
+    p_vita.add_argument("--height-fog", type=int, choices=range(8),
+                        help="override and verify height fog layers (0 disables fog, default: no override)")
     p_vita.add_argument("--install-first", action="store_true", help="force full VPK install on the first case")
     p_vita.add_argument("--no-install", action="store_true", help="skip VPK deploy/verify on all cases")
     p_vita.add_argument("--host", default=None, help="Vita console address from Radical local config")

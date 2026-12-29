@@ -160,7 +160,12 @@ namespace UnityEngine
         public override int GetHashCode() { return base.GetHashCode(); }
         public static void DontDestroyOnLoad(Object obj) { }
         public static Object lastDestroyed;
-        public static void Destroy(Object obj) { lastDestroyed = obj; }
+        public int destroyRequests;
+        public static void Destroy(Object obj)
+        {
+            lastDestroyed = obj;
+            if (obj != null) obj.destroyRequests++;
+        }
         public static void DestroyImmediate(Object obj) { }
         public static Object FindObjectOfType(Type type) { return null; }
         public static T[] FindObjectsOfType<T>() where T : Object { return new T[0]; }
@@ -215,20 +220,29 @@ namespace UnityEngine
     {
         public Bounds bounds;
         public bool enabled = true;
+        public bool isPartOfStaticBatch;
         public Material material;
         public Material sharedMaterial;
     }
     public class Sprite : Object { }
     public class SpriteRenderer : Renderer { public Sprite sprite; public Color color = Color.white; }
     public class MeshRenderer : Renderer { }
-    public class MeshFilter : Component { public Mesh mesh = new Mesh(); }
+    public class MeshFilter : Component
+    {
+        public Mesh mesh = new Mesh();
+        public Mesh sharedMesh { get { return mesh; } set { mesh = value; } }
+    }
     public class Mesh : Object
     {
+        public bool isReadable = true;
+        public int subMeshCount = 1;
+        public Bounds bounds;
+        public Vector3[] normals;
         public Vector3[] vertices;
         public Vector2[] uv;
         public Color[] colors;
         public int[] triangles;
-        public void Clear() { vertices = null; uv = null; colors = null; triangles = null; }
+        public void Clear() { vertices = null; normals = null; uv = null; colors = null; triangles = null; }
     }
     public struct AnimatorStateInfo
     {
@@ -300,6 +314,8 @@ namespace UnityEngine
     {
         public Shader shader { get; set; }
         public Texture mainTexture;
+        public bool alphaBlend;
+        Color color;
         public readonly System.Collections.Generic.Dictionary<string, float> floats =
             new System.Collections.Generic.Dictionary<string, float>();
         public Material(Shader shader) { this.shader = shader; }
@@ -307,14 +323,24 @@ namespace UnityEngine
         {
             if (source != null)
             {
+                name = source.name;
                 shader = source.shader;
                 mainTexture = source.mainTexture;
+                alphaBlend = source.alphaBlend;
+                color = source.color;
                 fog = source.fog;
                 foreach (var kv in source.floats) floats[kv.Key] = kv.Value;
             }
         }
         public Color fog;
-        public void SetColor(string key, Color value) { if (key == "_FogColor") fog = value; }
+        public bool IsKeywordEnabled(string key) { return key == "_ALPHABLEND_ON" && alphaBlend; }
+        public Texture GetTexture(string key) { return key == "_MainTex" ? mainTexture : null; }
+        public Color GetColor(string key) { return key == "_Color" ? color : fog; }
+        public void SetColor(string key, Color value)
+        {
+            if (key == "_Color") color = value;
+            if (key == "_FogColor") fog = value;
+        }
         public void SetFloat(string key, float value) { floats[key] = value; }
     }
     public static class Graphics
@@ -1559,6 +1585,150 @@ static class CompatSmokeDriver
         PlayerPrefs.DeleteAll();
     }
 
+    static GameObject HeightFogFixture()
+    {
+        var go = new GameObject("3pxHeightFog");
+        go.scene = new UnityEngine.SceneManagement.Scene { name = "PEN_Wreck", handle = 8 };
+        go.transform.parent = new GameObject("Lighting Crashed Adjusted").transform;
+        var fade = new Material(new Shader { name = "Standard" }) { name = "PEN_Cryo", alphaBlend = true };
+        fade.SetColor("_Color", new Color(0.25f, 0.5f, 1f, 6f / 255f));
+        go.AddComponent<MeshRenderer>().sharedMaterial = fade;
+        var mesh = go.AddComponent<MeshFilter>().sharedMesh;
+        mesh.vertices = new Vector3[140];
+        mesh.normals = new Vector3[140];
+        mesh.triangles = new int[210];
+        mesh.bounds = new Bounds { center = new Vector3(0, 0, 17) };
+        int[] corners = { 0, 1, 2, 0, 2, 3 };
+        for (int i = 0; i < 35; ++i)
+        {
+            int v = i * 4;
+            mesh.vertices[v] = new Vector3(-1, -1, i);
+            mesh.vertices[v + 1] = new Vector3(1, -1, i);
+            mesh.vertices[v + 2] = new Vector3(1, 1, i);
+            mesh.vertices[v + 3] = new Vector3(-1, 1, i);
+            for (int j = 0; j < 4; ++j) mesh.normals[v + j] = Vector3.forward;
+            for (int j = 0; j < 6; ++j) mesh.triangles[i * 6 + j] = v + corners[j];
+        }
+        return go;
+    }
+
+    static void AssertHeightFogTint(Material tint, Material source, int layers)
+    {
+        Color color = tint.GetColor("_Color");
+        Assert(tint != source && tint.shader == source.shader && tint.IsKeywordEnabled("_ALPHABLEND_ON"),
+               "height fog clones the original fade material");
+        Assert(color.r == 0.25f * 0.18f && color.g == 0.5f * 0.18f && color.b == 0.18f,
+               "height fog scales scattered light by 0.18");
+        Assert(Math.Abs(Math.Pow(1 - color.a, layers) - Math.Pow(1 - 6.0 / 255, 35)) < 0.00001,
+               "height fog preserves transmission through the stack");
+        Assert(source.GetColor("_Color").Equals(new Color(0.25f, 0.5f, 1f, 6f / 255f)),
+               "height fog leaves the source material color unchanged");
+    }
+
+    static void TestHeightFog(System.Reflection.FieldInfo vita)
+    {
+        const string key = "RADICAL_GAME_HEIGHT_FOG";
+        string before = Environment.GetEnvironmentVariable(key);
+        Action<GameObject, bool> apply = Signalis.VitaRuntime.SetHeightFogActive;
+        var go = HeightFogFixture();
+        var filter = go.GetComponent<MeshFilter>();
+        var renderer = go.GetComponent<MeshRenderer>();
+        var original = filter.sharedMesh;
+        var fade = renderer.sharedMaterial;
+        try
+        {
+            Environment.SetEnvironmentVariable(key, "5");
+            vita.SetValue(null, false);
+            apply(go, false);
+            Assert(!go.activeSelf, "desktop fog off");
+            apply(go, true);
+            Assert(go.activeSelf && filter.sharedMesh == original && renderer.sharedMaterial == fade,
+                   "desktop fog uses original resources");
+            vita.SetValue(null, true);
+            foreach (string value in new[] { null, "0", "-1", "8", "bad" })
+            {
+                Environment.SetEnvironmentVariable(key, value);
+                go.SetActive(true);
+                apply(go, false);
+                Assert(!go.activeSelf && filter.sharedMesh == original && renderer.sharedMaterial == fade,
+                       "disabled height fog leaves assets alone: " + value);
+            }
+
+            Environment.SetEnvironmentVariable(key, "1");
+            var single = HeightFogFixture();
+            var singleRenderer = single.GetComponent<MeshRenderer>();
+            singleRenderer.sharedMaterial = fade;
+            apply(single, false);
+            var midpoint = single.GetComponent<MeshFilter>().sharedMesh;
+            Assert(single.activeSelf && midpoint.vertices.Length == 4 && midpoint.triangles.Length == 6,
+                   "single-layer height fog draws one quad");
+            for (int j = 0; j < 4; ++j)
+                Assert(midpoint.vertices[j].Equals(original.vertices[17 * 4 + j]),
+                       "single-layer height fog takes the middle plane");
+            AssertHeightFogTint(singleRenderer.sharedMaterial, fade, 1);
+
+            Environment.SetEnvironmentVariable(key, "5");
+            apply(go, false);
+            var mesh = filter.sharedMesh;
+            var tint = renderer.sharedMaterial;
+            Assert(go.activeSelf && mesh != original && tint != fade, "height fog uses private resources");
+            Assert(mesh.vertices.Length == 20 && mesh.normals.Length == 20 && mesh.triangles.Length == 30 &&
+                   mesh.bounds.center.z == 17, "five quads with original bounds");
+            for (int i = 0; i < 5; ++i)
+            {
+                int plane = 3 + i * 7;
+                for (int j = 0; j < 4; ++j)
+                    Assert(mesh.vertices[4*i+j].Equals(original.vertices[4*plane+j]) &&
+                           mesh.normals[4*i+j].z == 1, "height fog midpoint and normal");
+                for (int j = 0; j < 6; ++j)
+                    Assert(mesh.triangles[6*i+j] == original.triangles[j] + 4*i, "height fog winding");
+            }
+            AssertHeightFogTint(tint, fade, 5);
+            Assert(original.vertices.Length == 140 && original.triangles.Length == 210,
+                   "shared fog mesh unchanged");
+            apply(go, false);
+            Assert(go.activeSelf && filter.sharedMesh == mesh && renderer.sharedMaterial == tint,
+                   "repeat application reuses mesh and material");
+
+            // Invoke the callback directly. The stub does not simulate scene teardown or Awake.
+            const System.Reflection.BindingFlags hidden = System.Reflection.BindingFlags.NonPublic;
+            var ownerType = typeof(Signalis.VitaRuntime).GetNestedType("HeightFog", hidden);
+            var owner = go.GetComponent(ownerType);
+            Assert(owner != null && mesh.destroyRequests == 0 && tint.destroyRequests == 0,
+                   "height fog retains its resources while active");
+            ownerType.GetMethod("OnDestroy", hidden | System.Reflection.BindingFlags.Instance).Invoke(owner, null);
+            Assert(mesh.destroyRequests == 1 && tint.destroyRequests == 1 &&
+                   original.destroyRequests == 0 && fade.destroyRequests == 0,
+                   "height fog cleanup schedules only the private mesh and material for destruction");
+
+            foreach (Action<GameObject> exclude in new Action<GameObject>[] {
+                g => g.name = "OtherFog",
+                g => g.scene.name = "OtherScene",
+                g => g.transform.parent.gameObject.name = "Lighting Intact",
+                g => g.GetComponent<MeshRenderer>().isPartOfStaticBatch = true,
+                g => g.GetComponent<MeshRenderer>().enabled = false,
+                g => g.GetComponent<MeshRenderer>().sharedMaterial.alphaBlend = false,
+                g => g.GetComponent<MeshRenderer>().sharedMaterial.mainTexture = new Texture(),
+                g => g.GetComponent<MeshRenderer>().sharedMaterial.shader.name = "Shader Forge/VertexFog",
+                g => g.GetComponent<MeshFilter>().sharedMesh.isReadable = false,
+                g => g.GetComponent<MeshFilter>().sharedMesh.subMeshCount = 2,
+                g => g.GetComponent<MeshFilter>().sharedMesh.triangles[18] = 0
+            })
+            {
+                var other = HeightFogFixture();
+                exclude(other);
+                apply(other, false);
+                Assert(!other.activeSelf && other.GetComponent<MeshFilter>().sharedMesh.vertices.Length == 140,
+                       "ineligible or malformed fog remains off");
+            }
+        }
+        finally
+        {
+            vita.SetValue(null, true);
+            Environment.SetEnvironmentVariable(key, before);
+        }
+    }
+
     static void TestAtmosphere()
     {
         const System.Reflection.BindingFlags hidden = System.Reflection.BindingFlags.NonPublic;
@@ -2055,6 +2225,7 @@ static class CompatSmokeDriver
         TestDisplayModes(monitor);
         TestVitaControlsAndRemap();
         TestAtmosphere();
+        TestHeightFog(vita);
         vita.SetValue(null, false);
     }
 

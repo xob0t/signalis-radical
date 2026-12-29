@@ -352,6 +352,65 @@ class CaseTableTests(unittest.TestCase):
             self.assertIn("--", lock_cmd)
 
 
+class VitaHeightFogTests(unittest.TestCase):
+    def test_cli_rejects_invalid_layers_and_pc_override(self):
+        parser = room_suite.build_parser()
+        for platform, layers in (("vita", "-1"), ("vita", "8"), ("vita", "1.5"), ("pc", "1")):
+            with self.subTest(platform=platform, layers=layers), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                parser.parse_args([platform, "--height-fog", layers])
+
+    def test_vita_override_and_marker_checks(self):
+        room = "I Debug    SIGNALIS_BENCH: activated room 'Cryogenics' (RoomComp=True)\n"
+        marker = room + "I Debug    SIGNALIS_BENCH: height fog layers=7 active=1 split=0\n"
+        inactive = marker.replace("active=1", "active=0")
+        disabled = inactive.replace("layers=7", "layers=0").replace("split=0", "split=1")
+        for case, layers, log, expected in (
+            ("pen-cryo", None, "", 0),
+            ("pen-cryo", 0, disabled, 0),
+            ("pen-cryo", 7, marker, 0),
+            ("rot-metro", 7, inactive, 0),
+            ("pen-cryo", 7, "", 1),
+            ("pen-cryo", 7, marker * 2, 1),
+            ("pen-cryo", 7, marker.replace("Cryogenics", "Other"), 1),
+            ("pen-cryo", 7, room + marker.replace("Cryogenics", "Other"), 1),
+            ("rot-metro", 0, disabled.replace("active=0", "active=1"), 1),
+            ("pen-cryo", 7, marker.replace("layers=7", "layers=1"), 1),
+            ("pen-cryo", 7, inactive, 1),
+            ("pen-cryo", 7, marker.replace("active=1", "active=2"), 1),
+            ("pen-cryo", 0, disabled.replace("active=0", "active=1"), 1),
+        ):
+            with self.subTest(case=case, layers=layers, log=log), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                (root / case).mkdir()
+                (root / case / "radical.log").write_text(log, encoding="utf-8")
+                vpk = root / "game.vpk"
+                vpk.touch()
+                argv = ["vita", "--cases", case, "--out", tmp, "--vpk", str(vpk), "--host", "test"]
+                if layers is not None:
+                    argv.extend(["--height-fog", str(layers)])
+                with (patch.object(room_suite, "_load_locate") as locate,
+                      patch.object(room_suite, "_load_module_from_path"),
+                      patch.object(room_suite, "_already_holding_vita_lock", return_value=True),
+                      patch.object(room_suite.subprocess, "run") as run,
+                      redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO())):
+                    locate.return_value.radical.return_value = root
+                    run.return_value.returncode = 0
+                    self.assertEqual(room_suite.main(argv), expected)
+                env = [s for s in run.call_args.args[0] if s.startswith("RADICAL_GAME_HEIGHT_FOG=")]
+                metrics = json.loads((root / case / "metrics.json").read_text(encoding="utf-8"))
+                if layers is None:
+                    self.assertFalse(env)
+                    self.assertFalse(any(k.startswith("height_fog") for k in metrics))
+                    continue
+                self.assertEqual(env, [f"RADICAL_GAME_HEIGHT_FOG={layers}"])
+                self.assertEqual(metrics["height_fog_requested"], layers)
+                self.assertEqual("height_fog_error" in metrics, bool(expected))
+                if not expected:
+                    self.assertEqual(metrics["height_fog_layers"], layers)
+                    self.assertEqual(metrics["height_fog_active"], int("active=1" in log))
+                    self.assertEqual(metrics["height_fog_split"], int("split=1" in log))
+
+
 class LogAndProfileParserTests(unittest.TestCase):
     SAMPLE_LOG = """\
 I host     radical_vita_game SGNL00001 (SIGNALIS)
