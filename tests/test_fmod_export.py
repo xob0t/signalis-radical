@@ -664,6 +664,7 @@ public class ScalingManager
 public class FogMirrorManager
 {
     public static bool fogEnabled, mirrorsEnabled;
+    public static GameObject heightFog;
     public static int trueFogTransitions;
     public static void setFog(bool v)
     {
@@ -671,6 +672,7 @@ public class FogMirrorManager
         if (Signalis.VitaRuntime.IsVita()) v = false;
         if (v) trueFogTransitions++;
         fogEnabled = v;
+        if (heightFog != null) Signalis.VitaRuntime.SetHeightFogActive(heightFog, v);
     }
     public static void setMirrors(bool v) { mirrorsEnabled = v; }
 }
@@ -692,6 +694,7 @@ public class OptionsMenu : Component
     public int scale;
     public TMPro.TextMeshPro scaleText = new TMPro.TextMeshPro();
     public TMPro.TextMeshPro Fog = new TMPro.TextMeshPro();
+    public TMPro.TextMeshPro Mirror = new TMPro.TextMeshPro();
     public TMPro.TextMeshPro HintText = new TMPro.TextMeshPro();
     public bool unsavedChanges;
     public int selectedRes;
@@ -714,6 +717,7 @@ public class OptionsMenu : Component
         refreshCalls++;
         // Models stock OptionsMenu::refreshLabels() setting Fog text to OFF when fogEnabled==false.
         Fog.text = FogMirrorManager.fogEnabled ? "ON" : "OFF";
+        Mirror.text = FogMirrorManager.mirrorsEnabled ? "ON" : "OFF";
     }
     public void playSFX() { sfxCalls++; }
 
@@ -744,6 +748,7 @@ public class MenuNavigation : Component
 {
     public List<Component> MenuObjects = new List<Component>();
     public Component current;
+    public Interaction back;
     public int currentInt;
 }
 
@@ -1708,6 +1713,7 @@ static class CompatSmokeDriver
                 g => g.GetComponent<MeshRenderer>().isPartOfStaticBatch = true,
                 g => g.GetComponent<MeshRenderer>().enabled = false,
                 g => g.GetComponent<MeshRenderer>().sharedMaterial.alphaBlend = false,
+                g => g.GetComponent<MeshRenderer>().sharedMaterial.name = "FHF-Penrose-LowerDeck",
                 g => g.GetComponent<MeshRenderer>().sharedMaterial.mainTexture = new Texture(),
                 g => g.GetComponent<MeshRenderer>().sharedMaterial.shader.name = "Shader Forge/VertexFog",
                 g => g.GetComponent<MeshFilter>().sharedMesh.isReadable = false,
@@ -1725,6 +1731,158 @@ static class CompatSmokeDriver
         finally
         {
             vita.SetValue(null, true);
+            Environment.SetEnvironmentVariable(key, before);
+        }
+    }
+
+    static void TestFogQuality(System.Reflection.FieldInfo vita)
+    {
+        const string pref = "VitaFogQuality", key = "RADICAL_GAME_HEIGHT_FOG";
+        string before = Environment.GetEnvironmentVariable(key);
+        var menu = new GameObject("OptionsManager").AddComponent<OptionsMenu>();
+        var go = HeightFogFixture();
+        var filter = go.GetComponent<MeshFilter>();
+        var renderer = go.GetComponent<MeshRenderer>();
+        var source = filter.sharedMesh;
+        var fade = renderer.sharedMaterial;
+        Action<int> cycle = delta => Signalis.VitaControls.CycleVitaFogQuality(menu, delta);
+        try
+        {
+            Environment.SetEnvironmentVariable(key, null);
+            PlayerPrefs.Clear();
+            vita.SetValue(null, false);
+            menu.Mirror.text = "ON";
+            const string fogKey = "OptionsHint ReflexControllerInter";
+            Assert(Signalis.VitaControls.FormatGraphicsHint(fogKey, "reflections") == "reflections",
+                   "desktop keeps localized reflection hint");
+            cycle(1);
+            Signalis.VitaRuntime.SaveAndApplyFogQuality(2);
+            Signalis.VitaControls.RefreshVitaGraphicsLabels(menu);
+            Assert(menu.Mirror.text == "ON" && !menu.unsavedChanges && menu.sfxCalls == 0 &&
+                   !PlayerPrefs.HasKey(pref), "desktop keeps stock mirror controls");
+            vita.SetValue(null, true);
+            FogMirrorManager.heightFog = go;
+            Signalis.VitaRuntime.ApplyLowSpecGameToggles();
+            menu.SimulateLoadWithVitaHook();
+            Assert(menu.Mirror.text == "Off" && !go.activeSelf && filter.sharedMesh == source &&
+                   renderer.sharedMaterial == fade, "default Off allocates no fog resources");
+
+            string fogHint = Signalis.VitaControls.FormatGraphicsHint(fogKey, "reflections");
+            Assert(fogHint.Contains("fog") && fogHint.Contains("FPS") &&
+                   Signalis.VitaControls.FormatGraphicsHint("OptionsHint BackCalibrate", "calibrate") == "calibrate",
+                   "focus replaces the Vita fog hint and leaves unrelated localized hints intact");
+            cycle(1);
+            Assert(menu.Mirror.text == "Low" && menu.HintText.text == fogHint &&
+                   menu.unsavedChanges && menu.sfxCalls == 1, "Low preview updates the hint and plays one sound");
+            var mesh = filter.sharedMesh;
+            var tint = renderer.sharedMaterial;
+            Action<int[]> checkPlanes = planes =>
+            {
+                Assert(go.activeSelf && mesh != source && filter.sharedMesh == mesh && renderer.sharedMaterial == tint &&
+                       mesh.vertices.Length == 4 * planes.Length && mesh.normals.Length == 4 * planes.Length &&
+                       mesh.triangles.Length == 6 * planes.Length && mesh.bounds.center.z == 17,
+                       "preview reuses private fog resources for layer count " + planes.Length);
+                for (int i = 0; i < planes.Length; ++i)
+                    Assert(mesh.vertices[4*i].z == planes[i], "preview samples the original planes");
+                AssertHeightFogTint(tint, fade, planes.Length);
+            };
+            checkPlanes(new[] { 17 });
+            cycle(1);
+            Assert(menu.Mirror.text == "Medium", "Low to Medium");
+            checkPlanes(new[] { 8, 26 });
+            cycle(1);
+            Assert(menu.Mirror.text == "High", "Medium to High");
+            checkPlanes(new[] { 5, 17, 29 });
+            cycle(1);
+            Assert(menu.Mirror.text == "Off" && !go.activeSelf, "High wraps right to Off");
+            cycle(-1);
+            Assert(menu.Mirror.text == "High" && menu.Fog.text == "60 FPS" && QualitySettings.vSyncCount == 1,
+                   "Off wraps left to High without changing FPS Cap");
+            checkPlanes(new[] { 5, 17, 29 });
+            menu.refreshLabels();
+            Assert(menu.Mirror.text == "OFF", "stock refresh writes the mirror flag");
+            Signalis.VitaControls.RefreshVitaGraphicsLabels(menu);
+            Assert(menu.Mirror.text == "High", "graphics postfix restores preview after stock refresh");
+            Signalis.VitaControls.SyncScalingFromSettings();
+            Assert(!go.activeSelf && Signalis.VitaRuntime.ActiveFogQuality == 0 &&
+                   PlayerPrefs.setIntCalls == 0 && PlayerPrefs.saveCalls == 0,
+                   "Back restores Off without writing previews");
+
+            cycle(1);
+            cycle(1);
+            Signalis.VitaControls.ApplyVitaOptions(menu);
+            Signalis.VitaControls.ApplyVitaOptions(menu);
+            Assert(PlayerPrefs.GetInt(pref, -1) == 2 && PlayerPrefs.setIntCalls == 1 && PlayerPrefs.saveCalls == 1,
+                   "repeated Apply saves Medium once");
+            cycle(-1);
+            checkPlanes(new[] { 17 });
+            Signalis.VitaControls.SyncScalingFromSettings();
+            checkPlanes(new[] { 8, 26 });
+            Assert(Signalis.VitaRuntime.ActiveFogQuality == 2, "Back restores saved Medium");
+
+            foreach (string value in new[] { "0", "bad", "-1", "8" })
+            {
+                Environment.SetEnvironmentVariable(key, value);
+                FogMirrorManager.setFog(false);
+                Assert(!go.activeSelf, "explicit override disables saved Medium: " + value);
+            }
+            Environment.SetEnvironmentVariable(key, "7");
+            FogMirrorManager.setFog(false);
+            checkPlanes(new[] { 2, 7, 12, 17, 22, 27, 32 });
+            Environment.SetEnvironmentVariable(key, null);
+            FogMirrorManager.setFog(false);
+            checkPlanes(new[] { 8, 26 });
+            Assert(Signalis.VitaRuntime.ActiveFogQuality == 2 && PlayerPrefs.GetInt(pref) == 2,
+                   "benchmark overrides leave selected and saved quality unchanged");
+
+            PlayerPrefs.SetInt(pref, 3);
+            menu.SimulateLoadWithVitaHook();
+            Assert(menu.Mirror.text == "High" && PlayerPrefs.setIntCalls == 2 && PlayerPrefs.saveCalls == 1,
+                   "Load rereads saved quality before automatic Apply");
+            checkPlanes(new[] { 5, 17, 29 });
+            Signalis.VitaControls.ApplyVitaDefaults(menu);
+            Assert(menu.Mirror.text == "Off" && !go.activeSelf && PlayerPrefs.GetInt(pref) == 3,
+                   "Defaults previews Off until Apply");
+            Signalis.VitaControls.ApplyVitaOptions(menu);
+            Assert(PlayerPrefs.GetInt(pref, -1) == 0 && PlayerPrefs.setIntCalls == 3 && PlayerPrefs.saveCalls == 2,
+                   "Apply saves restored Off once");
+            foreach (int invalid in new[] { -1, 4 })
+            {
+                PlayerPrefs.SetInt(pref, invalid);
+                menu.SimulateLoadWithVitaHook();
+                Assert(menu.Mirror.text == "Off" && !go.activeSelf, "invalid saved quality falls back to Off");
+                Signalis.VitaRuntime.ApplyFogQuality(1);
+                Signalis.VitaRuntime.ApplyFogQuality(invalid);
+                Assert(Signalis.VitaRuntime.ActiveFogQuality == 0 && !go.activeSelf, "invalid preview falls back to Off");
+            }
+            Signalis.VitaControls.ToggleVitaFpsCap(menu);
+            cycle(-1);
+            Assert(Signalis.VitaControls.FormatGraphicsHint("OptionsHint FogControllerInter", "fog").Contains("30 FPS"),
+                   "the previous fog row describes the active cap on focus");
+            Assert(menu.Fog.text == "30 FPS" && menu.Mirror.text == "High" &&
+                   QualitySettings.vSyncCount == 2 && !PlayerPrefs.HasKey("VitaFpsCap"),
+                   "30 FPS and High preview together before Apply");
+            Signalis.VitaControls.ApplyVitaOptions(menu);
+            menu.SimulateLoadWithVitaHook();
+            Assert(menu.Fog.text == "30 FPS" && menu.Mirror.text == "High" &&
+                   QualitySettings.vSyncCount == 2 && PlayerPrefs.GetInt("VitaFpsCap") == 1 &&
+                   PlayerPrefs.GetInt(pref) == 3, "Apply and reload retain both preferences");
+            cycle(1);
+            Assert(!go.activeSelf && QualitySettings.vSyncCount == 2, "turning fog off keeps the 30 FPS lock");
+            Signalis.VitaControls.SyncScalingFromSettings();
+            checkPlanes(new[] { 5, 17, 29 });
+            Assert(QualitySettings.vSyncCount == 2 && PlayerPrefs.GetInt("VitaFpsCap") == 1 &&
+                   PlayerPrefs.GetInt(pref) == 3, "discard restores High without changing the cap");
+            Assert(!FogMirrorManager.fogEnabled && !FogMirrorManager.mirrorsEnabled &&
+                   FogMirrorManager.trueFogTransitions == 0, "fog previews keep stock effects disabled");
+        }
+        finally
+        {
+            vita.SetValue(null, true);
+            FogMirrorManager.heightFog = null;
+            PlayerPrefs.Clear();
+            Signalis.VitaRuntime.LoadAndApplyFpsCap();
+            Signalis.VitaRuntime.LoadAndApplyFogQuality();
             Environment.SetEnvironmentVariable(key, before);
         }
     }
@@ -1766,6 +1924,10 @@ static class CompatSmokeDriver
         vita.SetValue(null, false);
         Assert(Signalis.VitaControls.PromptBinding("pc", false, 1, true) == "pc", "PC passthrough");
         vita.SetValue(null, true);
+        PlayerPrefs.SetInt("VitaFogQuality", 2);
+        Assert(Signalis.VitaRuntime.ActiveFogQuality == 2, "first fog query loads saved quality before Options");
+        PlayerPrefs.Clear();
+        Signalis.VitaRuntime.LoadAndApplyFogQuality();
         Func<string, bool, int, bool, string> bind = Signalis.VitaControls.PromptBinding;
         Assert(bind("W", true, 1, true) == "W", "keyboard passthrough");
         LayoutSwitcher.c = 1;
@@ -2038,7 +2200,7 @@ static class CompatSmokeDriver
                FogMirrorManager.trueFogTransitions == 0,
                "repeated Defaults -> ApplySettings skips unchanged PlayerPrefs write and keeps 0 true fog transitions");
 
-        for (int copy = 0; copy < 2; copy++)
+        for (int copy = 0; copy < 3; copy++)
         {
             var manager = new GameObject("OptionsManager").AddComponent<OptionsMenu>();
             var root = new GameObject("MenuOptions");
@@ -2068,7 +2230,11 @@ static class CompatSmokeDriver
             if (fogLabel != null) fogLabel.text = "Options Fog";
             var fogInter = Child(Child(fogRow, "Border"), "FogControllerInter").AddComponent<Interaction>();
             var reflRow = Child(graphics, "Reflections");
+            reflRow.transform.localPosition = new Vector3(-20f, 1.3f, 0.1f);
             var reflPc = reflRow.AddComponent<PcOnlyUiElement>();
+            var reflLoc = reflRow.AddComponent<LocalizedTextMesh>();
+            TMPro.TextMeshPro reflLabel = (copy == 0) ? reflRow.AddComponent<TMPro.TextMeshPro>() : null;
+            if (reflLabel != null) reflLabel.text = "Options Reflections";
             var reflInter = Child(Child(reflRow, "Border"), "ReflexControllerInter").AddComponent<Interaction>();
             var veilRow = Child(graphics, "Veil");
             var veilInter = Child(Child(veilRow, "Border"), "VeilControllerInter").AddComponent<Interaction>();
@@ -2078,6 +2244,11 @@ static class CompatSmokeDriver
             var crtInter = Child(Child(crtRow, "Border"), "CRTControllerInter").AddComponent<Interaction>();
             var tester = Child(graphics, "FittingTester");
             var lowerBar = Child(graphics, "LowerBar").AddComponent<Interaction>();
+            var subNav = Child(lowerBar.gameObject, "SubNav").AddComponent<MenuNavigation>();
+            var back = Child(lowerBar.gameObject, "BackCollider").AddComponent<Interaction>();
+            subNav.back = back;
+            gfxNav.back = Child(root, "InactiveGameplayBack").AddComponent<Interaction>();
+            if (copy == 1) lowerBar.transform.name = "RenamedBar";
             var tabDummy = Child(root, "TabHeaderDummy").AddComponent<Interaction>();
             gfxNav.MenuObjects.Add(scaleInter);
             gfxNav.MenuObjects.Add(fitInter);
@@ -2088,8 +2259,8 @@ static class CompatSmokeDriver
             gfxNav.MenuObjects.Add(crtInter);
             gfxNav.MenuObjects.Add(lowerBar);
             gfxNav.MenuObjects.Add(tabDummy);
-            gfxNav.current = (copy == 0) ? reflInter : fogInter;
-            gfxNav.currentInt = (copy == 0) ? 3 : 2;
+            gfxNav.currentInt = (copy == 0) ? 4 : (copy == 1 ? 2 : 3);
+            gfxNav.current = gfxNav.MenuObjects[gfxNav.currentInt];
 
             var audio = Child(root, "Audio");
             var rumble = Child(audio, "Rumble");
@@ -2102,7 +2273,7 @@ static class CompatSmokeDriver
             nav.tab = 1;
             Signalis.VitaControls.PatchOptionsMenu(manager);
             Signalis.VitaControls.PatchOptionsMenu(manager);
-            Assert(tab.activeSelf && graphics.activeSelf, "Graphics tab stays visible for Fitting + 3D Resolution + FPS Cap");
+            Assert(tab.activeSelf && graphics.activeSelf, "Graphics tab stays visible for all four Vita settings");
             Assert(nav.tabs.Count == 2 && nav.tabs[0] == graphics && nav.tabs[1] == audio && nav.tab == 1,
                    "tab order and selection preserved");
             Assert(nav.tabHighlight.Count == 2 && nav.tabHighlight[0] == tab.transform && next.transform.localPosition.x == 20,
@@ -2114,6 +2285,8 @@ static class CompatSmokeDriver
                        "Scale row exposed and relabeled to 3D Resolution when TMP_Text resolves");
                 Assert(fogRow.activeSelf && !fogPc.enabled && !fogLoc.enabled && fogLabel.text == "FPS Cap",
                        "Fog row exposed and relabeled to FPS Cap when TMP_Text resolves");
+                Assert(reflRow.activeSelf && !reflPc.enabled && !reflLoc.enabled && reflLabel.text == "Fog Quality",
+                       "Reflections row exposed and relabeled to Fog Quality when TMP_Text resolves");
             }
             else
             {
@@ -2121,23 +2294,41 @@ static class CompatSmokeDriver
                        "LocalizedTextMesh stays enabled on Scale if TMP_Text is missing");
                 Assert(fogRow.activeSelf && !fogPc.enabled && fogLoc.enabled,
                        "LocalizedTextMesh stays enabled on FPS Cap if TMP_Text is missing");
+                Assert(reflRow.activeSelf && !reflPc.enabled && reflLoc.enabled,
+                       "LocalizedTextMesh stays enabled on Fog Quality if TMP_Text is missing");
             }
             Assert(Math.Abs(fitRow.transform.localPosition.y - 10.9f) < 0.001f &&
                    Math.Abs(scaleRow.transform.localPosition.y - 7.7f) < 0.001f &&
-                   Math.Abs(fogRow.transform.localPosition.y - 4.51f) < 0.001f,
-                   "Fitting on row 0 (10.9), 3D Resolution on row 1 (7.7), FPS Cap on row 2 (4.51)");
-            Assert(!reflRow.activeSelf && !reflPc.enabled &&
-                   !veilRow.activeSelf && !grainRow.activeSelf && !crtRow.activeSelf,
+                   Math.Abs(fogRow.transform.localPosition.y - 4.51f) < 0.001f &&
+                   Math.Abs(reflRow.transform.localPosition.y - 1.3f) < 0.001f,
+                   "Fitting, 3D Resolution, FPS Cap and Fog Quality occupy four distinct rows");
+            Assert(!veilRow.activeSelf && !grainRow.activeSelf && !crtRow.activeSelf,
                    "remaining PC-only and Vita-disabled Graphics rows hidden");
-            Assert(gfxNav.MenuObjects.Count == 5 && gfxNav.MenuObjects[0] == fitInter &&
+            Assert(gfxNav.MenuObjects.Count == 6 && gfxNav.MenuObjects[0] == fitInter &&
                    gfxNav.MenuObjects[1] == scaleInter && gfxNav.MenuObjects[2] == fogInter &&
-                   gfxNav.MenuObjects[3] == lowerBar && gfxNav.MenuObjects[4] == tabDummy,
-                   "Graphics MenuNavigation contains Fit, Scale, FPS Cap (Fog), LowerBar, TabHeaderDummy in order");
+                   gfxNav.MenuObjects[3] == reflInter && gfxNav.MenuObjects[4] == lowerBar &&
+                   gfxNav.MenuObjects[5] == tabDummy,
+                   "Graphics navigation contains Fit, Scale, FPS Cap, Fog Quality, LowerBar, TabHeaderDummy in order");
             if (copy == 0)
                 Assert(gfxNav.current == fitInter && gfxNav.currentInt == 0, "pruned focus lands cleanly on Fit");
-            else
+            else if (copy == 1)
                 Assert(gfxNav.current == fogInter && gfxNav.currentInt == 2, "preserved FPS Cap focus tracks index 2");
-            Assert(manager.Fog.text == "60 FPS", "PatchOptionsMenu refreshes FPS Cap value label");
+            else
+                Assert(gfxNav.current == reflInter && gfxNav.currentInt == 3, "preserved Fog Quality focus tracks index 3");
+            Assert(manager.Fog.text == "60 FPS" && manager.Mirror.text == "Off",
+                   "PatchOptionsMenu refreshes FPS Cap and Fog Quality value labels");
+            Assert(gfxNav.back == back, "Circle targets the current Graphics Back interaction");
+            // Start hides the tab root without disabling the sibling OptionsManager.
+            var graphicsPreview = typeof(Signalis.VitaControls).GetNestedType("GraphicsPreview", System.Reflection.BindingFlags.NonPublic);
+            var hide = graphicsPreview.GetMethod("OnDisable", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+            int savesBeforeHide = PlayerPrefs.saveCalls;
+            Signalis.VitaControls.ToggleVitaFpsCap(manager);
+            Signalis.VitaControls.CycleVitaFogQuality(manager, -1);
+            Assert(manager.Fog.text == "30 FPS" && manager.Mirror.text == "High", "preview before Start");
+            hide.Invoke(root.GetComponent(graphicsPreview), null);
+            Assert(manager.Fog.text == "60 FPS" && manager.Mirror.text == "Off" &&
+                   PlayerPrefs.saveCalls == savesBeforeHide && QualitySettings.vSyncCount == 1,
+                   "hiding MenuOptions discards the pending cap and fog without writing");
             Assert(!rumble.activeSelf && items.Count == 0, "Audio Rumble still hidden");
         }
 
@@ -2226,6 +2417,7 @@ static class CompatSmokeDriver
         TestVitaControlsAndRemap();
         TestAtmosphere();
         TestHeightFog(vita);
+        TestFogQuality(vita);
         vita.SetValue(null, false);
     }
 

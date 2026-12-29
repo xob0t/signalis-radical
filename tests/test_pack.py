@@ -220,13 +220,14 @@ class PackTests(unittest.TestCase):
             'new MethodReference("CycleVitaRenderMode"',
             'new MethodReference("OnOptionsLoaded"',
             'new MethodReference("ToggleVitaFpsCap"',
+            'new MethodReference("CycleVitaFogQuality"',
             'new MethodReference("RefreshVitaGraphicsLabels"',
             'new MethodReference("ApplyScalePPCameraPost"',
             '"LlockhamIndustries.Misc.VSyncDisable"',
             'module.GetType("FogMirrorManager")',
             'module.GetType("PlatformSpecificSettings")',
             '"<SetFps>"',
-            "expected 14 OptionsMenu hooks",
+            "expected 15 OptionsMenu hooks",
             "expected 2 fog/platform-fps guards",
             "expected 4 Vita scaling hooks",
         ):
@@ -242,6 +243,7 @@ class PackTests(unittest.TestCase):
         self.assertIn("public static void OnOptionsLoaded(", controls)
         self.assertIn("public static void CycleVitaRenderMode(", controls)
         self.assertIn("public static void ToggleVitaFpsCap(", controls)
+        self.assertIn("public static void CycleVitaFogQuality(", controls)
         self.assertIn("public static void RefreshVitaGraphicsLabels(", controls)
         self.assertIn("public static void ApplyScalePPCameraPost(", controls)
         self.assertIn('FindGameType("TMPro.TMP_Text")', controls)
@@ -251,17 +253,20 @@ class PackTests(unittest.TestCase):
         hidden_block = controls.split("HiddenGraphicsRows =", 1)[1].split("};", 1)[0]
         self.assertNotIn('"Scale"', hidden_block)
         self.assertNotIn('"Fog"', hidden_block)
-        for row in ("Reflections", "Veil", "Decal Lasers", "Film Grain", "CRT Mode"):
+        self.assertNotIn('"Reflections"', hidden_block)
+        for row in ("Veil", "Decal Lasers", "Film Grain", "CRT Mode"):
             self.assertIn(f'"{row}"', hidden_block)
         self.assertIn('FindChild(graphicsTr, "Fitting")', controls)
         self.assertIn('FindChild(graphicsTr, "Scale")', controls)
         self.assertIn('FindChild(graphicsTr, "Fog")', controls)
+        self.assertIn('FindChild(graphicsTr, "Reflections")', controls)
         self.assertIn("DisablePcOnlyElement(fittingTr);", controls)
         self.assertIn("DisablePcOnlyElement(scaleTr);", controls)
         self.assertIn("DisablePcOnlyElement(fpsCapTr);", controls)
         self.assertIn('"3D Resolution"', controls)
         self.assertNotIn('"480x272', controls)
         self.assertIn('"FPS Cap"', controls)
+        self.assertIn('"Fog Quality"', controls)
 
         runtime = (ROOT / "recovered/compat/VitaRuntime.cs").read_text()
         for needle in (
@@ -276,6 +281,7 @@ class PackTests(unittest.TestCase):
             'new Material(s_OrigSharedMat)',
             "RollbackSplitMutations(",
             '"VitaFpsCap"',
+            '"VitaFogQuality"',
             "QualitySettings.vSyncCount =",
             "Application.targetFrameRate = -1;",
             "PlayerPrefs.GetInt(",

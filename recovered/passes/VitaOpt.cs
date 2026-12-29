@@ -58,6 +58,7 @@ static class VitaOpt
             n += HookVitaScaling(module, changed, log, errors);
             n += HookCharacterActionVita(module, changed, log, errors);
             n += HookOptionsMenuVita(module, changed, log, errors);
+            n += HookOptionsHintsVita(module, changed, log, errors);
             n += GuardFogAndPlatformFpsOnVita(module, changed, log, errors);
             n += GuardVoidOnVita(module, "FogVolume", "OnEnable", 0, changed, log, errors);
             n += GuardVoidOnVita(module, "FogVolume", "Update", 0, changed, log, errors);
@@ -3017,8 +3018,7 @@ static class VitaOpt
             hits++;
         }
 
-        // 14. OptionsMenu::refreshLabels(): postfix on Vita to keep repurposed Graphics/Fog ("FPS Cap")
-        //     displaying "60 FPS" / "30 FPS" instead of stock "OFF".
+        // 14. Restore the Vita FPS cap and fog quality values after stock refreshLabels().
         MethodDefinition refreshLabels = om.Methods.FirstOrDefault(
             m => m.Name == "refreshLabels" && m.Parameters.Count == 0 && m.HasBody && !m.IsStatic);
         if (refreshLabels != null)
@@ -3038,8 +3038,100 @@ static class VitaOpt
             }
         }
 
-        if (hits != 14)
-            errors.Add(Tag + ": expected 14 OptionsMenu hooks (ApplySettings+Setup+OnEnable+OnDisable+UpdateScale+Defaults+LoadRes+DefaultsRes+UpdateResBox+nextScale+lastScale+LoadPreApply+ToggleFog+refreshLabels), patched " + hits);
+        // 15. Both arrows and confirm invoke ToggleMirrors on Graphics/Reflections. Match
+        //     OptionsController's non-autofire left press, advancing on right or confirm.
+        MethodDefinition toggleMirrors = om.Methods.FirstOrDefault(
+            m => m.Name == "ToggleMirrors" && m.Parameters.Count == 0 && m.HasBody && !m.IsStatic);
+        if (toggleMirrors != null)
+        {
+            FieldDefinition input = HotField(module.GetType("PlayerState"), "input");
+            FieldDefinition left = HotField(module.GetType("CharacterAction"), "uiLeft");
+            FieldDefinition pressed = HotField(module.GetType("CharacterAction/PlayerAction"), "WasPressed");
+            if (!input.IsStatic || input.FieldType.FullName != left.DeclaringType.FullName ||
+                left.IsStatic || left.FieldType.FullName != pressed.DeclaringType.FullName ||
+                pressed.IsStatic || pressed.FieldType.MetadataType != MetadataType.Boolean)
+            {
+                errors.Add(Tag + ": unexpected PlayerState.input.uiLeft.WasPressed layout");
+                return hits;
+            }
+
+            var cycleFog = new MethodReference("CycleVitaFogQuality", module.TypeSystem.Void, MakeVitaControlsRef(module))
+            { HasThis = false };
+            cycleFog.Parameters.Add(new ParameterDefinition(compRefRes));
+            cycleFog.Parameters.Add(new ParameterDefinition(module.TypeSystem.Int32));
+
+            Repairs.Cleanup.LongBranches(toggleMirrors.Body);
+            Instruction first = toggleMirrors.Body.Instructions[0];
+            ILProcessor il = toggleMirrors.Body.GetILProcessor();
+            Instruction forward = il.Create(OpCodes.Ldc_I4_1);
+            Instruction cycle = il.Create(OpCodes.Call, cycleFog);
+            il.InsertBefore(first, il.Create(OpCodes.Call, isVita));
+            il.InsertBefore(first, il.Create(OpCodes.Brfalse, first));
+            il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
+            il.InsertBefore(first, il.Create(OpCodes.Ldsfld, input));
+            il.InsertBefore(first, il.Create(OpCodes.Brfalse, forward));
+            il.InsertBefore(first, il.Create(OpCodes.Ldsfld, input));
+            il.InsertBefore(first, il.Create(OpCodes.Ldfld, left));
+            il.InsertBefore(first, il.Create(OpCodes.Brfalse, forward));
+            il.InsertBefore(first, il.Create(OpCodes.Ldsfld, input));
+            il.InsertBefore(first, il.Create(OpCodes.Ldfld, left));
+            il.InsertBefore(first, il.Create(OpCodes.Ldfld, pressed));
+            il.InsertBefore(first, il.Create(OpCodes.Brfalse, forward));
+            il.InsertBefore(first, il.Create(OpCodes.Ldc_I4_M1));
+            il.InsertBefore(first, il.Create(OpCodes.Br, cycle));
+            il.InsertBefore(first, forward);
+            il.InsertBefore(first, cycle);
+            il.InsertBefore(first, il.Create(OpCodes.Ret));
+            changed.Add(toggleMirrors);
+            log.Add(Tag + " hooked OptionsMenu::ToggleMirrors() -> VitaControls.CycleVitaFogQuality on Vita");
+            hits++;
+        }
+
+        if (hits != 15)
+            errors.Add(Tag + ": expected 15 OptionsMenu hooks (ApplySettings+Setup+OnEnable+OnDisable+UpdateScale+Defaults+LoadRes+DefaultsRes+UpdateResBox+nextScale+lastScale+LoadPreApply+ToggleFog+refreshLabels+ToggleMirrors), patched " + hits);
+        return hits;
+    }
+
+    // Preserve the localization key alongside its translation for the repurposed Graphics rows.
+    // Only OptionsHintBox should see these overrides. Leave the global Localizer untouched.
+    static int HookOptionsHintsVita(
+        ModuleDefinition module, ISet<MethodDefinition> changed, List<string> log, List<string> errors)
+    {
+        TypeDefinition box = module.GetType("OptionsHintBox");
+        if (box == null) { errors.Add(Tag + ": no type OptionsHintBox"); return 0; }
+        var format = new MethodReference("FormatGraphicsHint", module.TypeSystem.String, MakeVitaControlsRef(module))
+        { HasThis = false };
+        format.Parameters.Add(new ParameterDefinition(module.TypeSystem.String));
+        format.Parameters.Add(new ParameterDefinition(module.TypeSystem.String));
+
+        int hits = 0;
+        foreach (string name in new[] { "Update", "languageChanged" })
+        {
+            MethodDefinition method = box.Methods.FirstOrDefault(m => m.Name == name && m.HasBody && !m.IsStatic);
+            if (method == null) { errors.Add(Tag + ": missing OptionsHintBox::" + name); continue; }
+            var calls = method.Body.Instructions.Where(i => i.OpCode == OpCodes.Call &&
+                i.Operand is MethodReference &&
+                ((MethodReference)i.Operand).FullName == "System.String Localizer::Get(System.String)").ToArray();
+            if (calls.Length != 2)
+            {
+                errors.Add(Tag + ": expected 2 Localizer.Get calls in OptionsHintBox::" + name + ", found " + calls.Length);
+                continue;
+            }
+            Repairs.Cleanup.LongBranches(method.Body);
+            ILProcessor il = method.Body.GetILProcessor();
+            foreach (Instruction call in calls)
+            {
+                // Keep any branches to the original instruction pointing at the start of the sequence.
+                Instruction lookup = il.Create(OpCodes.Call, (MethodReference)call.Operand);
+                call.OpCode = OpCodes.Dup;
+                call.Operand = null;
+                il.InsertAfter(call, lookup);
+                il.InsertAfter(lookup, il.Create(OpCodes.Call, format));
+                hits++;
+            }
+            changed.Add(method);
+            log.Add(Tag + " hooked OptionsHintBox::" + name + " -> VitaControls.FormatGraphicsHint");
+        }
         return hits;
     }
 

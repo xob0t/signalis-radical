@@ -349,6 +349,17 @@ class RepairedMethods(unittest.TestCase):
             toggle.index("Signalis.VitaControls::ToggleVitaFpsCap("),
             toggle.index("FogMirrorManager::setFog("),
         )
+        quality = dump("Assembly-CSharp", "OptionsMenu::ToggleMirrors()")
+        self.assertIn("Signalis.VitaRuntime::IsVita()", quality)
+        self.assertIn("Signalis.VitaControls::CycleVitaFogQuality(UnityEngine.Component,System.Int32)", quality)
+        self.assertLess(
+            quality.index("Signalis.VitaControls::CycleVitaFogQuality("),
+            quality.index("FogMirrorManager::setMirrors("),
+        )
+        for method in ("OptionsHintBox::Update()", "OptionsHintBox::languageChanged("):
+            hints = dump("Assembly-CSharp", method)
+            self.assertEqual(hints.count("Localizer::Get(System.String)"), 2)
+            self.assertEqual(hints.count("Signalis.VitaControls::FormatGraphicsHint(System.String,System.String)"), 2)
         refresh = dump("Assembly-CSharp", "OptionsMenu::refreshLabels()")
         self.assertIn("Signalis.VitaControls::RefreshVitaGraphicsLabels(UnityEngine.Component)", refresh)
         apply_il = dump("Assembly-CSharp", "OptionsMenu::ApplySettings()")

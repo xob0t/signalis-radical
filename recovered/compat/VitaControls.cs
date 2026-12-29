@@ -20,10 +20,11 @@ namespace Signalis
         const int DefaultVitaFitMode = 1; // 0 = Pixel Perfect (640x360), 1 = Letterboxed (960x540), 2 = Distorted (960x544)
         const int DefaultVitaRenderMode = 0; // 640x360
         const int DefaultVitaFpsCap = 0; // 0 = 60 FPS (vSyncCount=1), 1 = 30 FPS (vSyncCount=2)
+        const string FogQualityHint = "Penrose fog. More layers can lower FPS.";
+        static readonly string[] FogQualityLabels = { "Off", "Low", "Medium", "High" };
 
         static readonly string[] HiddenGraphicsRows =
         {
-            "Reflections",
             "Veil",
             "Decal Lasers",
             "Film Grain",
@@ -65,6 +66,7 @@ namespace Signalis
         static FieldInfo s_OptScaleField;
         static FieldInfo s_OptScaleTextField;
         static FieldInfo s_OptFogTextField;
+        static FieldInfo s_OptMirrorTextField;
         static FieldInfo s_OptHintTextField;
         static FieldInfo s_OptUnsavedChangesField;
         static FieldInfo s_OptSelectedResField;
@@ -970,6 +972,19 @@ namespace Signalis
                 : "60 FPS hardware V-Sync (unlocked up to 60)";
         }
 
+        // OptionsHintBox uses the original interaction name on focus and language changes.
+        public static string FormatGraphicsHint(string key, string localized)
+        {
+            if (!VitaRuntime.IsVita()) return localized;
+            switch (key)
+            {
+                case "OptionsHint ScaleControllerInter": return FormatRenderModeHint(s_ActiveRenderMode);
+                case "OptionsHint FogControllerInter": return FormatFpsCapHint(VitaRuntime.ActiveFpsCap);
+                case "OptionsHint ReflexControllerInter": return FogQualityHint;
+                default: return localized;
+            }
+        }
+
         static void ApplyScalingType(int fitMode)
         {
             EnsureScalingLookups();
@@ -1031,6 +1046,7 @@ namespace Signalis
             ApplyScalingType(fit);
             ApplyRenderMode(renderMode);
             VitaRuntime.RevertFpsCapToSaved();
+            VitaRuntime.RevertFogQualityToSaved();
         }
 
         // Vita postfix for ScalePPCamera::Update(): applies Sharp-Bilinear / Point filtering on MainScreen.
@@ -1250,6 +1266,7 @@ namespace Signalis
                 if (!VitaRuntime.IsFpsCapLoaded)
                     VitaRuntime.LoadAndApplyFpsCap();
                 VitaRuntime.SaveAndApplyFpsCap(VitaRuntime.ActiveFpsCap);
+                VitaRuntime.SaveAndApplyFogQuality(VitaRuntime.ActiveFogQuality);
                 RefreshVitaGraphicsLabels(optionsMenu);
 
                 // Ensure a valid 960x544 resolution entry + clamped selectedRes and enforce low-spec toggles
@@ -1268,7 +1285,7 @@ namespace Signalis
         }
 
         // Vita postfix for OptionsMenu::Defaults() before ApplySettings(): restores Vita's Fit=1,
-        // 3D Resolution=0 (640x360), FPS Cap=0 (60 FPS), and Rear Touch Deadzone=15% defaults,
+        // 3D Resolution=0 (640x360), FPS Cap=0 (60 FPS), Fog Quality=Off and Rear Touch Deadzone=15% defaults,
         // keeps low-spec toggles disabled, and refreshes labels.
         public static void ApplyVitaDefaults(Component optionsMenu)
         {
@@ -1285,6 +1302,7 @@ namespace Signalis
                 ApplyScalingType(DefaultVitaFitMode);
                 ApplyRenderMode(DefaultVitaRenderMode);
                 VitaRuntime.ApplyFpsCap(DefaultVitaFpsCap);
+                VitaRuntime.ApplyFogQuality(0);
                 VitaRuntime.ResetRearDeadzoneDefault(true);
                 VitaRuntime.ApplyLowSpecGameToggles();
                 UpdateVitaScale(optionsMenu);
@@ -1322,6 +1340,7 @@ namespace Signalis
                 ApplyScalingType(fit);
                 ApplyRenderMode(renderMode);
                 VitaRuntime.LoadAndApplyFpsCap();
+                VitaRuntime.LoadAndApplyFogQuality();
                 UpdateVitaScale(optionsMenu);
                 RefreshVitaGraphicsLabels(optionsMenu);
             }
@@ -1345,19 +1364,7 @@ namespace Signalis
                     VitaRuntime.LoadAndApplyFpsCap();
                 int next = VitaRuntime.ActiveFpsCap == 0 ? 1 : 0;
                 VitaRuntime.ApplyFpsCap(next);
-
-                if (s_OptUnsavedChangesField != null)
-                    s_OptUnsavedChangesField.SetValue(optionsMenu, true);
-
-                if (s_OptRefreshLabelsMethod != null)
-                    s_OptRefreshLabelsMethod.Invoke(optionsMenu, null);
-                RefreshVitaGraphicsLabels(optionsMenu);
-
-                if (s_OptHintTextField != null)
-                    TrySetTmpText(s_OptHintTextField.GetValue(optionsMenu), FormatFpsCapHint(next));
-
-                if (s_OptPlaySfxMethod != null)
-                    s_OptPlaySfxMethod.Invoke(optionsMenu, null);
+                RefreshGraphicsPreview(optionsMenu, FormatFpsCapHint(next));
             }
             catch (Exception ex)
             {
@@ -1365,8 +1372,38 @@ namespace Signalis
             }
         }
 
-        // Vita postfix for OptionsMenu::refreshLabels(): keeps the repurposed Graphics/Fog value text
-        // ("FPS Cap") displaying "60 FPS" / "30 FPS" instead of stock "OFF".
+        // Graphics/Reflections previews the lightweight height fog. Only Apply persists it.
+        public static void CycleVitaFogQuality(Component optionsMenu, int delta)
+        {
+            if (!VitaRuntime.IsVita() || optionsMenu == null) return;
+            EnsureOptionsLookups(optionsMenu.GetType());
+            try
+            {
+                int count = FogQualityLabels.Length;
+                int next = (VitaRuntime.ActiveFogQuality + count + delta % count) % count;
+                VitaRuntime.ApplyFogQuality(next);
+                RefreshGraphicsPreview(optionsMenu, FogQualityHint);
+            }
+            catch (Exception ex)
+            {
+                Debug.LogWarning("SIGNALIS_VITA: CycleVitaFogQuality error: " + ex.Message);
+            }
+        }
+
+        static void RefreshGraphicsPreview(Component optionsMenu, string hint)
+        {
+            if (s_OptUnsavedChangesField != null)
+                s_OptUnsavedChangesField.SetValue(optionsMenu, true);
+            if (s_OptRefreshLabelsMethod != null)
+                s_OptRefreshLabelsMethod.Invoke(optionsMenu, null);
+            RefreshVitaGraphicsLabels(optionsMenu);
+            if (s_OptHintTextField != null)
+                TrySetTmpText(s_OptHintTextField.GetValue(optionsMenu), hint);
+            if (s_OptPlaySfxMethod != null)
+                s_OptPlaySfxMethod.Invoke(optionsMenu, null);
+        }
+
+        // The stock refresh writes ON/OFF to both repurposed value fields.
         public static void RefreshVitaGraphicsLabels(Component optionsMenu)
         {
             if (!VitaRuntime.IsVita() || optionsMenu == null) return;
@@ -1379,6 +1416,8 @@ namespace Signalis
                     VitaRuntime.LoadAndApplyFpsCap();
                 if (s_OptFogTextField != null)
                     TrySetTmpText(s_OptFogTextField.GetValue(optionsMenu), FormatFpsCapLabel(VitaRuntime.ActiveFpsCap));
+                if (s_OptMirrorTextField != null)
+                    TrySetTmpText(s_OptMirrorTextField.GetValue(optionsMenu), FogQualityLabels[VitaRuntime.ActiveFogQuality]);
             }
             catch (Exception ex)
             {
@@ -1507,6 +1546,24 @@ namespace Signalis
             }
         }
 
+        // Start hides MenuOptions while its sibling OptionsManager stays
+        // enabled. The manager's OnDisable alone cannot discard this preview.
+        sealed class GraphicsPreview : MonoBehaviour
+        {
+            public Component manager;
+
+            void OnDisable()
+            {
+                if (manager == null || !VitaRuntime.IsVita()) return;
+                bool fog = VitaRuntime.FogQualityPreview;
+                bool fps = VitaRuntime.ActiveFpsCap != VitaRuntime.SavedFpsCap;
+                if (!fog && !fps) return;
+                if (fog) VitaRuntime.RevertFogQualityToSaved();
+                if (fps) VitaRuntime.RevertFpsCapToSaved();
+                RefreshVitaGraphicsLabels(manager);
+            }
+        }
+
         public static void PatchOptionsMenu(Component optionsMenu)
         {
             if (!VitaRuntime.IsVita() || optionsMenu == null) return;
@@ -1521,12 +1578,23 @@ namespace Signalis
             for (int i = PatchedMenus.Count - 1; i >= 0; i--)
             {
                 if (PatchedMenus[i] == null) PatchedMenus.RemoveAt(i);
-                else if (PatchedMenus[i] == nav) return;
+                else if (PatchedMenus[i] == nav)
+                {
+                    // Closing without Apply reverted the preview while the menu was hidden.
+                    RefreshVitaGraphicsLabels(optionsMenu);
+                    return;
+                }
             }
             EnsureUiLookups();
             Transform root = nav.transform;
             bool rumble = HideAudioRumble(root);
             bool graphics = PatchGraphicsTab(root);
+            if (graphics)
+            {
+                var preview = nav.GetComponent<GraphicsPreview>();
+                if (preview == null) preview = nav.gameObject.AddComponent<GraphicsPreview>();
+                preview.manager = optionsMenu;
+            }
             RefreshVitaGraphicsLabels(optionsMenu);
             bool controls = PatchControlsTab(root);
             int previews = EnsurePlayStationLayoutPreviews(root);
@@ -1738,11 +1806,12 @@ namespace Signalis
             return inter;
         }
 
-        // Keeps the native Graphics tab visible on Vita with three rows exposed:
+        // Keeps the native Graphics tab visible on Vita with four rows exposed:
         //   Row 0 (top):    Fitting (Pixel Perfect / Letterboxed / Distorted)
         //   Row 1 (second): 3D Resolution (repurposed Graphics/Scale: 640x360 / 960x544 (Native))
         //   Row 2 (third):  FPS Cap (repurposed Graphics/Fog: 60 FPS / 30 FPS via QualitySettings.vSyncCount)
-        // plus FittingTester; hides the remaining 5 PC-only / Vita-disabled Graphics rows cleanly so D-pad/stick
+        //   Row 3 (fourth): Fog Quality (repurposed Graphics/Reflections: Off / Low / Medium / High)
+        // plus FittingTester; hides the remaining 4 PC-only / Vita-disabled Graphics rows cleanly so D-pad/stick
         // navigation and Apply/Defaults/Back remain intact.
         static bool PatchGraphicsTab(Transform menuOptionsTr)
         {
@@ -1782,6 +1851,14 @@ namespace Signalis
                     RelabelRow(fpsCapTr, "FPS Cap");
                 }
 
+                Transform fogQualityTr = FindChild(graphicsTr, "Reflections");
+                if (fogQualityTr != null)
+                {
+                    DisablePcOnlyElement(fogQualityTr);
+                    fogQualityTr.gameObject.SetActive(true);
+                    RelabelRow(fogQualityTr, "Fog Quality");
+                }
+
                 Component nav = s_MenuNavigationType != null
                     ? graphicsTr.gameObject.GetComponent(s_MenuNavigationType)
                     : null;
@@ -1808,8 +1885,26 @@ namespace Signalis
                     rowTr.gameObject.SetActive(false);
                 }
 
+                // Circle originally pointed to Gameplay's inactive Back button.
+                // Use this tab's lower navigation, whose parent can be renamed
+                // as the selection changes.
+                if (nav != null)
+                {
+                    FieldInfo back = s_MenuNavigationType.GetField("back", AnyInstance);
+                    for (int i = 0; back != null && i < graphicsTr.childCount; ++i)
+                    {
+                        Transform sub = FindChild(graphicsTr.GetChild(i), "SubNav");
+                        if (sub == null) continue;
+                        Component bar = sub.gameObject.GetComponent(s_MenuNavigationType);
+                        var button = bar == null ? null : back.GetValue(bar) as Component;
+                        if (button == null || !IsDescendantOf(button.transform, graphicsTr)) continue;
+                        back.SetValue(nav, button);
+                        break;
+                    }
+                }
+
                 // Order exposed Graphics interactions cleanly as
-                // [FitControllerInter, ScaleControllerInter, FogControllerInter, LowerBar, TabHeaderDummy].
+                // [FitControllerInter, ScaleControllerInter, FogControllerInter, ReflexControllerInter, LowerBar, TabHeaderDummy].
                 if (menuObjs != null)
                 {
                     Type interType = FindGameType("Interaction");
@@ -1820,14 +1915,17 @@ namespace Signalis
                     Component fpsCapInter = fpsCapTr != null
                         ? ResolveRowInteraction(menuObjs, fpsCapTr, "FogControllerInter", interType)
                         : null;
+                    Component fogQualityInter = ResolveRowInteraction(menuObjs, fogQualityTr, "ReflexControllerInter", interType);
 
                     for (int i = menuObjs.Count - 1; i >= 0; i--)
                     {
                         if ((fitInter != null && object.ReferenceEquals(menuObjs[i], fitInter)) ||
                             (scaleInter != null && object.ReferenceEquals(menuObjs[i], scaleInter)) ||
-                            (fpsCapInter != null && object.ReferenceEquals(menuObjs[i], fpsCapInter)))
+                            (fpsCapInter != null && object.ReferenceEquals(menuObjs[i], fpsCapInter)) ||
+                            (fogQualityInter != null && object.ReferenceEquals(menuObjs[i], fogQualityInter)))
                             menuObjs.RemoveAt(i);
                     }
+                    if (fogQualityInter != null) menuObjs.Insert(0, fogQualityInter);
                     if (fpsCapInter != null) menuObjs.Insert(0, fpsCapInter);
                     if (scaleInter != null) menuObjs.Insert(0, scaleInter);
                     if (fitInter != null) menuObjs.Insert(0, fitInter);
@@ -1986,6 +2084,7 @@ namespace Signalis
                 s_OptScaleField = optType.GetField("scale", AnyInstance);
                 s_OptScaleTextField = optType.GetField("scaleText", AnyInstance);
                 s_OptFogTextField = optType.GetField("Fog", AnyInstance);
+                s_OptMirrorTextField = optType.GetField("Mirror", AnyInstance);
                 s_OptHintTextField = optType.GetField("HintText", AnyInstance);
                 s_OptUnsavedChangesField = optType.GetField("unsavedChanges", AnyInstance);
                 s_OptSelectedResField = optType.GetField("selectedRes", AnyInstance);
