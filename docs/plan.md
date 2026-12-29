@@ -30,7 +30,7 @@ Inspected from the pinned Steam build (`AppID 1262350`, build `20243420`, depot 
    - **Shaders & Textures:** 75 cleanroom FP16 Cg shader sources (`recovered/cg/cg-programs.txt`) + pre-swizzled DXT/ETC1/paletted texture substitution pack (`tools/build_vita_textures.py`) + release first-launch shader compilation (`app0:cg-jobs.bin` via `libshacccg.suprx`).
    - **Graphics & Scaling (`VitaControls.cs` / `VitaRuntime.cs` / `VitaOpt.cs`):**
      - `Fitting` (`Pixel Perfect` 640x360, `Letterboxed` 960x540 default, `Distorted` 960x544) with Sharp-Bilinear presentation.
-     - `3D Resolution` (`640x360`, `480x272 (2x)` split-resolution with native UI, `960x544 (Native)`).
+     - `3D Resolution` (`640x360` default or `960x544 (Native)`).
      - `FPS Cap` (`60 FPS` / `30 FPS` via hardware V-Sync, persisted in `PlayerPrefs`).
    - **Controls & Remapping:** Console Mode + PlayStation prompts, physical `L`/`R` Aim/Attack + `Rear L`/`Rear R` Tool/Reload defaults, configurable `Rear Deadzone` (`Off` / `10%`–`40%`, default `15%`), and native `Remap Controls` persisted per-layout in `save/controls.xml`.
    - **Fast Loading & Stability:** Compact `data.unity3d` bundle staging (`scripts/vita/stage_data.py`), deferred door GC, GPU skinning, tight camera culling layers, and low-spec toggle enforcement.
