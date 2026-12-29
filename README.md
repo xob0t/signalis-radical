@@ -82,3 +82,16 @@ Stage `work/vita-stage/Data` and `work/vita-stage/typetrees` under `ux0:radical-
 - `python -I -m unittest discover -s tests -v` — pack validation, C# 5 compat/pass compilation & runtime smoke tests, trophy & LiveArea checks, texture quantization checks, and oracle/suite tests.
 - `python -I tools/playtest_suite.py --list-routes` — automated gamepad playtest routes (Title first-press, Cryogenics Left Stick & door traversal, Options/Graphics/Controls menus, Metro combat/rear-touch/HUD controls, and `BOS_Adler` `CRT/Blur` passthrough).
 - `python -I tools/room_suite.py` — multi-room PC/Vita rendering and performance benchmark suite.
+
+### Measuring Vita height fog
+
+Height fog is off by default. Set `RADICAL_GAME_HEIGHT_FOG=1` for a single translucent layer in the crashed Penrose rooms that use the `PEN_Cryo` material. Values from 2 through 7 sample more of the original 35 planes and increase overdraw. The single layer preserves full-stack opacity and approximates the lighting. Edges where the plane intersects scenery can still be visible.
+
+With a test build and a configured Vita, use the same graphics settings and separate output folders for both runs.
+
+```sh
+python -I tools/room_suite.py vita --cases pen-cryo --profile 0 --frames 350 --window 150-300 --shot-frame 320 --height-fog 0 --out work/fog-off
+python -I tools/room_suite.py vita --cases pen-cryo --profile 0 --frames 350 --window 150-300 --shot-frame 320 --height-fog 1 --out work/fog-one
+```
+
+The early window avoids the wake-up cutscene. In each `pen-cryo/metrics.json`, check that `height_fog_split` matches across runs (0 for default, 1 for native). The suite verifies the Cryogenics room and active stack count. Compare the screenshots, FPS, display misses and draw counts as well. A log marker alone cannot show whether the fog contributed pixels.
