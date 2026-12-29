@@ -32,6 +32,7 @@ Inspected from the pinned Steam build (`AppID 1262350`, build `20243420`, depot 
      - `Fitting` (`Pixel Perfect` 640x360, `Letterboxed` 960x540 default, `Distorted` 960x544) with Sharp-Bilinear presentation.
      - `3D Resolution` (`640x360` default or `960x544 (Native)`).
      - `FPS Cap` (`60 FPS` / `30 FPS` via hardware V-Sync, persisted in `PlayerPrefs`).
+     - `Fog Quality` (Off / Low / Medium / High for crashed Penrose height fog, stored independently in `PlayerPrefs` as `VitaFogQuality`).
    - **Controls & Remapping:** Console Mode + PlayStation prompts, physical `L`/`R` Aim/Attack + `Rear L`/`Rear R` Tool/Reload defaults, configurable `Rear Deadzone` (`Off` / `10%`–`40%`, default `15%`), and native `Remap Controls` persisted per-layout in `save/controls.xml`.
    - **Fast Loading & Stability:** Compact `data.unity3d` bundle staging (`scripts/vita/stage_data.py`), deferred door GC, GPU skinning, tight camera culling layers, and low-spec toggle enforcement.
    - **LiveArea & Trophies:** Automated LiveArea generation (`tools/signalis_livearea.py`, `recovered/livearea.json`) and native `SceNpTrophy` packaging (`trophies.lock`, `tools/signalis_trophies.py`, `recovered/compat/VitaTrophies.cs`, [docs/trophies.md](trophies.md)).

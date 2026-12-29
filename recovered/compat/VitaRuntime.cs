@@ -258,13 +258,14 @@ namespace Signalis
             try { UnityEngine.Input.simulateMouseWithTouches = false; }
             catch { }
             ReloadRearDeadzoneFromPrefs();
+            LoadAndApplyFogQuality();
 
             ApplyQualitySettings();
             ApplyLowSpecGameToggles();
             ForcePlayStationGlyphsAndController();
             ResetDoorGcWatermark();
 
-            Debug.Log("SIGNALIS_VITA: 60fps Vita runtime initialized (EnemyFX=off, Fog/Mirrors=imposter, camera-layers=tight, PS glyphs, Xbox360->PS4 pad, rear/front touch zones, rearDeadzone=" + FormatRearDeadzoneStep(s_RearDeadzoneStep) + ")");
+            Debug.Log("SIGNALIS_VITA: Vita runtime initialized (EnemyFX=off, Mirrors=imposter, camera-layers=tight, PS glyphs, Xbox360->PS4 pad, rear/front touch zones, rearDeadzone=" + FormatRearDeadzoneStep(s_RearDeadzoneStep) + ")");
         }
 
         static long ReadManagedMemoryBytes()
@@ -658,13 +659,85 @@ namespace Signalis
             s_CamMonitor = go.AddComponent<VitaCameraMonitor>();
         }
 
-        // A room owns its fog through the original lighting group. Keep the
-        // renderer and its light selection, but draw only a few depth slices.
-        // This never enables the volumetric camera effects or mirror passes.
+        // Off, Low, Medium and High use zero through three slices. Keep this
+        // independent of the frame cap and of the stock volumetric fog flag.
+        const string FogQualityPref = "VitaFogQuality";
+        static int s_ActiveFogQuality, s_SavedFogQuality;
+        static bool s_FogQualityLoaded;
+        internal static bool FogQualityPreview { get { return s_ActiveFogQuality != s_SavedFogQuality; } }
+
+        internal static int ActiveFogQuality
+        {
+            get
+            {
+                if (!s_FogQualityLoaded) LoadAndApplyFogQuality();
+                return s_ActiveFogQuality;
+            }
+        }
+
+        static int NormalizeFogQuality(int quality)
+        {
+            return quality >= 0 && quality <= 3 ? quality : 0;
+        }
+
+        internal static void LoadAndApplyFogQuality()
+        {
+            if (!IsVita()) return;
+            ReadSavedFogQuality();
+            ApplyFogQuality(s_SavedFogQuality);
+        }
+
+        static void ReadSavedFogQuality()
+        {
+            try { s_SavedFogQuality = NormalizeFogQuality(PlayerPrefs.GetInt(FogQualityPref, 0)); }
+            catch { s_SavedFogQuality = 0; }
+            s_FogQualityLoaded = true;
+        }
+
+        internal static void ApplyFogQuality(int quality)
+        {
+            if (!IsVita()) return;
+            if (!s_FogQualityLoaded) ReadSavedFogQuality();
+            int previous = s_ActiveFogQuality;
+            s_ActiveFogQuality = NormalizeFogQuality(quality);
+            Debug.Log("SIGNALIS_VITA: height fog quality=" + s_ActiveFogQuality + " layers=" + HeightFogLayers());
+            // The manager owns the full list, including currently inactive
+            // rooms. Revisit it on preview and discard, never per frame.
+            if (previous != s_ActiveFogQuality && s_SetFogMethod != null)
+            {
+                try { s_SetFogMethod.Invoke(null, new object[] { false }); }
+                catch (Exception ex) { Debug.LogWarning("SIGNALIS_VITA: height fog refresh failed: " + ex.Message); }
+            }
+        }
+
+        internal static void SaveAndApplyFogQuality(int quality)
+        {
+            if (!IsVita()) return;
+            ApplyFogQuality(quality);
+            if (s_ActiveFogQuality == s_SavedFogQuality) return;
+            try
+            {
+                PlayerPrefs.SetInt(FogQualityPref, s_ActiveFogQuality);
+                PlayerPrefs.Save();
+                s_SavedFogQuality = s_ActiveFogQuality;
+            }
+            catch (Exception ex) { Debug.LogWarning("SIGNALIS_VITA: fog quality save failed: " + ex.Message); }
+        }
+
+        internal static void RevertFogQualityToSaved()
+        {
+            if (!s_FogQualityLoaded) LoadAndApplyFogQuality();
+            else ApplyFogQuality(s_SavedFogQuality);
+        }
+
         static int HeightFogLayers()
         {
-            int n = ReadEnvInt("RADICAL_GAME_HEIGHT_FOG", 0);
-            return n >= 1 && n <= 7 ? n : 0;
+            // A benchmark can force any supported layer count, including
+            // zero, without changing the menu preference.
+            string value = Environment.GetEnvironmentVariable("RADICAL_GAME_HEIGHT_FOG");
+            if (string.IsNullOrEmpty(value)) return ActiveFogQuality;
+            int n;
+            return int.TryParse(value, out n) && n >= 1 && n <= 7 ? n : 0;
         }
 
         public static void SetHeightFogActive(GameObject go, bool active)
@@ -697,11 +770,16 @@ namespace Signalis
                 return false;
             var owner = go.GetComponent<HeightFog>();
             if (owner != null)
-                return owner.slices != null && owner.tint != null &&
-                       filter.sharedMesh == owner.slices && renderer.sharedMaterial == owner.tint;
+            {
+                if (owner.slices == null || owner.tint == null ||
+                    filter.sharedMesh != owner.slices || renderer.sharedMaterial != owner.tint) return false;
+                if (owner.layers == layers) return true;
+            }
 
-            Mesh source = filter.sharedMesh;
-            Material fade = renderer.sharedMaterial;
+            // Always resample the original planes and tint. Repeated changes
+            // must not multiply the previous preview's opacity or scatter.
+            Mesh source = owner == null ? filter.sharedMesh : owner.source;
+            Material fade = owner == null ? renderer.sharedMaterial : owner.fade;
             if (source == null || !source.isReadable || source.subMeshCount != 1 ||
                 fade == null || fade.name != "PEN_Cryo" || fade.shader == null ||
                 fade.shader.name != "Standard" || !fade.IsKeywordEnabled("_ALPHABLEND_ON") ||
@@ -746,23 +824,35 @@ namespace Signalis
             color.r *= scatter;
             color.g *= scatter;
             color.b *= scatter;
-            owner = go.AddComponent<HeightFog>();
-            owner.slices = new Mesh();
+            if (owner == null)
+            {
+                owner = go.AddComponent<HeightFog>();
+                owner.source = source;
+                owner.fade = fade;
+                owner.slices = new Mesh();
+                owner.tint = new Material(fade);
+            }
+            else
+            {
+                owner.layers = 0;
+                owner.slices.Clear();
+            }
             owner.slices.vertices = vertices;
             owner.slices.normals = directions;
             owner.slices.triangles = triangles;
             owner.slices.bounds = source.bounds;
-            owner.tint = new Material(fade);
             owner.tint.SetColor("_Color", color);
             filter.sharedMesh = owner.slices;
             renderer.sharedMaterial = owner.tint;
+            owner.layers = layers;
             return true;
         }
 
         sealed class HeightFog : MonoBehaviour
         {
-            public Mesh slices;
-            public Material tint;
+            public Mesh source, slices;
+            public Material fade, tint;
+            public int layers;
 
             void OnDestroy()
             {
@@ -2569,7 +2659,7 @@ namespace Signalis
                     return;
                 }
                 ++_afterPosFrames;
-                if (_afterPosFrames == 120 && IsVita() && Environment.GetEnvironmentVariable("RADICAL_GAME_HEIGHT_FOG") != null)
+                if (_afterPosFrames == 120 && IsVita())
                 {
                     int count = UnityEngine.Object.FindObjectsOfType<HeightFog>().Length;
                     Debug.Log("SIGNALIS_BENCH: height fog layers=" + HeightFogLayers() + " active=" + count +
