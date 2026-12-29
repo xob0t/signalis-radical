@@ -17,6 +17,7 @@ API = {
     "pipeline": 4,
     "run_harness": 3,
     "vita_target": 10,
+    "vita_staging": 1,
     "port_helpers": 1,
     "texture_subst": 3,
     "web_builder": 6,

@@ -38,6 +38,17 @@ def _make_rgba(w, h, n_colors):
     return arr
 
 
+class VitaStagingOptions(unittest.TestCase):
+    def test_probe_requires_console_dry_run(self):
+        for args in (["--probe"], ["--probe", "--dry-run"], ["--console", "test", "--probe"]):
+            with self.subTest(args=args), self.assertRaisesRegex(SystemExit, "--probe is for"):
+                stage_data.main(args)
+
+    def test_invalid_keep_stops_before_preparing_assets(self):
+        with self.assertRaisesRegex(SystemExit, "--keep"):
+            stage_data.main(["--keep", "0"])
+
+
 class VitaTextureDecideTest(unittest.TestCase):
     def test_title_640x360_point_clamp_lossless_p4(self):
         rgba = _make_rgba(640, 360, 3)
