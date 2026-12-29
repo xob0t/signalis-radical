@@ -122,7 +122,13 @@ namespace UnityEngine
 
     public struct Bounds
     {
-        public Vector3 center;
+        public Vector3 center, min, max;
+        public Bounds(Vector3 center, Vector3 size)
+        {
+            this.center = center;
+            min = center - size * 0.5f;
+            max = center + size * 0.5f;
+        }
         public void Encapsulate(Bounds other) { }
     }
 
@@ -221,6 +227,8 @@ namespace UnityEngine
         public Bounds bounds;
         public bool enabled = true;
         public bool isPartOfStaticBatch;
+        public int sortingLayerID, sortingOrder, shadowCastingMode;
+        public bool receiveShadows;
         public Material material;
         public Material sharedMaterial;
     }
@@ -313,8 +321,10 @@ namespace UnityEngine
     public class Material : Object
     {
         public Shader shader { get; set; }
+        public int renderQueue = -1;
         public Texture mainTexture;
         public bool alphaBlend;
+        public bool albedoAlphaIsSmoothness;
         Color color;
         public readonly System.Collections.Generic.Dictionary<string, float> floats =
             new System.Collections.Generic.Dictionary<string, float>();
@@ -325,16 +335,23 @@ namespace UnityEngine
             {
                 name = source.name;
                 shader = source.shader;
+                renderQueue = source.renderQueue;
                 mainTexture = source.mainTexture;
                 alphaBlend = source.alphaBlend;
+                albedoAlphaIsSmoothness = source.albedoAlphaIsSmoothness;
                 color = source.color;
                 fog = source.fog;
                 foreach (var kv in source.floats) floats[kv.Key] = kv.Value;
             }
         }
         public Color fog;
-        public bool IsKeywordEnabled(string key) { return key == "_ALPHABLEND_ON" && alphaBlend; }
+        public bool IsKeywordEnabled(string key)
+        {
+            return (key == "_ALPHABLEND_ON" && alphaBlend) ||
+                   (key == "_SMOOTHNESS_TEXTURE_ALBEDO_CHANNEL_A" && albedoAlphaIsSmoothness);
+        }
         public Texture GetTexture(string key) { return key == "_MainTex" ? mainTexture : null; }
+        public void SetTexture(string key, Texture value) { if (key == "_MainTex") mainTexture = value; }
         public Color GetColor(string key) { return key == "_Color" ? color : fog; }
         public void SetColor(string key, Color value)
         {
@@ -366,8 +383,29 @@ namespace UnityEngine
             new System.Collections.Generic.List<Transform>();
         public int childCount { get { return children.Count; } }
         public Transform GetChild(int index) { return children[index]; }
-        public Transform Find(string name) { return children.Find(child => child.name == name); }
-        public void SetParent(Transform parent, bool worldPositionStays) { }
+        public Transform Find(string name)
+        {
+            Transform node = this;
+            foreach (string part in name.Split('/'))
+            {
+                node = node.children.Find(child => child.name == part);
+                if (node == null) break;
+            }
+            return node;
+        }
+        public void SetParent(Transform next, bool worldPositionStays)
+        {
+            if (parent != null) parent.children.Remove(this);
+            parent = next;
+            if (next != null) next.children.Add(this);
+        }
+        public Vector3 InverseTransformPoint(Vector3 point)
+        {
+            Vector3 d = point - position;
+            var inverse = new Quaternion(-rotation.x, -rotation.y, -rotation.z, rotation.w);
+            var p = inverse * new Quaternion(d.x, d.y, d.z, 0) * rotation;
+            return new Vector3(p.x / lossyScale.x, p.y / lossyScale.y, p.z / lossyScale.z);
+        }
     }
     public class Rigidbody : Component { public Vector3 velocity; }
     public class Rigidbody2D : Component { public Vector2 velocity; }
@@ -595,6 +633,7 @@ namespace UnityStandardAssets.ImageEffects
 public static class LayoutSwitcher { public static int c; }
 public class PlayerState
 {
+    public static Component currentRoom;
     public static int hp;
     public static float inviTimer;
     public static bool cutscene;
@@ -757,8 +796,7 @@ static class CompatSmokeDriver
     static GameObject Child(GameObject parent, string name)
     {
         GameObject child = new GameObject(name);
-        parent.transform.children.Add(child.transform);
-        child.transform.parent = parent.transform;
+        child.transform.SetParent(parent.transform, false);
         return child;
     }
 
@@ -1590,21 +1628,22 @@ static class CompatSmokeDriver
         PlayerPrefs.DeleteAll();
     }
 
-    static GameObject HeightFogFixture()
+    static GameObject HeightFogFixture(int planes = 35)
     {
-        var go = new GameObject("3pxHeightFog");
+        var go = new GameObject("3pxHeightFog") { layer = 1 };
+        go.transform.localScale = new Vector3(1, 1, 1);
         go.scene = new UnityEngine.SceneManagement.Scene { name = "PEN_Wreck", handle = 8 };
         go.transform.parent = new GameObject("Lighting Crashed Adjusted").transform;
         var fade = new Material(new Shader { name = "Standard" }) { name = "PEN_Cryo", alphaBlend = true };
         fade.SetColor("_Color", new Color(0.25f, 0.5f, 1f, 6f / 255f));
         go.AddComponent<MeshRenderer>().sharedMaterial = fade;
         var mesh = go.AddComponent<MeshFilter>().sharedMesh;
-        mesh.vertices = new Vector3[140];
-        mesh.normals = new Vector3[140];
-        mesh.triangles = new int[210];
-        mesh.bounds = new Bounds { center = new Vector3(0, 0, 17) };
+        mesh.vertices = new Vector3[4 * planes];
+        mesh.normals = new Vector3[4 * planes];
+        mesh.triangles = new int[6 * planes];
+        mesh.bounds = new Bounds { center = new Vector3(0, 0, (planes - 1) / 2f) };
         int[] corners = { 0, 1, 2, 0, 2, 3 };
-        for (int i = 0; i < 35; ++i)
+        for (int i = 0; i < planes; ++i)
         {
             int v = i * 4;
             mesh.vertices[v] = new Vector3(-1, -1, i);
@@ -1614,6 +1653,17 @@ static class CompatSmokeDriver
             for (int j = 0; j < 4; ++j) mesh.normals[v + j] = Vector3.forward;
             for (int j = 0; j < 6; ++j) mesh.triangles[i * 6 + j] = v + corners[j];
         }
+        return go;
+    }
+
+    static GameObject LowerDeckFogFixture(int planes = 35)
+    {
+        var go = HeightFogFixture(planes);
+        var fade = go.GetComponent<MeshRenderer>().sharedMaterial;
+        fade.name = "FHF-Penrose-LowerDeck";
+        fade.mainTexture = new Texture { name = "WhitePixel01", width = 1, height = 1 };
+        fade.albedoAlphaIsSmoothness = true;
+        fade.SetColor("_Color", new Color(1, 1, 1, 3f / 255f));
         return go;
     }
 
@@ -1628,6 +1678,229 @@ static class CompatSmokeDriver
                "height fog preserves transmission through the stack");
         Assert(source.GetColor("_Color").Equals(new Color(0.25f, 0.5f, 1f, 6f / 255f)),
                "height fog leaves the source material color unchanged");
+    }
+
+    static void TestManagedFogStacks()
+    {
+        // The object name does not reliably indicate which stack mesh is attached.
+        Environment.SetEnvironmentVariable("RADICAL_GAME_HEIGHT_FOG", "3");
+        foreach (string name in new[] { "FHF-Neutral", "FakeHeightFog-Blue", "FakeHeightFog-test 1",
+                                        "FakeHeightFog-Airlock", "MirrorFog", "FogTest2" })
+        {
+            int planes = name == "FakeHeightFog-Airlock" ? 127 : name == "FogTest2" ? 35 : 19;
+            var go = name == "MirrorFog" || name == "FogTest2"
+                ? HeightFogFixture(planes) : LowerDeckFogFixture(planes);
+            if (name == "FakeHeightFog-Blue") go.name = "4pxHeightFog";
+            go.scene.name = "RES_Residential";
+            go.transform.parent.gameObject.name = "Chunk";
+            var renderer = go.GetComponent<MeshRenderer>();
+            var filter = go.GetComponent<MeshFilter>();
+            var source = filter.sharedMesh;
+            var fade = renderer.sharedMaterial;
+            fade.name = name;
+            Signalis.VitaRuntime.SetHeightFogActive(go, false);
+            var mesh = filter.sharedMesh;
+            var tint = renderer.sharedMaterial;
+            Assert(go.activeSelf && mesh != source && mesh.vertices.Length == 12 &&
+                   tint != fade && tint.mainTexture == fade.mainTexture,
+                   "managed height stack outside Penrose: " + name);
+            for (int i = 0; i < 3; ++i)
+                Assert(mesh.vertices[i * 4].z == (2 * i + 1) * planes / 6,
+                       "sample the authored plane count for " + name);
+            Assert(Math.Abs(Math.Pow(1 - tint.GetColor("_Color").a, 3) -
+                            Math.Pow(1 - fade.GetColor("_Color").a, planes)) < 0.00001,
+                   "preserve full-stack transmission for " + name);
+        }
+        foreach (string name in new[] { "FHF-BIO", "LAB_lower_Fog", "END_Penrose" })
+        {
+            var go = LowerDeckFogFixture(name == "FHF-BIO" ? 19 : 35);
+            var renderer = go.GetComponent<MeshRenderer>();
+            var source = renderer.sharedMaterial;
+            source.name = name;
+            source.shader.name = "Shader Forge/VertexFog";
+            var texture = source.mainTexture;
+            if (name != "FHF-BIO")
+            {
+                texture.name = name == "LAB_lower_Fog" ? "Noise1" : "sf_noise_clouds_01";
+                texture.width = texture.height = name == "LAB_lower_Fog" ? 256 : 1024;
+            }
+            Signalis.VitaRuntime.SetHeightFogActive(go, false);
+            var tint = renderer.sharedMaterial;
+            Assert(go.activeSelf && tint != source && tint.shader.name == "Standard" &&
+                   tint.mainTexture == null && tint.renderQueue == 3000 &&
+                   source.shader.name == "Shader Forge/VertexFog" && source.mainTexture == texture &&
+                   source.renderQueue == -1, "only private VertexFog material uses the Standard fallback: " + name);
+        }
+    }
+
+    static GameObject BatchedFogFixture(int planes)
+    {
+        var go = LowerDeckFogFixture();
+        go.scene.name = "DET_Detention";
+        go.transform.parent.gameObject.name = "Chunk";
+        go.GetComponent<MeshFilter>().sharedMesh = new Mesh { isReadable = false, subMeshCount = 9 };
+        var renderer = go.GetComponent<MeshRenderer>();
+        renderer.isPartOfStaticBatch = true;
+        renderer.sortingLayerID = 7;
+        renderer.sortingOrder = -3;
+        renderer.shadowCastingMode = 2;
+        renderer.receiveShadows = true;
+        // Half a turn around Y reverses the world X and Z corners of this local box.
+        go.transform.position = new Vector3(20, -10, 40);
+        go.transform.rotation = new Quaternion(0, 1, 0, 0);
+        go.transform.localScale = new Vector3(4, 5, 2);
+        float first = planes == 19 ? 0.662371f : 0.362010f;
+        float last = planes == 19 ? 12.585059f : 12.670325f;
+        renderer.bounds = new Bounds(new Vector3(20, -10, 40 - first - last),
+                                     new Vector3(8, 10, 2 * (last - first)));
+        return go;
+    }
+
+    static void TestBatchedFog(int planes)
+    {
+        const string key = "RADICAL_GAME_HEIGHT_FOG";
+        var go = BatchedFogFixture(planes);
+        var renderer = go.GetComponent<MeshRenderer>();
+        var source = go.GetComponent<MeshFilter>().sharedMesh;
+        var fade = renderer.sharedMaterial;
+        Environment.SetEnvironmentVariable(key, "1");
+        Signalis.VitaRuntime.SetHeightFogActive(go, false);
+        Transform child = go.transform.Find("__SignalisHeightFog");
+        Assert(go.activeSelf && !renderer.enabled && child != null && child.parent == go.transform &&
+               child.localPosition.Equals(Vector3.zero) && child.localRotation.Equals(Quaternion.identity) &&
+               child.localScale.Equals(new Vector3(1, 1, 1)), "static fog uses an identity child");
+        var replacement = child.GetComponent<MeshRenderer>();
+        var mesh = child.GetComponent<MeshFilter>().sharedMesh;
+        var tint = replacement.sharedMaterial;
+        Assert(child.gameObject.layer == go.layer && replacement.enabled && !replacement.isPartOfStaticBatch &&
+               replacement.sortingLayerID == renderer.sortingLayerID && replacement.sortingOrder == renderer.sortingOrder &&
+               replacement.shadowCastingMode == renderer.shadowCastingMode && replacement.receiveShadows &&
+               mesh != source && tint != fade, "private non-batched renderer inherits layer and draw settings");
+        int[] corners = { 0, 1, 2, 0, 2, 3 };
+        float last = planes == 19 ? 12.585059f : 12.670325f;
+        foreach (int layers in new[] { 1, 0, 3, 1 })
+        {
+            Environment.SetEnvironmentVariable(key, layers.ToString());
+            Signalis.VitaRuntime.SetHeightFogActive(go, false);
+            Assert(go.activeSelf == (layers > 0) && !renderer.enabled &&
+                   go.GetComponent<MeshFilter>().sharedMesh == source && renderer.sharedMaterial == fade &&
+                   source.subMeshCount == 9 && go.transform.childCount == 1 &&
+                   child.GetComponent<MeshFilter>().sharedMesh == mesh && replacement.sharedMaterial == tint,
+                   "quality changes reuse one child and leave the combined mesh intact");
+            if (layers == 0) continue;
+            Assert(mesh.vertices.Length == 4 * layers && mesh.triangles.Length == 6 * layers &&
+                   Math.Abs(Math.Pow(1 - tint.GetColor("_Color").a, layers) - Math.Pow(1 - 3.0 / 255, planes)) < 0.00001,
+                   "batched stack preserves transmission at each preview quality");
+            for (int i = 0; i < layers; ++i)
+            {
+                int plane = (2 * i + 1) * planes / (2 * layers);
+                float depth = (plane + 1) * last / planes;
+                for (int j = 0; j < 4; ++j)
+                {
+                    Vector3 p = mesh.vertices[4 * i + j];
+                    Assert(p.x == (j < 2 ? 1 : -1) && p.y == (j == 0 || j == 3 ? -1 : 1) &&
+                           Math.Abs(p.z - depth) < 0.0001f && mesh.normals[4 * i + j].Equals(Vector3.forward),
+                           "reconstructed quad matches the source in local coordinates");
+                }
+                for (int j = 0; j < 6; ++j)
+                    Assert(mesh.triangles[6 * i + j] == 4 * i + corners[j], "static fog winding");
+            }
+        }
+        foreach (Vector3 offset in new[] { new Vector3(1, 0, 0), new Vector3(0, 0, 1) })
+        {
+            var bad = BatchedFogFixture(planes);
+            var badRenderer = bad.GetComponent<MeshRenderer>();
+            badRenderer.bounds.max += offset;
+            Signalis.VitaRuntime.SetHeightFogActive(bad, false);
+            Assert(!bad.activeSelf && badRenderer.enabled && bad.transform.childCount == 0,
+                   "unrecognized static bounds leave the original renderer intact and hidden");
+        }
+    }
+
+    static void TestFogImposters(System.Reflection.FieldInfo vita)
+    {
+        const string key = "RADICAL_GAME_HEIGHT_FOG";
+        Action<GameObject, bool> fog = Signalis.VitaRuntime.SetHeightFogActive;
+        Action<GameObject, bool> imposter = Signalis.VitaRuntime.SetFogImposterActive;
+        Environment.SetEnvironmentVariable(key, "1");
+
+        // Detention's imposter is in both lists. The regular list runs first.
+        var corridor = Child(Child(Child(new GameObject("Rooms"), "Detention"), "CellBlockCorridor"), "Chunk");
+        var stack = BatchedFogFixture(19);
+        stack.transform.SetParent(corridor.transform, false);
+        var plane = Child(corridor, "ImposterFog");
+        plane.scene = stack.scene;
+        plane.layer = 1;
+        plane.AddComponent<MeshRenderer>();
+        imposter(plane, true);
+        Assert(plane.activeSelf, "an unprepared stack cannot suppress the fallback");
+        fog(stack, false);
+        fog(plane, false);
+        imposter(plane, true);
+        Assert(stack.activeSelf && !plane.activeSelf, "regular and imposter passes draw one fog stack");
+        vita.SetValue(null, false);
+        imposter(plane, true);
+        Assert(plane.activeSelf, "desktop honors the imposter activation argument");
+        imposter(plane, false);
+        Assert(!plane.activeSelf, "desktop honors the imposter deactivation argument");
+        vita.SetValue(null, true);
+        Environment.SetEnvironmentVariable(key, "0");
+        fog(stack, false);
+        imposter(plane, true);
+        Assert(!stack.activeSelf && plane.activeSelf, "Off restores the original imposter");
+
+        // A disabled shot can be prepared long before the camera is enabled.
+        Environment.SetEnvironmentVariable(key, "3");
+        var shot = Child(Child(new GameObject("Cutscenes"), "LAB Chimera End"), "LAB_Cho_3 Kneel");
+        shot.SetActive(false);
+        var camera = Child(Child(shot, "CameraPivot_Storyboard"), "Camera");
+        var square = Child(camera, "Square");
+        square.layer = 20;
+        square.AddComponent<SpriteRenderer>();
+        var lab = LowerDeckFogFixture();
+        lab.scene.name = "LAB_Labyrinth";
+        square.scene = lab.scene;
+        lab.transform.SetParent(Child(shot, "Chunk").transform, false);
+        lab.activeInHierarchy = false;
+        var renderer = lab.GetComponent<MeshRenderer>();
+        var source = renderer.sharedMaterial;
+        var mesh = lab.GetComponent<MeshFilter>().sharedMesh;
+        source.name = "LAB_lower_Fog";
+        source.shader.name = "Shader Forge/VertexFog";
+        source.mainTexture = new Texture { name = "Noise1", width = 256, height = 256 };
+        Shader.missing = true;
+        try { fog(lab, false); }
+        finally { Shader.missing = false; }
+        imposter(square, true);
+        Assert(!lab.activeSelf && square.activeSelf && renderer.sharedMaterial == source &&
+               lab.GetComponent<MeshFilter>().sharedMesh == mesh,
+               "a missing Standard shader keeps the fallback and original resources");
+        fog(lab, false);
+        imposter(square, true);
+        Assert(lab.activeSelf && !square.activeSelf && renderer.sharedMaterial.shader.name == "Standard",
+               "retry prepares the LAB stack and suppresses its camera sprite before shot activation");
+
+        var arena = Child(Child(Child(new GameObject("Rooms"), "Falke"), "Arena"), "Chunk");
+        var boss = BatchedFogFixture(35);
+        boss.scene.name = "BOS_Adler";
+        boss.transform.SetParent(arena.transform, false);
+        boss.GetComponent<MeshRenderer>().sharedMaterial = source;
+        fog(boss, false);
+        var lights = Child(Child(arena, "Arena_RES_Carpet"), "Lights");
+        var overlay = Child(lights, "Imposter");
+        overlay.scene = boss.scene;
+        overlay.layer = 1;
+        overlay.AddComponent<SpriteRenderer>();
+        imposter(overlay, true);
+        Assert(boss.activeSelf && !overlay.activeSelf, "arena stack suppresses the nested carpet imposter");
+
+        var events = new GameObject("Events");
+        var enabler = Child(events, "ImposterFogEnabler");
+        enabler.scene = stack.scene;
+        imposter(enabler, true);
+        Assert(enabler.activeSelf, "non-height fog events retain their original behavior");
+        imposter(enabler, false);
+        Assert(!enabler.activeSelf, "Vita respects a disabled fallback");
     }
 
     static void TestHeightFog(System.Reflection.FieldInfo vita)
@@ -1672,6 +1945,42 @@ static class CompatSmokeDriver
                        "single-layer height fog takes the middle plane");
             AssertHeightFogTint(singleRenderer.sharedMaterial, fade, 1);
 
+            // Normal play starts in Maintenance and continues into Lower Gallery.
+            var deck = LowerDeckFogFixture();
+            var deckRenderer = deck.GetComponent<MeshRenderer>();
+            var deckSource = deckRenderer.sharedMaterial;
+            foreach (int layers in new[] { 1, 3, 0, 1 })
+            {
+                Environment.SetEnvironmentVariable(key, layers.ToString());
+                apply(deck, false);
+                Assert(deck.activeSelf == (layers != 0), "lower deck follows fog quality");
+                if (layers == 0) continue;
+                var deckTint = deckRenderer.sharedMaterial;
+                Assert(deckTint != deckSource && deckTint.mainTexture == deckSource.mainTexture &&
+                       deckTint.IsKeywordEnabled("_SMOOTHNESS_TEXTURE_ALBEDO_CHANNEL_A") &&
+                       deck.GetComponent<MeshFilter>().sharedMesh.vertices.Length == 4 * layers,
+                       "lower deck keeps the white texel and samples the selected planes");
+                Assert(Math.Abs(Math.Pow(1 - deckTint.GetColor("_Color").a, layers) -
+                                Math.Pow(1 - 3.0 / 255, 35)) < 0.00001,
+                       "lower deck uses its own tint opacity across quality changes");
+            }
+            foreach (Action<Material> change in new Action<Material>[] {
+                m => m.mainTexture.name = "OtherTexture",
+                m => m.mainTexture.width = 2,
+                m => m.mainTexture.height = 2,
+                m => m.albedoAlphaIsSmoothness = false
+            })
+            {
+                var other = LowerDeckFogFixture();
+                change(other.GetComponent<MeshRenderer>().sharedMaterial);
+                apply(other, false);
+                Assert(!other.activeSelf, "reject incompatible lower deck material");
+            }
+
+            TestFogImposters(vita);
+            TestManagedFogStacks();
+            TestBatchedFog(19);
+            TestBatchedFog(35);
             Environment.SetEnvironmentVariable(key, "5");
             apply(go, false);
             var mesh = filter.sharedMesh;
@@ -1708,8 +2017,7 @@ static class CompatSmokeDriver
 
             foreach (Action<GameObject> exclude in new Action<GameObject>[] {
                 g => g.name = "OtherFog",
-                g => g.scene.name = "OtherScene",
-                g => g.transform.parent.gameObject.name = "Lighting Intact",
+                g => g.GetComponent<MeshRenderer>().sharedMaterial.name = "UnknownFog",
                 g => g.GetComponent<MeshRenderer>().isPartOfStaticBatch = true,
                 g => g.GetComponent<MeshRenderer>().enabled = false,
                 g => g.GetComponent<MeshRenderer>().sharedMaterial.alphaBlend = false,
@@ -1768,7 +2076,7 @@ static class CompatSmokeDriver
                    "fresh settings select Low without writing a preference");
 
             string fogHint = Signalis.VitaControls.FormatGraphicsHint(fogKey, "reflections");
-            Assert(fogHint.Contains("fog") && fogHint.Contains("FPS") &&
+            Assert(fogHint == "Height fog. More layers can lower FPS." &&
                    Signalis.VitaControls.FormatGraphicsHint("OptionsHint BackCalibrate", "calibrate") == "calibrate",
                    "focus replaces the Vita fog hint and leaves unrelated localized hints intact");
             var mesh = filter.sharedMesh;
@@ -1926,6 +2234,42 @@ static class CompatSmokeDriver
         overlay.enabled = false;
         draw();
         Assert(Graphics.effects == 2 && Graphics.lastEffect.fog.r == 0.5f, "disabled overlay restores fog");
+
+        // Previewing Off and returning to High must update the same camera
+        // even if the player has not left the room.
+        const string key = "RADICAL_GAME_HEIGHT_FOG";
+        string before = Environment.GetEnvironmentVariable(key);
+        int quality = Signalis.VitaRuntime.ActiveFogQuality;
+        try
+        {
+            Environment.SetEnvironmentVariable(key, null);
+            Type monitor = typeof(Signalis.VitaRuntime).GetNestedType("VitaCameraMonitor", hidden);
+            var watcher = Activator.CreateInstance(monitor, true);
+            const System.Reflection.BindingFlags instance = hidden | System.Reflection.BindingFlags.Instance;
+            var camera = new GameObject("Main Camera").AddComponent<Camera>();
+            monitor.GetField("_roomCamera", instance).SetValue(watcher, camera);
+            monitor.GetField("_currentRoom", instance).SetValue(watcher, typeof(PlayerState).GetField("currentRoom"));
+            var sync = monitor.GetMethod("SyncAtmosphere", instance);
+            foreach (string scene in new[] { "BOS_Adler", "LAB_Labyrinth" })
+            {
+                var room = new GameObject(scene == "BOS_Adler" ? "Arena" : "Sacrifice");
+                room.scene.name = scene;
+                PlayerState.currentRoom = room.transform;
+                foreach (int q in new[] { 1, 0, 3 })
+                {
+                    Signalis.VitaRuntime.ApplyFogQuality(q);
+                    sync.Invoke(watcher, null);
+                    var effect = (Behaviour)camera.gameObject.GetComponent(type);
+                    Assert(effect != null && effect.enabled == (q != 0), "room haze follows fog preview in " + scene);
+                }
+            }
+        }
+        finally
+        {
+            PlayerState.currentRoom = null;
+            Environment.SetEnvironmentVariable(key, before);
+            Signalis.VitaRuntime.ApplyFogQuality(quality);
+        }
     }
 
     static void TestVita()

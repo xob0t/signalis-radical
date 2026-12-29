@@ -494,6 +494,16 @@ class PackTests(unittest.TestCase):
         self.assertEqual(floats, {b"_DissolveAmount", b"_DissolveUVScale",
                                   b"_DissolveInverseOne", b"_DissolveInverseTwo"})
 
+    def test_lower_deck_fog_uses_tint_opacity_in_both_light_passes(self):
+        # WhitePixel01 has alpha 3/255. Sampling it again for opacity would
+        # erase almost all of the lower deck fog in both light passes.
+        for name in ("standard-fwd.frag.cg", "forward-add.frag.cg"):
+            with self.subTest(shader=name):
+                source = (ROOT / "recovered/cg" / name).read_text()
+                self.assertRegex(source, r"#ifdef _SMOOTHNESS_TEXTURE_ALBEDO_CHANNEL_A\s+"
+                                         r"half alpha = \(half\)_Color\.a;\s+#else\s+"
+                                         r"half alpha = tex\.a;\s+#endif")
+
     def test_vita_shader_variants(self):
         cg = ROOT / "recovered/cg"
         rows = [line.split("\t") for line in (cg / "cg-programs.txt").read_text().splitlines()

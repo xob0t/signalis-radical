@@ -374,7 +374,14 @@ class RepairedMethods(unittest.TestCase):
         self.assertEqual(set_fog.count(hook), 1)
         self.assertLess(set_fog.index("FogMirrorManager::fogs"), set_fog.index(hook))
         self.assertLess(set_fog.index(hook), set_fog.index("FogMirrorManager::imposters"))
-        self.assertIn("GameObject::SetActive(System.Boolean)", set_fog.split("FogMirrorManager::imposters")[1])
+        fallback = "Signalis.VitaRuntime::SetFogImposterActive(UnityEngine.GameObject,System.Boolean)"
+        self.assertEqual(set_fog.count(fallback), 1)
+        self.assertLess(set_fog.index("FogMirrorManager::imposters"), set_fog.index(fallback))
+        self.assertRegex(
+            set_fog[:set_fog.index(fallback)],
+            r"ldsfld System.Boolean FogMirrorManager::fogEnabled\s+IL_\w+: ldc\.i4\.0\s+"
+            r"IL_\w+: ceq\s+IL_\w+: call System.Void $",
+        )
         self.assertLess(
             set_fog.index("Signalis.VitaRuntime::IsVita()"),
             set_fog.index("stsfld System.Boolean FogMirrorManager::fogEnabled"),
@@ -2514,14 +2521,6 @@ class RoomHelpers(unittest.TestCase):
                 "return Array.FindAll(sceneObjects, obj => obj != null && type.IsInstanceOfType(obj));",
                 "return Array.FindAll(sceneObjects, obj => !ReferenceEquals(obj, null) && type.IsInstanceOfType(obj));",
             )
-            stubs = stubs.replace("return children.Find(child => child.name == name);", """
-                Transform node = this;
-                foreach (string part in name.Split('/')) {
-                    node = node.children.Find(child => child.name == part);
-                    if (node == null) break;
-                }
-                return node;
-            """)
             (tmp / "UnityStubs.cs").write_text(stubs, encoding="utf-8")
             compile_result = subprocess.run(
                 [str(csc), "-nologo", "-langversion:5", "-warnaserror+", "-out:Check.exe", "UnityStubs.cs",

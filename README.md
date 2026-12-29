@@ -18,7 +18,7 @@ Playable on **Windows x64 (`x64-dn2cpp`)** and **PS Vita (`SGNL00001`)** with fu
   - **Fitting:** `Pixel Perfect` (`640x360`), `Letterboxed` (`960x540`, default), and `Distorted` (`960x544`) with Sharp-Bilinear presentation (`CRT/Blur` custom Cg shader).
   - **3D Resolution:** `640x360` (default) or `960x544 (Native)`.
   - **FPS Cap:** `60 FPS` (default) or `30 FPS` via hardware V-Sync (`QualitySettings.vSyncCount`), persisted in `PlayerPrefs` (`VitaFpsCap`).
-  - **Fog Quality** controls height fog in supported rooms of the crashed Penrose. Choose `Off`, `Low` (default), or `High`. Existing Medium settings load as Low. Changes preview immediately. Choose **Apply** to keep them. Fog quality and the FPS cap are saved independently.
+  - **Fog Quality** controls height fog in supported rooms and the haze in Arena and Sacrifice. Choose `Off`, `Low` (default), or `High`. Existing Medium settings load as Low. Changes preview immediately. Choose **Apply** to keep them. Fog quality and the FPS cap are saved independently.
   - **Shaders & Textures:** 75 cleanroom FP16 PS Vita Cg shader sources (`recovered/cg/cg-programs.txt`) covering core 3D/Toon/TMP/post-processing/scene shaders, plus a pre-swizzled Vita texture substitution pack (`tools/build_vita_textures.py`) and compact `data.unity3d` bundle staging (`scripts/vita/stage_data.py`).
 - **Controls & Remapping (`Settings -> Controls`):**
   - Built-in Console Mode with PlayStation button prompts (`Cross`, `Circle`, `Square`, `Triangle`, `L`/`R`, `Rear L`/`Rear R`, `Touch L`/`Touch R`) and rumble disabled.
@@ -86,15 +86,17 @@ Stage `work/vita-stage/Data` and `work/vita-stage/typetrees` under `ux0:radical-
 
 ### Measuring Vita height fog
 
-Low samples one translucent layer and High samples three from the original 35 planes in rooms that use the `PEN_Cryo` material. More layers soften depth transitions and cost more to render. Each setting preserves full-stack opacity and approximates the lighting. Edges where a plane intersects scenery can still be visible.
+Low samples one translucent layer and High samples three from the original 19, 35 or 127 planes. Both settings preserve full-stack opacity and approximate the lighting. More layers soften depth transitions and cost more to render. Edges where a plane intersects scenery can still be visible.
+
+The Vita renderer uses private meshes for the game's managed height fog. For stacks baked into shared geometry, it reconstructs the local planes from the renderer bounds. VertexFog materials use a transparent approximation that omits scrolling noise. Low and High share the same single-pass haze in Arena and Sacrifice. Off disables both height fog and that haze. Scripted particles, mirror cameras and volumetric effects have separate controls in the game code.
 
 For benchmarking, `RADICAL_GAME_HEIGHT_FOG` overrides the saved `VitaFogQuality` for the run. Use 0 for off or 1 through 7 for an exact layer count. Omit the override to test a saved menu setting.
 
 With a test build and a configured Vita, use the same graphics settings and separate output folders for both runs.
 
 ```sh
-python -I tools/room_suite.py vita --cases pen-cryo --profile 0 --frames 350 --window 150-300 --shot-frame 320 --height-fog 0 --out work/fog-off
-python -I tools/room_suite.py vita --cases pen-cryo --profile 0 --frames 350 --window 150-300 --shot-frame 320 --height-fog 1 --out work/fog-one
+python -I tools/room_suite.py vita --cases pen-maint,pen-lower,pen-cryo --profile 0 --frames 350 --window 150-300 --shot-frame 320 --height-fog 0 --out work/fog-off
+python -I tools/room_suite.py vita --cases pen-maint,pen-lower,pen-cryo --profile 0 --frames 350 --window 150-300 --shot-frame 320 --height-fog 3 --out work/fog-high
 ```
 
-The early window avoids the wake-up cutscene. In each `pen-cryo/metrics.json`, check that `height_fog_split` matches across runs (0 for default, 1 for native). The suite verifies the Cryogenics room and active stack count. Compare the screenshots, FPS, display misses and draw counts as well. A log marker alone cannot show whether the fog contributed pixels.
+The opening room is Maintenance (Start). Check it and Lower Gallery separately from Cryogenics, which uses a different fog material. To check a statically batched stack, use `--cases lov-aula`. In each room’s `metrics.json`, check that `height_fog_split` matches across runs (0 for default, 1 for native). The suite verifies the room and active stack count. Compare the screenshots, FPS, display misses and draw counts as well. A log marker alone cannot show whether the fog contributed pixels.
