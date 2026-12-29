@@ -19,7 +19,7 @@ async function load(config, invoke) {
       .map(f => f.path.split('/').pop()),
     verifyResource: name => read('_framework/' + name),
     onStdout(text) {
-      if (text.startsWith('[')) line(text);
+      if (text.startsWith('[') || text.startsWith('ERROR')) line(text);
       const progress = text.match(/Recovering method (\d+) of (\d+)/);
       if (progress) step(Number(progress[1]) / Number(progress[2]), text);
       if (text.startsWith('[5/5]')) step(0.1, 'Translating managed code to C++');
