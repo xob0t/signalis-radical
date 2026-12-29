@@ -2,11 +2,21 @@
 
 Code-only port of SIGNALIS (rose-engine, Unity `2020.3.36f1` IL2CPP, Steam AppID `1262350`, build `20243420`) for [Radical](https://github.com/xob0t/radical), targeting **Windows x64** and **PS Vita (`SGNL00001`)**. Recovers IL from your own PC install via Rewind, applies offline repair and compatibility passes, compiles to C++ via Radical's `dn2cpp` AOT pipeline, and loads the original Unity data (`SIGNALIS_Data/data.unity3d`). No game, Unity, or Sony binaries live in this repository.
 
-## Browser install check
+## Browser VPK builder
 
-Run `python -I port.py web` with a Radical checkout providing `web_site` API 1. Serve the generated `work/web-site` over localhost or HTTPS and choose the folder containing the game. The page checks the binary and metadata against the same build pins as the PC port. Files stay on the device. Use a fresh output directory when restaging.
+Open the [staged builder](#staging-the-builder) in desktop Chrome or Edge and choose your original Steam build `20243420` folder, containing `GameAssembly.dll` and `SIGNALIS_Data`. The browser checks the build, recovers and repairs the code, converts the assets and compiles the Vita executable locally. No PC preparation tools are required to use the site. Your files stay on your computer.
 
-VPK creation still uses the Vita build tools below. The browser checker has no Rewind, FMOD or bundle conversion adapter.
+Allow an hour or more and leave the tab open. A desktop with plenty of free memory is recommended. Save `SIGNALIS.vpk`, copy it to the Vita and install it with VitaShell. First launch compiles the shaders and requires `libshacccg.suprx`. Keep your VPK private.
+
+### Staging the builder
+
+For maintainers, the [builder workflow](.github/workflows/web-builder.yml) pins Radical, dn2cpp and Rewind. It publishes the .NET WebAssembly worker, generates the schemas and downloads the [compiler artifacts](web/aot-toolchain.json). Staging needs no game installation. Serve only `work/web-builder` over localhost or HTTPS. The separate `python -I port.py web` command stages a small install checker for development.
+
+To exercise the staged site in headless Edge with Playwright installed, pass the original game folder.
+
+```powershell
+python -I ../radical/tools/web-builder/check_web.py --site work/web-builder --game "$env:SIGNALIS_GAME" --channel msedge --timeout 14400
+```
 
 ## Status
 
@@ -65,7 +75,8 @@ Requires a sibling checkout of [xob0t/radical](https://github.com/xob0t/radical)
 ## PS Vita Build and Data Staging
 
 ```powershell
-# Stage compact data.unity3d bundle + pre-swizzled textures + schemas into work/vita-stage/
+# Export the audio metadata before staging the compact bundle, textures and schemas
+python -I tools/export_fmod.py
 python -I scripts/vita/stage_data.py
 
 # Build release VPK (exports app0:cg-jobs.bin for first-launch shader compilation via libshacccg.suprx,

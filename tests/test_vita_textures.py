@@ -39,6 +39,31 @@ def _make_rgba(w, h, n_colors):
     return arr
 
 
+class BundleTests(unittest.TestCase):
+    def test_unpack_uses_bounded_unityfs_slices(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        work = REPO / "work"
+        work.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=work) as temp:
+            folder = Path(temp)
+            source = folder / "data.unity3d"
+            data = b"A" * (1 << 20) + b"B"
+            source.write_bytes(data)
+            engine = stage_data.locate.radical(exe=False)
+            unityfs = stage_data._load_module(engine / "tools/recovered/unityfs.py", "test_unityfs")
+            with patch.object(unityfs, "UnityFS", autospec=True) as reader, \
+                    patch.object(stage_data, "_load_module", return_value=unityfs):
+                handle = reader.return_value.__enter__.return_value
+                entry = SimpleNamespace(path="globalgamemanagers", size=len(data))
+                handle.entries = [entry]
+                handle.read_slice.side_effect = lambda _, off, size: data[off:off + size]
+                out = stage_data.unpack_data_bundle(source, folder / "out", engine)
+                self.assertEqual((out / entry.path).read_bytes(), data)
+                self.assertEqual(handle.read_slice.call_count, 2)
+
+
 class VitaStagingOptions(unittest.TestCase):
     def test_staging_uses_verified_events_and_unpacked_bundle_digest(self):
         with tempfile.TemporaryDirectory() as tmp:

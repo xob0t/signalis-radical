@@ -4483,39 +4483,38 @@ static class BootFixes
                 m => m.Name == "HasRotationalSymmetry" && m.IsStatic && m.HasBody && m.Parameters.Count == 2);
             MethodDefinition rotCw = rou.Methods.FirstOrDefault(
                 m => m.Name == "RotateClockwise" && m.IsStatic && m.Parameters.Count == 2);
-            if (hrs != null && rotCw != null)
-            {
-                hrs.Body = new MethodBody(hrs) { InitLocals = true };
-                ILProcessor il = hrs.Body.GetILProcessor();
-                Instruction retTrue = il.Create(OpCodes.Ldc_I4_1);
-                // if (a == b) return true;
-                il.Emit(OpCodes.Ldarg_0);
-                il.Emit(OpCodes.Ldarg_1);
-                il.Emit(OpCodes.Beq, retTrue);
-                // if (RotateClockwise(a, 1) == b) return true;
-                il.Emit(OpCodes.Ldarg_0);
-                il.Emit(OpCodes.Ldc_I4_1);
-                il.Emit(OpCodes.Call, rotCw);
-                il.Emit(OpCodes.Ldarg_1);
-                il.Emit(OpCodes.Beq, retTrue);
-                // if (RotateClockwise(a, 2) == b) return true;
-                il.Emit(OpCodes.Ldarg_0);
-                il.Emit(OpCodes.Ldc_I4_2);
-                il.Emit(OpCodes.Call, rotCw);
-                il.Emit(OpCodes.Ldarg_1);
-                il.Emit(OpCodes.Beq, retTrue);
-                // return RotateClockwise(a, 3) == b;
-                il.Emit(OpCodes.Ldarg_0);
-                il.Emit(OpCodes.Ldc_I4_3);
-                il.Emit(OpCodes.Call, rotCw);
-                il.Emit(OpCodes.Ldarg_1);
-                il.Emit(OpCodes.Ceq);
-                il.Emit(OpCodes.Ret);
-                il.Append(retTrue);
-                il.Emit(OpCodes.Ret);
-                changed.Add(hrs);
-                n++;
-            }
+            if (hrs == null || rotCw == null)
+                throw new InvalidOperationException("Cannot install the tile rotation repair.");
+            hrs.Body = new MethodBody(hrs) { InitLocals = true };
+            ILProcessor il = hrs.Body.GetILProcessor();
+            Instruction retTrue = il.Create(OpCodes.Ldc_I4_1);
+            // if (a == b) return true;
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Ldarg_1);
+            il.Emit(OpCodes.Beq, retTrue);
+            // if (RotateClockwise(a, 1) == b) return true;
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Ldc_I4_1);
+            il.Emit(OpCodes.Call, rotCw);
+            il.Emit(OpCodes.Ldarg_1);
+            il.Emit(OpCodes.Beq, retTrue);
+            // if (RotateClockwise(a, 2) == b) return true;
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Ldc_I4_2);
+            il.Emit(OpCodes.Call, rotCw);
+            il.Emit(OpCodes.Ldarg_1);
+            il.Emit(OpCodes.Beq, retTrue);
+            // return RotateClockwise(a, 3) == b;
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Ldc_I4_3);
+            il.Emit(OpCodes.Call, rotCw);
+            il.Emit(OpCodes.Ldarg_1);
+            il.Emit(OpCodes.Ceq);
+            il.Emit(OpCodes.Ret);
+            il.Append(retTrue);
+            il.Emit(OpCodes.Ret);
+            changed.Add(hrs);
+            n++;
         }
 
         // 9. KolibriManager::Update(): replace 2 __native_0x180256030 (Mathf.Sin) sites on sanityOverride.{x,y}

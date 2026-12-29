@@ -1,0 +1,111 @@
+name: Browser VPK builder
+on:
+  pull_request:
+  push:
+    branches: [main]
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    env:
+      RADICAL_ROOT: ${{ github.workspace }}/radical
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: signalis-radical
+          fetch-depth: 0
+
+      - uses: actions/checkout@v4
+        with:
+          repository: xob0t/radical
+          ref: d92570964a20cc49bf1941ae1216df0f1be1d424
+          path: radical
+
+      - name: Checkout pinned dn2cpp + apply Radical patch
+        uses: actions/checkout@v4
+        with:
+          repository: takuma-komatsu/dn2cpp
+          ref: 8c1bb5ac8ea9f3ff2e1105a7b20361c97f513c78
+          path: dn2cpp
+
+      - name: Apply Radical dn2cpp patch
+        working-directory: dn2cpp
+        run: git apply ../radical/tools/dn2cpp-radical/dn2cpp-radical.patch
+
+      - name: Checkout pinned Rewind (MIT)
+        uses: actions/checkout@v4
+        with:
+          repository: xob0t/Rewind-IL2CPP-Decompiler
+          ref: e6a4a202be5cb9e6aa85f9f48481816a99f48c29
+          path: rewind
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Setup .NET 11 Preview SDK + wasm-tools
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '11.0.x'
+          dotnet-quality: 'preview'
+
+      - name: Install wasm-tools workload
+        run: dotnet workload install wasm-tools --skip-manifest-update || dotnet workload install wasm-tools
+
+      - name: Install staging dependencies and generate Unity schemas
+        working-directory: radical
+        run: |
+          python -m pip install UnityPy tpk-ar pillow numpy
+          python -I tools/typetrees/gen_schema.py 2020.3.36f1 2020.3.34f1
+
+      - name: Test install verification, VPK writing and public staging
+        working-directory: signalis-radical
+        run: |
+          python -I -B -m unittest discover -v -s tests -p test_web_site.py
+          node --check web/app.js
+          node --check web/compile.js
+          node --check web/assets.js
+          node --check tools/web-aot/signalis.mjs
+
+      - name: Publish the browser IL2CPP worker
+        working-directory: signalis-radical
+        run: |
+          dotnet publish tools/web-aot/SignalisWasm.csproj -c Release -o work/wasm \
+            -p:RadicalRoot="$RADICAL_ROOT" -p:Dn2CppRoot="$GITHUB_WORKSPACE/dn2cpp" \
+            -p:RewindRoot="$GITHUB_WORKSPACE/rewind"
+
+      - name: Download and verify the browser compiler
+        working-directory: signalis-radical
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag=$(jq -er .tag web/aot-toolchain.json)
+          gh release download "$tag" --repo xob0t/radical --dir work/toolchain \
+            -p llvm.wasm.gz -p headers.tar.gz -p sdk-3d.tar.gz -p vita-elf-create.wasm
+          bcl_tag=$(jq -er '.artifacts["bcl-win-11.tar.gz"].tag' web/aot-toolchain.json)
+          gh release download "$bcl_tag" --repo xob0t/radical --dir work/toolchain -p bcl-win-11.tar.gz
+          python -I scripts/vita/stage_web.py --toolchain work/toolchain --wasm work/wasm \
+            --signatures ../rewind/signatures/unity-2020.3.49f1-windows-x64.sig
+
+      - uses: actions/upload-pages-artifact@v3
+        if: github.event_name != 'pull_request' && github.event.repository.has_pages
+        with:
+          path: signalis-radical/work/web-builder
+
+  deploy:
+    needs: build
+    if: github.event_name != 'pull_request' && github.event.repository.has_pages
+    permissions:
+      pages: write
+      id-token: write
+    uses: xob0t/radical/.github/workflows/deploy-web-builder.yml@d92570964a20cc49bf1941ae1216df0f1be1d424

@@ -131,11 +131,9 @@ def unpack_data_bundle(bundle_path: Path, unpacked_dir: Path, radical: Path, *, 
                 rel = _safe_bundle_rel(entry.path)
                 dst = tmp_dir / rel
                 dst.parent.mkdir(parents=True, exist_ok=True)
-                with ufs.open_entry(entry) as src, open(dst, "wb") as out:
-                    while True:
-                        chunk = src.read(1 << 20)
-                        if not chunk:
-                            break
+                with dst.open("wb") as out:
+                    for offset in range(0, entry.size, 1 << 20):
+                        chunk = ufs.read_slice(entry, offset, 1 << 20)
                         out.write(chunk)
                         total_bytes += len(chunk)
                 count += 1

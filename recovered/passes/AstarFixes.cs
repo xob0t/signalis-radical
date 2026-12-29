@@ -5143,7 +5143,7 @@ static class AstarFixes
         var end = FindFieldRef(m, "System.Int32 Pathfinding.Funnel/PathPart::endIndex");
         var x = FindFieldRef(m, "System.Single UnityEngine.Vector3::x");
         var y = FindFieldRef(m, "System.Single UnityEngine.Vector3::y");
-        int init = -1, test = -1;
+        int init = -1, test = -1, compare = -1;
         for (int i = 1; i + 9 < ins.Count; i++)
         {
             if (ins[i].OpCode != OpCodes.Ldloca_S && ins[i].OpCode != OpCodes.Ldloca) continue;
@@ -5155,11 +5155,23 @@ static class AstarFixes
                 ins[i + 9].OpCode == OpCodes.Stfld && ins[i + 9].Operand == y)
                 init = i;
             var index = GetLdlocVar(m.Body, ins[i - 1]);
-            if (index != null && index.VariableType.MetadataType == MetadataType.Int32 &&
-                ins[i + 1].OpCode == OpCodes.Ldfld && ins[i + 1].Operand == x &&
-                ins[i + 2].OpCode == OpCodes.Clt &&
-                (ins[i + 3].OpCode == OpCodes.Brtrue || ins[i + 3].OpCode == OpCodes.Brtrue_S))
+            if (index == null || index.VariableType.MetadataType != MetadataType.Int32 ||
+                ins[i + 1].OpCode != OpCodes.Ldfld || ins[i + 1].Operand != x) continue;
+            // Some Rewind versions explicitly reinterpret the float's bits
+            // through a temporary. Both forms reduce to the integer field.
+            int cmp = i + 2;
+            var bits = GetStlocVar(m.Body, ins[cmp]);
+            if (bits != null && bits.VariableType.MetadataType == MetadataType.Single &&
+                (ins[cmp + 1].OpCode == OpCodes.Ldloca_S || ins[cmp + 1].OpCode == OpCodes.Ldloca) &&
+                ins[cmp + 1].Operand == bits && ins[cmp + 2].OpCode == OpCodes.Ldobj &&
+                ins[cmp + 2].Operand is TypeReference && ((TypeReference)ins[cmp + 2].Operand).MetadataType == MetadataType.Int32)
+                cmp += 3;
+            if (ins[cmp].OpCode == OpCodes.Clt &&
+                (ins[cmp + 1].OpCode == OpCodes.Brtrue || ins[cmp + 1].OpCode == OpCodes.Brtrue_S))
+            {
                 test = i;
+                compare = cmp;
+            }
         }
         if (init < 0 || test < init + 10 || ins[init].Operand != ins[test].Operand)
         {
@@ -5170,6 +5182,7 @@ static class AstarFixes
         ins[test].OpCode = OpCodes.Ldarga_S;
         ins[test].Operand = m.Parameters[1];
         ins[test + 1].Operand = end;
+        NopRange(ins, test + 2, compare);
         changed.Add(m);
         log.Add(Tag + " repaired Funnel::ConstructFunnelPortals integer loop bound");
         return 1;

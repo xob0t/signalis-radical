@@ -10,7 +10,8 @@ WORK = ROOT / "work"
 DEFAULT_OUT = WORK / "fmod" / "events.json"
 
 sys.path.insert(0, str(ROOT / "scripts"))
-import locate  # noqa: E402
+if sys.platform != "emscripten":
+    import locate  # noqa: E402
 
 # Pinned SIGNALIS Steam build 20243420 FMOD Studio 2.01.09 bank/project counts.
 EXPECTED_COUNTS = {

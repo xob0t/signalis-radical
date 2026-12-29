@@ -34,8 +34,6 @@ HERE = Path(__file__).resolve().parent
 REPO = HERE.parent
 sys.path.insert(0, str(REPO))
 sys.path.insert(0, str(REPO / "scripts"))
-import locate  # noqa: E402
-import port  # noqa: E402
 
 WHITE = (255, 255, 255, 255)
 BLACK = (0, 0, 0, 255)
@@ -293,6 +291,7 @@ def build_glyphs(data_dir: Path, out_dir: Path, *, pack_dir: Path | None = None,
     subst = None
     writer = None
     if pack_dir is not None:
+        import locate
         radical = locate.radical(needs=("texture_subst",), exe=False)
         subst_dir = str(radical / "tools" / "texture-subst")
         if subst_dir not in sys.path:
