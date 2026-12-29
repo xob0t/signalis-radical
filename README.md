@@ -2,6 +2,12 @@
 
 Code-only port of SIGNALIS (rose-engine, Unity `2020.3.36f1` IL2CPP, Steam AppID `1262350`, build `20243420`) for [Radical](https://github.com/xob0t/radical), targeting **Windows x64** and **PS Vita (`SGNL00001`)**. Recovers IL from your own PC install via Rewind, applies offline repair and compatibility passes, compiles to C++ via Radical's `dn2cpp` AOT pipeline, and loads the original Unity data (`SIGNALIS_Data/data.unity3d`). No game, Unity, or Sony binaries live in this repository.
 
+## Browser install check
+
+Run `python -I port.py web` with a Radical checkout providing `web_site` API 1. Serve the generated `work/web-site` over localhost or HTTPS and choose the folder containing the game. The page checks the binary and metadata against the same build pins as the PC port. Files stay on the device. Use a fresh output directory when restaging.
+
+VPK creation still uses the Vita build tools below. The browser checker has no Rewind, FMOD or bundle conversion adapter.
+
 ## Status
 
 Playable on **Windows x64 (`x64-dn2cpp`)** and **PS Vita (`SGNL00001`)** with full audio, custom FP16 Vita shaders, Vita controls/remapping, fast room loading, LiveArea packaging, and native trophies. See [docs/plan.md](docs/plan.md) for architecture and milestone details, and [docs/trophies.md](docs/trophies.md) for the PS Vita trophy set.
