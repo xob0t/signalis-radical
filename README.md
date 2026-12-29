@@ -18,7 +18,7 @@ Playable on **Windows x64 (`x64-dn2cpp`)** and **PS Vita (`SGNL00001`)** with fu
   - **Fitting:** `Pixel Perfect` (`640x360`), `Letterboxed` (`960x540`, default), and `Distorted` (`960x544`) with Sharp-Bilinear presentation (`CRT/Blur` custom Cg shader).
   - **3D Resolution:** `640x360` (default) or `960x544 (Native)`.
   - **FPS Cap:** `60 FPS` (default) or `30 FPS` via hardware V-Sync (`QualitySettings.vSyncCount`), persisted in `PlayerPrefs` (`VitaFpsCap`).
-  - **Fog Quality** controls height fog in supported rooms of the crashed Penrose. Choose `Off` (default), `Low`, `Medium`, or `High` under **Options → Graphics**. Changes preview immediately. Choose **Apply** to keep them. Fog quality and the FPS cap are saved independently.
+  - **Fog Quality** controls height fog in supported rooms of the crashed Penrose. Choose `Off` (default), `Low`, `Medium`, or `High`. Changes preview immediately. Choose **Apply** to keep them. Fog quality and the FPS cap are saved independently.
   - **Shaders & Textures:** 75 cleanroom FP16 PS Vita Cg shader sources (`recovered/cg/cg-programs.txt`) covering core 3D/Toon/TMP/post-processing/scene shaders, plus a pre-swizzled Vita texture substitution pack (`tools/build_vita_textures.py`) and compact `data.unity3d` bundle staging (`scripts/vita/stage_data.py`).
 - **Controls & Remapping (`Settings -> Controls`):**
   - Built-in Console Mode with PlayStation button prompts (`Cross`, `Circle`, `Square`, `Triangle`, `L`/`R`, `Rear L`/`Rear R`, `Touch L`/`Touch R`) and rumble disabled.
