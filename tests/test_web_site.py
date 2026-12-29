@@ -72,7 +72,8 @@ class SiteTests(unittest.TestCase):
             self.assertTrue(any(p.startswith("aot/compat/FmodCompat/") for p in paths))
             self.assertFalse(list(site.rglob("generated.cpp")))
             self.assertFalse(list(site.rglob("eboot.bin")))
-            for f in ("browser_build.js", "browser_compile.js", "aot_worker.js", "verify.js", "assets.js", "signalis.mjs", "py/builder.py"):
+            for f in ("browser_build.js", "browser_compile.js", "aot_worker.js", "verify.js", "assets.js", "signalis.mjs", "py/builder.py",
+                      "py/texture_fallback.py"):
                 self.assertTrue((web / f).is_file())
             (root / "sdk-3d.tar.gz").write_bytes(b"changed")
             with self.assertRaisesRegex(ValueError, "Wrong compiler"):

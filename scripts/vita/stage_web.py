@@ -31,7 +31,7 @@ PORT_PY = {
     "export_fmod.py": "tools/export_fmod.py",
 }
 RADICAL_PY = {
-    "texture_codecs.py": "tools/web-builder/texture_codecs.py",
+    "texture_fallback.py": "tools/texture-subst/texture_fallback.py",
     "subst.py": "tools/texture-subst/subst.py",
     "cg_jobs.py": "tools/web-builder/cg_jobs.py",
     "shader_catalog.py": "tools/shader_catalog.py",

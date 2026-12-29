@@ -8,8 +8,23 @@ OUT = Path("/out")
 
 
 def setup():
-    import texture_codecs
-    texture_codecs.install()
+    import sys
+    import types
+    from functools import partial
+    import radical_dxt
+    import texture_fallback as codecs
+
+    # Pyodide has no native extensions for these UnityPy imports.
+    for name, attrs in (
+        ("etcpak", {"compress_bc1": partial(codecs.compress_bc1, dxt=radical_dxt),
+                    "compress_bc3": partial(codecs.compress_bc3, dxt=radical_dxt)}),
+        ("texture2ddecoder", {"unpack_unity_crunch": codecs.unpack_unity_crunch}),
+        ("astc_encoder", {}),
+        ("fmod_toolkit", {}),
+    ):
+        module = types.ModuleType(name)
+        vars(module).update(attrs)
+        sys.modules.setdefault(name, module)
 
 
 def unpack(emit):
