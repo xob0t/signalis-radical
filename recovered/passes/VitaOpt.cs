@@ -3157,22 +3157,31 @@ static class VitaOpt
             il.InsertBefore(first, il.Create(OpCodes.Brfalse, first));
             il.InsertBefore(first, il.Create(OpCodes.Ldc_I4_0));
             il.InsertBefore(first, il.Create(OpCodes.Starg, setFog.Parameters[0]));
-            // Only the regular fog list passes fogEnabled directly. Imposters
-            // use its inverse and must keep their original SetActive call.
+            // The first list gets fogEnabled and its fallback list gets !fogEnabled.
+            // Leave the fallback visible unless its matching stack was replaced.
             var setters = setFog.Body.Instructions.Where(ins =>
-                ins.OpCode == OpCodes.Callvirt && ins.Previous.OpCode == OpCodes.Ldsfld &&
-                Convert.ToString(ins.Previous.Operand) == "System.Boolean FogMirrorManager::fogEnabled" &&
+                ins.OpCode == OpCodes.Callvirt &&
                 Convert.ToString(ins.Operand) == "System.Void UnityEngine.GameObject::SetActive(System.Boolean)").ToArray();
-            if (setters.Length != 1)
-                errors.Add(Tag + ": expected one regular fog activation in FogMirrorManager.setFog");
+            const string fogFlag = "System.Boolean FogMirrorManager::fogEnabled";
+            if (setters.Length != 2 || setters[0].Previous.OpCode != OpCodes.Ldsfld ||
+                Convert.ToString(setters[0].Previous.Operand) != fogFlag ||
+                setters[1].Previous.OpCode != OpCodes.Ceq ||
+                setters[1].Previous.Previous.OpCode != OpCodes.Ldc_I4_0 ||
+                setters[1].Previous.Previous.Previous.OpCode != OpCodes.Ldsfld ||
+                Convert.ToString(setters[1].Previous.Previous.Previous.Operand) != fogFlag)
+                errors.Add(Tag + ": expected regular and inverse fog activations in FogMirrorManager.setFog");
             else
             {
-                var setActive = (MethodReference)setters[0].Operand;
-                var hook = new MethodReference("SetHeightFogActive", module.TypeSystem.Void, isVita.DeclaringType);
-                hook.Parameters.Add(new ParameterDefinition(setActive.DeclaringType));
-                hook.Parameters.Add(new ParameterDefinition(module.TypeSystem.Boolean));
-                setters[0].OpCode = OpCodes.Call;
-                setters[0].Operand = hook;
+                for (int i = 0; i < setters.Length; ++i)
+                {
+                    var setActive = (MethodReference)setters[i].Operand;
+                    string name = i == 0 ? "SetHeightFogActive" : "SetFogImposterActive";
+                    var hook = new MethodReference(name, module.TypeSystem.Void, isVita.DeclaringType);
+                    hook.Parameters.Add(new ParameterDefinition(setActive.DeclaringType));
+                    hook.Parameters.Add(new ParameterDefinition(module.TypeSystem.Boolean));
+                    setters[i].OpCode = OpCodes.Call;
+                    setters[i].Operand = hook;
+                }
             }
             changed.Add(setFog);
             log.Add(Tag + " guarded FogMirrorManager::setFog(bool) to force false on Vita");

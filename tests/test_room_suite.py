@@ -340,6 +340,15 @@ class CaseTableTests(unittest.TestCase):
 
 
 class VitaHeightFogTests(unittest.TestCase):
+    def test_lower_deck_is_opt_in_and_targets_the_starting_room(self):
+        extra = room_suite.VITA_FOG_CASES
+        self.assertEqual(room_suite.select_cases(extra_cases=extra), list(room_suite.CASES))
+        selected = room_suite.select_cases(["pen-maint,pen-lower"], extra_cases=extra)
+        self.assertEqual([c.bench_env()["RADICAL_GAME_BENCH_ROOM"] for c in selected],
+                         ["Maintenance", "Lower_Gallery"])
+        aula, = room_suite.select_cases(["lov-aula"], extra_cases=extra)
+        self.assertEqual(aula.bench_env()["RADICAL_GAME_BENCH_POS"], "-496,294,0")
+
     def test_cli_rejects_invalid_layers_and_pc_override(self):
         parser = room_suite.build_parser()
         for platform, layers in (("vita", "-1"), ("vita", "8"), ("vita", "1.5"), ("pc", "1")):
@@ -351,7 +360,17 @@ class VitaHeightFogTests(unittest.TestCase):
         marker = room + "I Debug    SIGNALIS_BENCH: height fog layers=7 active=1 split=0\n"
         inactive = marker.replace("active=1", "active=0")
         disabled = inactive.replace("layers=7", "layers=0").replace("split=0", "split=1")
+        maint = marker.replace("Cryogenics", "Maintenance (Start)").replace("layers=7", "layers=3")
+        lower = marker.replace("Cryogenics", "Lower Gallery").replace("layers=7", "layers=1")
         for case, layers, log, expected in (
+            ("lov-aula", 3, maint.replace("Maintenance (Start)", "Aula"), 0),
+            ("lov-aula", 3, inactive.replace("Cryogenics", "Aula").replace("layers=7", "layers=3"), 1),
+            ("pen-maint", 3, maint, 0),
+            ("pen-maint", 3, maint.replace("active=1", "active=0"), 1),
+            ("pen-maint", 3, maint.replace("Maintenance (Start)", "Cryogenics"), 1),
+            ("pen-lower", 1, lower, 0),
+            ("pen-lower", 1, lower.replace("active=1", "active=0"), 1),
+            ("pen-lower", 0, disabled.replace("Cryogenics", "Lower Gallery"), 0),
             ("pen-cryo", None, "", 0),
             ("pen-cryo", 0, disabled, 0),
             ("pen-cryo", 2, marker.replace("layers=7", "layers=2"), 0),

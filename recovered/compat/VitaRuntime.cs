@@ -663,7 +663,7 @@ namespace Signalis
         const string FogQualityPref = "VitaFogQuality";
         internal const int DefaultFogQuality = 1;
         static int s_ActiveFogQuality, s_SavedFogQuality;
-        static bool s_FogQualityLoaded;
+        static bool s_FogQualityLoaded, s_RoomFogEnabled;
         internal static bool FogQualityPreview { get { return s_ActiveFogQuality != s_SavedFogQuality; } }
 
         internal static int ActiveFogQuality
@@ -701,7 +701,9 @@ namespace Signalis
             if (!s_FogQualityLoaded) ReadSavedFogQuality();
             int previous = s_ActiveFogQuality;
             s_ActiveFogQuality = NormalizeFogQuality(quality);
-            Debug.Log("SIGNALIS_VITA: height fog quality=" + s_ActiveFogQuality + " layers=" + HeightFogLayers());
+            int layers = HeightFogLayers();
+            s_RoomFogEnabled = layers > 0;
+            Debug.Log("SIGNALIS_VITA: height fog quality=" + s_ActiveFogQuality + " layers=" + layers);
             // The manager owns the full list, including currently inactive
             // rooms. Revisit it on preview and discard, never per frame.
             if (previous != s_ActiveFogQuality && s_SetFogMethod != null)
@@ -746,7 +748,7 @@ namespace Signalis
             if (!IsVita()) { go.SetActive(active); return; }
             int layers = HeightFogLayers();
             bool show = false;
-            if (layers > 0 && go.name == "3pxHeightFog")
+            if (layers > 0 && (go.name == "3pxHeightFog" || go.name == "4pxHeightFog"))
             {
                 try
                 {
@@ -760,20 +762,204 @@ namespace Signalis
             go.SetActive(show);
         }
 
+        // The manager visits imposters after the regular fog list. A room
+        // can be inactive during this pass, so check the stack's own state.
+        public static void SetFogImposterActive(GameObject go, bool active)
+        {
+            if (IsVita() && active)
+            {
+                Transform parent = go.transform.parent;
+                Transform group = null;
+                string scene = go.scene.name;
+                if (parent != null)
+                {
+                    if ((scene == "DET_Detention" && go.name == "ImposterFog") ||
+                        ((scene == "ROT_Rotfront" || scene == "LAB_Labyrinth") &&
+                         go.name == "FogImposter" && parent.name == "Chunk"))
+                        group = parent;
+                    else if (scene == "BOS_Adler" && go.name == "Imposter")
+                    {
+                        if (parent.name == "Lighting Low") group = parent;
+                        else if (parent.name == "Arena_Darkness") group = parent.parent;
+                        else if (parent.name == "Lights" && parent.parent != null &&
+                                 parent.parent.name == "Arena_RES_Carpet") group = parent.parent.parent;
+                    }
+                    else if (scene == "LAB_Labyrinth" && go.name == "Square" &&
+                             parent.name == "Camera" && parent.parent != null && parent.parent.parent != null)
+                        group = parent.parent.parent.Find("Chunk");
+                }
+                Transform stack = group == null ? null : group.Find("3pxHeightFog");
+                if (stack != null && stack.gameObject.activeSelf && stack.GetComponent<HeightFog>() != null)
+                    active = false;
+            }
+            go.SetActive(active);
+        }
+
+        static float BatchedFogDepth(int planes)
+        {
+            return planes == 19 ? 12.585059f : 12.670325f;
+        }
+
+        static int BatchedFogPlanes(GameObject go, MeshRenderer renderer)
+        {
+            if (!renderer.isPartOfStaticBatch) return 0;
+            // The combined mesh is unreadable. Each renderer exposes the bounds
+            // of its own range. These stacks are axis-aligned after baking,
+            // so the two opposite corners also span the original local box.
+            Bounds bounds = renderer.bounds;
+            Transform tr = go.transform;
+            Vector3 a = tr.InverseTransformPoint(bounds.min);
+            Vector3 b = tr.InverseTransformPoint(bounds.max);
+            const float tolerance = 0.002f;
+            if (!(Math.Abs(Math.Abs(a.x) - 1f) < tolerance && Math.Abs(a.x + b.x) < tolerance &&
+                  Math.Abs(Math.Abs(a.y) - 1f) < tolerance && Math.Abs(a.y + b.y) < tolerance))
+                return 0;
+            float first = Math.Min(a.z, b.z);
+            float last = Math.Max(a.z, b.z);
+            if (Math.Abs(first - 0.662371f) < tolerance && Math.Abs(last - BatchedFogDepth(19)) < tolerance)
+                return 19;
+            if (Math.Abs(first - 0.362010f) < tolerance && Math.Abs(last - BatchedFogDepth(35)) < tolerance)
+                return 35;
+            return 0;
+        }
+
+        static void WriteBatchedFogPlane(int planes, int plane, int i, Vector3[] vertices,
+                                         Vector3[] directions, int[] triangles)
+        {
+            // Both source meshes start one step from the origin. Sample the
+            // original depth and preserve the winding of each UV-less quad.
+            float last = BatchedFogDepth(planes);
+            float z = (plane + 1) * last / planes;
+            int v = i * 4;
+            vertices[v]     = new Vector3( 1f, -1f, z);
+            vertices[v + 1] = new Vector3( 1f,  1f, z);
+            vertices[v + 2] = new Vector3(-1f,  1f, z);
+            vertices[v + 3] = new Vector3(-1f, -1f, z);
+            for (int k = 0; k < 4; ++k) directions[v + k] = Vector3.forward;
+            int t = i * 6;
+            triangles[t]     = v;
+            triangles[t + 1] = v + 1;
+            triangles[t + 2] = v + 2;
+            triangles[t + 3] = v;
+            triangles[t + 4] = v + 2;
+            triangles[t + 5] = v + 3;
+        }
+
+        static MeshRenderer CreateFogRenderer(GameObject go, MeshRenderer original, Mesh slices, Material tint)
+        {
+            // Keep the static renderer's submesh range and shared mesh intact.
+            var child = new GameObject("__SignalisHeightFog");
+            try
+            {
+                child.layer = go.layer;
+                Transform tr = child.transform;
+                tr.SetParent(go.transform, false);
+                tr.localPosition = Vector3.zero;
+                tr.localRotation = Quaternion.identity;
+                tr.localScale = new Vector3(1f, 1f, 1f);
+                child.AddComponent<MeshFilter>().sharedMesh = slices;
+                var renderer = child.AddComponent<MeshRenderer>();
+                renderer.sortingLayerID = original.sortingLayerID;
+                renderer.sortingOrder = original.sortingOrder;
+                renderer.shadowCastingMode = original.shadowCastingMode;
+                renderer.receiveShadows = original.receiveShadows;
+                renderer.sharedMaterial = tint;
+                return renderer;
+            }
+            catch
+            {
+                UnityEngine.Object.Destroy(child);
+                throw;
+            }
+        }
+
+        static bool FogMaterialSupported(Material fade, Texture albedo)
+        {
+            if (!fade.IsKeywordEnabled("_ALPHABLEND_ON") ||
+                fade.IsKeywordEnabled("_ALPHATEST_ON") || fade.IsKeywordEnabled("_ALPHAPREMULTIPLY_ON"))
+                return false;
+
+            string shaderName = fade.shader.name;
+            string materialName = fade.name;
+            if (shaderName == "Standard")
+            {
+                if (albedo == null)
+                    return materialName == "PEN_Cryo" || materialName == "FogTest2" || materialName == "MirrorFog";
+                // The white texel's alpha is 3/255. Opacity must come from _Color alone.
+                return (materialName == "FHF-Neutral" || materialName == "FHF-Penrose-LowerDeck" ||
+                        materialName == "FakeHeightFog-Airlock" || materialName == "FakeHeightFog-Blue" ||
+                        materialName == "FakeHeightFog-test 1") &&
+                       fade.IsKeywordEnabled("_SMOOTHNESS_TEXTURE_ALBEDO_CHANNEL_A") &&
+                       albedo.name == "WhitePixel01" && albedo.width == 1 && albedo.height == 1;
+            }
+
+            // These saved Fade keywords become effective after switching the private copy to Standard.
+            if (shaderName != "Shader Forge/VertexFog" || albedo == null ||
+                !fade.IsKeywordEnabled("_SMOOTHNESS_TEXTURE_ALBEDO_CHANNEL_A")) return false;
+            switch (materialName)
+            {
+                case "FHF-BIO":
+                    return albedo.name == "WhitePixel01" && albedo.width == 1 && albedo.height == 1;
+                case "LAB_lower_Fog":
+                    return albedo.name == "Noise1" && albedo.width == 256 && albedo.height == 256;
+                case "END_Penrose":
+                    return albedo.name == "sf_noise_clouds_01" && albedo.width == 1024 && albedo.height == 1024;
+                default:
+                    return false;
+            }
+        }
+
+        // Called only for a new owner after geometry validation. The caller must
+        // reject null before assigning a mesh or material to the renderer.
+        static Material CreateFogTint(Material fade)
+        {
+            if (fade.shader.name == "Standard") return new Material(fade);
+            Shader standard = Shader.Find("Standard");
+            if (standard == null) return null;
+            var tint = new Material(fade);
+            try
+            {
+                // VertexFog's compiled passes lack alpha blend variants. Retain
+                // the source's Fade state and tint but omit scrolling noise on
+                // these UV-less planes. Standard defaults to a white albedo.
+                tint.shader = standard;
+                tint.renderQueue = 3000;
+                tint.SetTexture("_MainTex", null);
+                if (tint.shader == standard && tint.IsKeywordEnabled("_ALPHABLEND_ON") &&
+                    tint.IsKeywordEnabled("_SMOOTHNESS_TEXTURE_ALBEDO_CHANNEL_A")) return tint;
+            }
+            catch
+            {
+                UnityEngine.Object.Destroy(tint);
+                throw;
+            }
+            UnityEngine.Object.Destroy(tint);
+            return null;
+        }
+
         static bool PrepareHeightFog(GameObject go, int layers)
         {
-            Transform group = go.transform.parent;
-            if (go.scene.name != "PEN_Wreck" || group == null ||
-                group.gameObject.name != "Lighting Crashed Adjusted") return false;
             var renderer = go.GetComponent<MeshRenderer>();
             var filter = go.GetComponent<MeshFilter>();
-            if (renderer == null || !renderer.enabled || renderer.isPartOfStaticBatch || filter == null)
-                return false;
+            if (renderer == null || filter == null) return false;
+            bool batched = renderer.isPartOfStaticBatch;
             var owner = go.GetComponent<HeightFog>();
-            if (owner != null)
+            if (owner == null)
             {
-                if (owner.slices == null || owner.tint == null ||
-                    filter.sharedMesh != owner.slices || renderer.sharedMaterial != owner.tint) return false;
+                if (!renderer.enabled) return false;
+            }
+            else
+            {
+                if (owner.slices == null || owner.tint == null) return false;
+                if (batched)
+                {
+                    if (renderer.enabled || owner.child == null || !owner.child.enabled ||
+                        filter.sharedMesh != owner.source || renderer.sharedMaterial != owner.fade ||
+                        owner.child.sharedMaterial != owner.tint ||
+                        owner.child.GetComponent<MeshFilter>().sharedMesh != owner.slices) return false;
+                }
+                else if (!renderer.enabled || filter.sharedMesh != owner.slices ||
+                         renderer.sharedMaterial != owner.tint) return false;
                 if (owner.layers == layers) return true;
             }
 
@@ -781,18 +967,31 @@ namespace Signalis
             // must not multiply the previous preview's opacity or scatter.
             Mesh source = owner == null ? filter.sharedMesh : owner.source;
             Material fade = owner == null ? renderer.sharedMaterial : owner.fade;
-            if (source == null || !source.isReadable || source.subMeshCount != 1 ||
-                fade == null || fade.name != "PEN_Cryo" || fade.shader == null ||
-                fade.shader.name != "Standard" || !fade.IsKeywordEnabled("_ALPHABLEND_ON") ||
-                fade.GetTexture("_MainTex") != null) return false;
+            if (source == null || fade == null || fade.shader == null ||
+                !FogMaterialSupported(fade, fade.GetTexture("_MainTex"))) return false;
             Color color = fade.GetColor("_Color");
             if (!(color.a > 0 && color.a < 1)) return false;
 
-            const int planes = 35;
-            Vector3[] positions = source.vertices, normals = source.normals;
-            int[] indices = source.triangles;
-            if (positions.Length != planes * 4 || normals.Length != positions.Length ||
-                indices.Length != planes * 6) return false;
+            int planes;
+            Vector3[] positions = null, normals = null;
+            int[] indices = null;
+            if (batched)
+            {
+                planes = owner == null ? BatchedFogPlanes(go, renderer) : owner.planes;
+                if (planes == 0) return false;
+            }
+            else
+            {
+                if (!source.isReadable || source.subMeshCount != 1) return false;
+                positions = source.vertices;
+                normals = source.normals;
+                indices = source.triangles;
+                planes = positions.Length / 4;
+                if ((planes != 19 && planes != 35 && planes != 127) ||
+                    positions.Length != planes * 4 || normals.Length != positions.Length ||
+                    indices.Length != planes * 6) return false;
+            }
+
             var vertices = new Vector3[layers * 4];
             var directions = new Vector3[vertices.Length];
             var triangles = new int[layers * 6];
@@ -800,6 +999,11 @@ namespace Signalis
             {
                 // Midpoints of equal ranges in the authored depth order.
                 int plane = (2 * i + 1) * planes / (2 * layers);
+                if (batched)
+                {
+                    WriteBatchedFogPlane(planes, plane, i, vertices, directions, triangles);
+                    continue;
+                }
                 int first = plane * 4;
                 for (int k = 0; k < 4; ++k)
                 {
@@ -827,11 +1031,14 @@ namespace Signalis
             color.b *= scatter;
             if (owner == null)
             {
+                Material tint = CreateFogTint(fade);
+                if (tint == null) return false;
                 owner = go.AddComponent<HeightFog>();
+                owner.planes = planes;
                 owner.source = source;
                 owner.fade = fade;
                 owner.slices = new Mesh();
-                owner.tint = new Material(fade);
+                owner.tint = tint;
             }
             else
             {
@@ -841,10 +1048,25 @@ namespace Signalis
             owner.slices.vertices = vertices;
             owner.slices.normals = directions;
             owner.slices.triangles = triangles;
-            owner.slices.bounds = source.bounds;
             owner.tint.SetColor("_Color", color);
-            filter.sharedMesh = owner.slices;
-            renderer.sharedMaterial = owner.tint;
+            if (batched)
+            {
+                // The combined mesh bounds are in world space and include
+                // unrelated geometry. Keep this renderer in its own local box.
+                float last = BatchedFogDepth(planes);
+                float first = last / planes;
+                owner.slices.bounds = new Bounds(new Vector3(0, 0, (first + last) * 0.5f),
+                                                 new Vector3(2, 2, last - first));
+                if (owner.child == null)
+                    owner.child = CreateFogRenderer(go, renderer, owner.slices, owner.tint);
+                renderer.enabled = false;
+            }
+            else
+            {
+                owner.slices.bounds = source.bounds;
+                filter.sharedMesh = owner.slices;
+                renderer.sharedMaterial = owner.tint;
+            }
             owner.layers = layers;
             return true;
         }
@@ -853,10 +1075,12 @@ namespace Signalis
         {
             public Mesh source, slices;
             public Material fade, tint;
-            public int layers;
+            public MeshRenderer child;
+            public int planes, layers;
 
             void OnDestroy()
             {
+                if (child != null) UnityEngine.Object.Destroy(child.gameObject);
                 if (slices != null) UnityEngine.Object.Destroy(slices);
                 if (tint != null) UnityEngine.Object.Destroy(tint);
             }
@@ -934,15 +1158,17 @@ namespace Signalis
             Component _lastRoom;
             FieldInfo _currentRoom;
             RoomAtmosphere _atmosphere;
+            bool _lastFogEnabled;
 
             void SyncAtmosphere()
             {
                 if (_roomCamera == null || _currentRoom == null) return;
                 Component room = _currentRoom.GetValue(null) as Component;
-                if (object.ReferenceEquals(room, _lastRoom)) return;
+                if (object.ReferenceEquals(room, _lastRoom) && _lastFogEnabled == s_RoomFogEnabled) return;
                 _lastRoom = room;
+                _lastFogEnabled = s_RoomFogEnabled;
                 if (_atmosphere != null) _atmosphere.enabled = false;
-                if (room == null) return;
+                if (room == null || !s_RoomFogEnabled) return;
 
                 // Both scenes have RenderSettings.fog off. Approximate the warm
                 // spot-lit mist only in the two verified room/scene pairs.

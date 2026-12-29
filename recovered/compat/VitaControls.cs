@@ -20,7 +20,7 @@ namespace Signalis
         const int DefaultVitaFitMode = 1; // 0 = Pixel Perfect (640x360), 1 = Letterboxed (960x540), 2 = Distorted (960x544)
         const int DefaultVitaRenderMode = 0; // 640x360
         const int DefaultVitaFpsCap = 0; // 0 = 60 FPS (vSyncCount=1), 1 = 30 FPS (vSyncCount=2)
-        const string FogQualityHint = "Penrose fog. More layers can lower FPS.";
+        const string FogQualityHint = "Height fog. More layers can lower FPS.";
         static readonly int[] FogQualityLayers = { 0, 1, 3 };
         static readonly string[] FogQualityLabels = { "Off", "Low", "High" };
 

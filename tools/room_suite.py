@@ -67,6 +67,7 @@ class BenchCase:
     menu: str | None = None
     tags: tuple[str, ...] = ()
     notes: str = ""
+    position: str | None = None
 
     @property
     def effective_room_env(self) -> str | None:
@@ -83,6 +84,8 @@ class BenchCase:
             env["RADICAL_GAME_BENCH_ROOM"] = room_val
         if self.menu:
             env["RADICAL_GAME_BENCH_MENU"] = self.menu
+        if self.position:
+            env["RADICAL_GAME_BENCH_POS"] = self.position
         return env
 
 
@@ -101,7 +104,7 @@ CASES: tuple[BenchCase, ...] = (
         room="Cryo",
         room_env="Cryo",
         tags=("core",),
-        notes="Opening cryo room, shadows/lighting",
+        notes="Cryogenics, shadows/lighting",
     ),
     BenchCase(
         name="med-mynah",
@@ -237,6 +240,15 @@ CASES: tuple[BenchCase, ...] = (
 
 CASES_BY_NAME: dict[str, BenchCase] = {c.name: c for c in CASES}
 
+# Opt in by name so the default cross-platform suite keeps its Unity reference set.
+VITA_FOG_CASES = (
+    BenchCase("pen-maint", "PEN_Wreck", room="Maintenance (Start)", room_env="Maintenance"),
+    BenchCase("pen-lower", "PEN_Wreck", room="Lower Gallery"),
+    # The camera target sits above one statically batched 19-plane stack.
+    BenchCase("lov-aula", "LOV_Reeducation", room="Aula", position="-496,294,0"),
+)
+FOG_ROOMS = {"pen-cryo": "Cryogenics", **{c.name: c.room for c in VITA_FOG_CASES}}
+
 
 def _split_csv_args(values: list[str] | None) -> list[str]:
     out: list[str] = []
@@ -251,16 +263,20 @@ def _split_csv_args(values: list[str] | None) -> list[str]:
 def select_cases(
     cases: list[str] | None = None,
     tags: list[str] | None = None,
+    *,
+    extra_cases: tuple[BenchCase, ...] = (),
 ) -> list[BenchCase]:
     """Select cases by explicit names and/or tags while preserving curated order."""
     wanted_names = _split_csv_args(cases)
     wanted_tags = _split_csv_args(tags)
 
-    unknown_names = [n for n in wanted_names if n not in CASES_BY_NAME]
+    available = CASES + extra_cases if wanted_names else CASES
+    names = {case.name for case in available}
+    unknown_names = [n for n in wanted_names if n not in names]
     if unknown_names:
         raise ValueError(
             f"Unknown case(s): {', '.join(unknown_names)}. "
-            f"Valid cases: {', '.join(c.name for c in CASES)}"
+            f"Valid cases: {', '.join(c.name for c in available)}"
         )
     unknown_tags = [t for t in wanted_tags if t not in VALID_TAGS]
     if unknown_tags:
@@ -269,7 +285,7 @@ def select_cases(
             f"Valid tags: {', '.join(sorted(VALID_TAGS))}"
         )
 
-    selected = list(CASES)
+    selected = list(available)
     if wanted_names:
         name_set = set(wanted_names)
         selected = [c for c in selected if c.name in name_set]
@@ -1232,20 +1248,21 @@ def _height_fog_metrics(run_dir: Path, case: BenchCase, requested: int) -> dict[
         return result
     layers, active, split = map(int, match.groups())
     result.update(height_fog_layers=layers, height_fog_active=active, height_fog_split=split)
+    expected_room = FOG_ROOMS.get(case.name)
     if layers != requested:
         result["height_fog_error"] = f"requested {requested} height fog layers, observed {layers}"
-    elif case.name == "pen-cryo" and (
+    elif expected_room and (
         text.count("SIGNALIS_BENCH: activated room ") != 1
-        or "SIGNALIS_BENCH: activated room 'Cryogenics' (RoomComp=True)" not in text
+        or f"SIGNALIS_BENCH: activated room '{expected_room}' (RoomComp=True)" not in text
     ):
-        result["height_fog_error"] = "expected exactly one room activation for Cryogenics"
-    elif (case.name == "pen-cryo" or requested == 0) and active != int(requested > 0):
+        result["height_fog_error"] = f"expected exactly one room activation for {expected_room}"
+    elif (expected_room or requested == 0) and active != int(requested > 0):
         result["height_fog_error"] = f"expected {int(requested > 0)} active height fog stacks, observed {active}"
     return result
 
 
 def cmd_vita(args: argparse.Namespace, raw_argv: list[str]) -> int:
-    selected = select_cases(args.cases, args.tag)
+    selected = select_cases(args.cases, args.tag, extra_cases=VITA_FOG_CASES)
     if not selected:
         print("No cases matched the selection.", file=sys.stderr)
         return 1
@@ -2098,7 +2115,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_vita.add_argument("--window", default=None, help="steady-state frames window FIRST-LAST (default: 300-700)")
     p_vita.add_argument("--profile", type=int, choices=(0, 1), default=1, help="RADICAL_PROFILE 1 or 0 (default: 1)")
     p_vita.add_argument("--height-fog", type=int, choices=range(8),
-                        help="override and verify height fog layers (0 disables fog, default: no override)")
+                        help="override and verify height fog layers (0 disables fog, default: no override). "
+                             "Use --cases pen-maint,pen-lower for the opening rooms or lov-aula for static batches.")
     p_vita.add_argument("--install-first", action="store_true", help="force full VPK install on the first case")
     p_vita.add_argument("--no-install", action="store_true", help="skip VPK deploy/verify on all cases")
     p_vita.add_argument("--host", default=None, help="Vita console address from Radical local config")
