@@ -160,7 +160,12 @@ namespace UnityEngine
         public override int GetHashCode() { return base.GetHashCode(); }
         public static void DontDestroyOnLoad(Object obj) { }
         public static Object lastDestroyed;
-        public static void Destroy(Object obj) { lastDestroyed = obj; }
+        public int destroyRequests;
+        public static void Destroy(Object obj)
+        {
+            lastDestroyed = obj;
+            if (obj != null) obj.destroyRequests++;
+        }
         public static void DestroyImmediate(Object obj) { }
         public static Object FindObjectOfType(Type type) { return null; }
         public static T[] FindObjectsOfType<T>() where T : Object { return new T[0]; }
@@ -1684,6 +1689,17 @@ static class CompatSmokeDriver
             apply(go, false);
             Assert(go.activeSelf && filter.sharedMesh == mesh && renderer.sharedMaterial == tint,
                    "repeat application reuses mesh and material");
+
+            // Invoke the callback directly. The stub does not simulate scene teardown or Awake.
+            const System.Reflection.BindingFlags hidden = System.Reflection.BindingFlags.NonPublic;
+            var ownerType = typeof(Signalis.VitaRuntime).GetNestedType("HeightFog", hidden);
+            var owner = go.GetComponent(ownerType);
+            Assert(owner != null && mesh.destroyRequests == 0 && tint.destroyRequests == 0,
+                   "height fog retains its resources while active");
+            ownerType.GetMethod("OnDestroy", hidden | System.Reflection.BindingFlags.Instance).Invoke(owner, null);
+            Assert(mesh.destroyRequests == 1 && tint.destroyRequests == 1 &&
+                   original.destroyRequests == 0 && fade.destroyRequests == 0,
+                   "height fog cleanup schedules only the private mesh and material for destruction");
 
             foreach (Action<GameObject> exclude in new Action<GameObject>[] {
                 g => g.name = "OtherFog",
