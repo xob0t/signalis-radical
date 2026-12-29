@@ -169,9 +169,9 @@ def launch(engine, game, frames, work, env):
 def hidden_audio(spec):
     if spec.startswith("wav:"):
         path = Path(spec[4:])
-        if path.is_absolute() and path.suffix.lower() == ".wav":
+        if path.is_absolute():
             path = path.resolve()
-            if path.is_relative_to(WORK.resolve()):
+            if path.suffix.lower() == ".wav" and path.is_relative_to(WORK.resolve()):
                 return f"wav:{path}"
     return "null"
 

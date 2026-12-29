@@ -265,8 +265,10 @@ class CaseTableTests(unittest.TestCase):
 
     def test_hidden_audio_for_port_and_room_suite(self):
         port = room_suite._load_port()
-        wav = f"wav:{port.WORK / 'mix.wav'}"
+        wav = f"wav:{port.WORK.resolve() / 'mix.wav'}"
         with patch.object(port, "launch") as launch:
+            port.run(None, None, 20, env={"RADICAL_AUDIO": "device"})
+            self.assertEqual(launch.call_args.args[-1]["RADICAL_AUDIO"], "null")
             for spec in ("device", "", "other", "wav:relative.wav", f"wav:{port.WORK / '../out.wav'}",
                          f"wav:{port.WORK / 'events.json'}", wav):
                 with self.subTest(spec=spec), patch.dict("os.environ", RADICAL_AUDIO=spec):
@@ -283,6 +285,18 @@ class CaseTableTests(unittest.TestCase):
                 env = launch.call_args.args[-1]
                 self.assertEqual(env["RADICAL_AUDIO"], "device")
                 self.assertEqual(env["RADICAL_WINDOW"], "normal")
+
+    def test_hidden_audio_checks_resolved_capture_extension(self):
+        port = room_suite._load_port()
+        with tempfile.TemporaryDirectory() as tmp, patch.object(port, "WORK", Path(tmp)):
+            target = Path(tmp) / "events.json"
+            target.touch()
+            alias = Path(tmp) / "capture.wav"
+            try:
+                alias.symlink_to(target)
+            except OSError as exc:
+                self.skipTest(str(exc))
+            self.assertEqual(port.hidden_audio(f"wav:{alias}"), "null")
 
     def test_pc_env_and_vita_cmd_builders(self):
         with tempfile.TemporaryDirectory() as tmp:
