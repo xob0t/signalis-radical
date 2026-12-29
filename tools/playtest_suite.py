@@ -653,6 +653,69 @@ def _verify_cryo_analog_and_door(
     return res
 
 
+TURN_RELEASE_FRAMES = (38, 69, 81, 98, 115, 131)
+
+
+def _build_cryo_turn_release_script() -> str:
+    sb = ScriptBuilder("Cryo: turn from down to right without a neutral frame, then release")
+    sb.hold_axis(40, 70, AXIS_LS_Y, 1.0)
+    sb.hold_axis(70, 82, AXIS_LS_X, 1.0)
+    sb.end(132)
+    return sb.render()
+
+
+def _verify_cryo_turn_release(
+    run_dir: pathlib.Path, log_text: str, state: StateTsvData, exit_code: int, check_cg: bool = True
+) -> OracleResult:
+    res = OracleResult(route="cryo_turn_release", passed=False)
+    if exit_code != 0:
+        res.failures.append(f"non-zero exit code: {exit_code}")
+    res.failures.extend(scan_log_for_fatals(log_text, check_cg=check_cg))
+
+    for frame, axis, value in ((40, AXIS_LS_Y, 1), (70, AXIS_LS_Y, 0),
+                               (70, AXIS_LS_X, 1), (82, AXIS_LS_X, 0)):
+        event = f"input-script frame {frame}: axis joystick1 {axis} {value}"
+        if not re.search(re.escape(event) + r"(?:\.0+)?(?:\s|$)", log_text):
+            res.failures.append(f"missing {event}")
+
+    positions = {}
+    peak_tilt = 0.0
+    for frame in TURN_RELEASE_FRAMES:
+        roots = [fields for kind, path, fields in state.details.get(frame, [])
+                 if kind == "go" and path.rsplit("/", 1)[-1] == "Character Root"]
+        if len(roots) != 1 or not all(math.isfinite(roots[0].get(k, math.nan))
+                                      for k in ("px", "py", "rx", "ry", "rz", "rw")):
+            res.failures.append(f"f{frame}: expected one complete Character Root transform")
+            continue
+        root = roots[0]
+        x, y, z, w = (root[k] for k in ("rx", "ry", "rz", "rw"))
+        norm_sq = x * x + y * y + z * z + w * w
+        if not math.isfinite(norm_sq) or norm_sq < 1e-12:
+            res.failures.append(f"f{frame}: invalid Character Root rotation")
+            continue
+        # The root's local +Y must stay aligned with world -Z through any yaw.
+        up_dot = -2 * (y * z + x * w) / norm_sq
+        tilt = math.degrees(math.acos(max(-1.0, min(1.0, up_dot))))
+        peak_tilt = max(peak_tilt, tilt)
+        positions[frame] = (root["px"], root["py"])
+
+    if len(positions) != len(TURN_RELEASE_FRAMES):
+        return res
+    down = positions[38][1] - positions[69][1]
+    right = positions[81][0] - positions[69][0]
+    # Allow 16 frames of deceleration before testing the game's 0.3-unit idle radius.
+    drift = max(math.dist(positions[98], positions[f]) for f in (115, 131))
+    if down <= 1.0 or right <= 0.2:
+        res.failures.append(f"expected down then right movement, got down={down:.3f} right={right:.3f}")
+    if drift > 0.3:
+        res.failures.append(f"sliding after release: f98-131 XY drift={drift:.4f} (limit 0.3)")
+    if peak_tilt > 0.1:
+        res.failures.append(f"Character Root tilted {peak_tilt:.4f} degrees (limit 0.1)")
+    res.notes.append(f"down={down:.3f} right={right:.3f} drift={drift:.5f} peak tilt={peak_tilt:.5f} deg")
+    res.passed = not res.failures
+    return res
+
+
 def _build_menus_and_graphics_modes_script() -> str:
     # ROT_Rotfront Metro: Start -> Pause -> Options -> Graphics (Fitting, 3D Resolution, FPS Cap)
     # -> cycle & preview -> Back (Circle) revert -> re-enter -> Apply -> Defaults -> Tab to Controls
@@ -852,6 +915,19 @@ ROUTES: Dict[str, RouteSpec] = {
         build_script=_build_cryo_analog_and_door_script,
         verify=_verify_cryo_analog_and_door,
     ),
+    "cryo_turn_release": RouteSpec(
+        name="cryo_turn_release",
+        description="Cryo - sudden turn, upright root and no sliding after stick release",
+        frames=133,
+        bench_scene="PEN_Wreck",
+        bench_room="Cryo",
+        bench_menu=None,
+        shots=(81, 131),
+        detail_frames=TURN_RELEASE_FRAMES,
+        extra_env={"RADICAL_FIXED_DT": "60", "RADICAL_FIXED_DT_AFTER_UPDATE": "1"},
+        build_script=_build_cryo_turn_release_script,
+        verify=_verify_cryo_turn_release,
+    ),
     "menus_and_graphics_modes": RouteSpec(
         name="menus_and_graphics_modes",
         description="Pause -> Options -> Graphics (Fitting, 3D Resolution, FPS Cap) & Controls (Rear Deadzone, Remap)",
@@ -1042,11 +1118,11 @@ def run_route(
             route=route,
             run_dir=run_dir,
             script_path=script_path,
-            radical_exe=pathlib.Path(args.radical_exe),
-            game_dir=pathlib.Path(args.game),
-            game_assembly=pathlib.Path(args.game_assembly),
-            schemas_dir=pathlib.Path(args.schemas),
-            fmod_events=pathlib.Path(args.fmod_events) if args.fmod_events else None,
+            radical_exe=pathlib.Path(args.radical_exe).resolve(),
+            game_dir=pathlib.Path(args.game).resolve(),
+            game_assembly=pathlib.Path(args.game_assembly).resolve(),
+            schemas_dir=pathlib.Path(args.schemas).resolve(),
+            fmod_events=pathlib.Path(args.fmod_events).resolve() if args.fmod_events else None,
         )
         if args.dry_run:
             return OracleResult(
@@ -1085,12 +1161,21 @@ def run_route(
                 passed=True,
                 notes=[f"[dry-run vita] script={script_path} cmd={' '.join(cmd)}"],
             )
+        # Vita run.py writes its artifacts under a timestamped child of --out.
+        previous = set(run_dir.glob("*-console"))
         t0 = time.time()
         with (run_dir / "console.log").open("wb") as fp:
             rc = subprocess.call(cmd, stdout=fp, stderr=subprocess.STDOUT, timeout=args.timeout)
         dt = time.time() - t0
+        fresh = set(run_dir.glob("*-console")) - previous
+        if len(fresh) != 1:
+            return OracleResult(route=route.name, passed=False,
+                                failures=[f"expected one new Vita capture, found {len(fresh)} (rc={rc})"])
+        run_dir = fresh.pop()
 
     log_text = _collect_log_text(run_dir)
+    if args.target == "vita":
+        log_text += "\n" + (run_dir.parent / "console.log").read_text(encoding="utf-8", errors="ignore")
     state = _collect_state_tsv(run_dir)
     result = route.verify(run_dir, log_text, state, rc, args.target == "vita")
     result.notes.append(f"elapsed={dt:.1f}s rc={rc}")
@@ -1155,7 +1240,7 @@ def run_self_test() -> int:
         if not cond:
             failures.append(msg)
 
-    # 1. Validate all 5 route scripts against runtime/input/script.cpp grammar
+    # 1. Validate all route scripts against runtime/input/script.cpp grammar
     for name, spec in ROUTES.items():
         script = spec.build_script()
         errs = validate_input_script(script)
@@ -1190,7 +1275,7 @@ def run_self_test() -> int:
         hits = scan_log_for_fatals(sample)
         check(len(hits) == 1, f"fatal pattern '{label}' did not trigger on synthetic log")
 
-    # 4. Synthetic end-to-end oracle verification (pass + regression catch) for all 5 routes
+    # 4. Synthetic end-to-end oracle verification (pass + regression catch) for all routes
     with tempfile.TemporaryDirectory(prefix="playtest_suite_selftest_") as td:
         tmp = pathlib.Path(td)
 
@@ -1227,7 +1312,8 @@ def run_self_test() -> int:
             for f, (x, y) in positions.items():
                 lines.append(f"STATE f={f} h={f:016x} n=5")
                 lines.append(
-                    f"DETAIL f={f} s=- go id=10 sub=0 px={x:.3f} py={y:.3f} pz=0 rx=0 ry=0 rz=0 rw=1 sx=1 sy=1 sz=1 path=Character Root"
+                    f"DETAIL f={f} s=- go id=10 sub=0 px={x:.3f} py={y:.3f} pz=0 "
+                    "rx=-0.707107 ry=0 rz=0 rw=0.707107 sx=1 sy=1 sz=1 path=Character Root"
                 )
             return parse_state_tsv("\n".join(lines))
 
@@ -1255,6 +1341,29 @@ def run_self_test() -> int:
         })
         r2_bad = ROUTES["cryo_analog_and_door"].verify(tmp, clean_log, st2_bad, 0, True)
         check(not r2_bad.passed and len(r2_bad.failures) >= 2, "r2 failed to catch inverted Y and blocked door")
+
+        turn = ROUTES["cryo_turn_release"]
+        turn_log = clean_log + (
+            "I input-script frame 40: axis joystick1 1 1.000\n"
+            "I input-script frame 70: axis joystick1 1 0.000\n"
+            "I input-script frame 70: axis joystick1 0 1.000\n"
+            "I input-script frame 82: axis joystick1 0 0.000\n"
+        )
+        walk = {38: (0, 0), 69: (0, -4), 81: (0.7, -5), 98: (1, -5), 115: (1, -5), 131: (1.01, -5)}
+        check(turn.verify(tmp, turn_log, cryo_state(walk), 0).passed, "turn rejected a clean stop")
+        no_release = turn_log.replace("frame 82:", "frame 83:")
+        check(not turn.verify(tmp, no_release, cryo_state(walk), 0).passed, "turn missed absent release")
+        for f in (115, 131):
+            slide = cryo_state({**walk, f: (1, -9)})
+            check(not turn.verify(tmp, turn_log, slide, 0).passed, f"turn missed sliding at f{f}")
+        tilted = cryo_state(walk)
+        tilted.details[81][0][2]["rx"] = -0.68
+        check(not turn.verify(tmp, turn_log, tilted, 0).passed, "turn missed a tilted root")
+        frozen = cryo_state(dict.fromkeys(walk, (0, 0)))
+        check(not turn.verify(tmp, turn_log, frozen, 0).passed, "turn accepted a frozen player")
+        missing = cryo_state(walk)
+        del missing.details[98]
+        check(not turn.verify(tmp, turn_log, missing, 0).passed, "turn accepted missing state")
 
         # Route 3: menus_and_graphics_modes
         d3 = tmp / "r3"
@@ -1318,22 +1427,25 @@ def run_self_test() -> int:
         check(pc_refused_exe, "build_pc_invocation must refuse retail SIGNALIS.exe")
 
         pc_cmd, pc_env = build_pc_invocation(
-            ROUTES["cryo_analog_and_door"], tmp, tmp / "in.txt",
+            turn, tmp, tmp / "in.txt",
             tmp / "radical.exe", game_dir, offline_dll, tmp / "schemas"
         )
         check(pc_env["RADICAL_WINDOW"] == "hidden" and pc_env["RADICAL_AUDIO"] == "null",
               "PC invocation must enforce hidden window and null audio")
-        check("--frames" in pc_cmd and str(ROUTES["cryo_analog_and_door"].frames) in pc_cmd,
+        check("--frames" in pc_cmd and str(turn.frames) in pc_cmd,
               "PC invocation must pass bounded --frames")
 
         vita_cmd = build_vita_invocation(
-            ROUTES["metro_combat_controls"], tmp / "in.txt",
+            turn, tmp / "in.txt",
             tmp / "run.py", tmp / "game.vpk", tmp / "out", host="192.0.2.1"
         )
         check("--screen" in vita_cmd and vita_cmd[vita_cmd.index("--screen") + 1] == "off",
               "Vita invocation must default to --screen off")
         check("--input" in vita_cmd and "--vpk" in vita_cmd and "--out" in vita_cmd,
               "Vita invocation must pass --input, --vpk, and --out")
+        for key, value in (("RADICAL_FIXED_DT", "60"), ("RADICAL_FIXED_DT_AFTER_UPDATE", "1")):
+            check(pc_env.get(key) == value and f"{key}={value}" in vita_cmd,
+                  f"turn requires {key}={value} on PC and Vita")
 
     if failures:
         print("SELF-TEST FAILED:")
@@ -1342,7 +1454,7 @@ def run_self_test() -> int:
         return 1
     print(f"SELF-TEST OK: {len(ROUTES)} routes validated against script.cpp grammar, "
           f"{len(FATAL_LOG_PATTERNS)} fatal oracle regexes verified, "
-          f"all 5 route oracles + PC/Vita safety guards passed.")
+          "all route oracles + PC/Vita safety guards passed.")
     return 0
 
 
@@ -1403,7 +1515,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             print(f"--target vita requires: {', '.join('--' + m.replace('_', '-') for m in missing)}", file=sys.stderr)
             return 2
 
-    out_root = pathlib.Path(args.out)
+    out_root = pathlib.Path(args.out).resolve()
     out_root.mkdir(parents=True, exist_ok=True)
     results: List[OracleResult] = []
     for name in selected_names:
