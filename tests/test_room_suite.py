@@ -232,6 +232,12 @@ class CaseTableTests(unittest.TestCase):
                 room_suite.main(args + ["200", "--capture-hz", "60", "--shot-frame", "199"])
             load.assert_not_called()
 
+    def test_invalid_pc_frame_limit_fails_before_room_setup(self):
+        with patch.object(room_suite, "_load_port") as load, redirect_stderr(io.StringIO()):
+            for frames in ("0", "2147483648"):
+                self.assertEqual(room_suite.main(["pc", "--frames", frames]), 2)
+            load.assert_not_called()
+
     def test_invalid_pc_capture_hz_fails_before_launch(self):
         port = room_suite._load_port()
         with patch.object(port, "launch") as launch, redirect_stderr(io.StringIO()):
@@ -243,25 +249,6 @@ class CaseTableTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     port.run(None, None, 100, capture_hz=hz)
             launch.assert_not_called()
-
-    def test_hidden_run_rejects_missing_or_stale_package_before_launch(self):
-        port = room_suite._load_port()
-        with (tempfile.TemporaryDirectory() as tmp, patch.object(port, "load_module") as load,
-              patch.object(port, "rewind_env"), patch.object(port, "PACKAGE", Path(tmp)),
-              patch.object(port.subprocess, "call") as call):
-            pipeline = load.return_value
-            pipeline.packs.load.return_value.digest = "pack"
-            pipeline.check_game.return_value.build = "build"
-            pipeline.sha256.return_value = "current"
-            info = {"pack_digest": "pack", "game_build": "build", "backend": "dn2cpp",
-                    "GameAssembly.dll": "stale"}
-            (Path(tmp) / "build-info.json").write_text(json.dumps(info))
-            with self.assertRaisesRegex(SystemExit, "build first"):
-                port.run(Path(tmp), Path(tmp), 20)
-            (Path(tmp) / "GameAssembly.dll").touch()
-            with self.assertRaisesRegex(SystemExit, "build again"):
-                port.run(Path(tmp), Path(tmp), 20)
-            call.assert_not_called()
 
     def test_hidden_audio_for_port_and_room_suite(self):
         port = room_suite._load_port()

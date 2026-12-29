@@ -1,6 +1,7 @@
 """Build and exercise the offline PC port using a verified local copy of SIGNALIS."""
 
 import argparse
+from functools import cache
 import hashlib
 import importlib.util
 import io
@@ -32,6 +33,15 @@ def load_module(name, path):
     spec = importlib.util.spec_from_file_location(name, path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
+    return module
+
+
+@cache
+def run_harness(engine):
+    path = engine / "tools/coverage/common.py"
+    module = load_module("radical_coverage", path) if path.is_file() else None
+    if not hasattr(module, "dn2cpp_command") or not hasattr(module, "verified_dn2cpp_assembly"):
+        sys.exit("Update Radical to a version with verified dn2cpp launch helpers in tools/coverage/common.py.")
     return module
 
 
@@ -146,51 +156,20 @@ def build(engine, game, stages):
 
 
 def verified_assembly(engine, game):
-    pipeline = load_module("recovered_build", engine / "tools/recovered/build.py")
-    pack = pipeline.packs.load(PACK, env=rewind_env(engine))
-    try:
-        checked = pipeline.check_game(game, pack)
-    except pipeline.Refused as err:
-        sys.exit(str(err))
-    dll = PACKAGE / "GameAssembly.dll"
-    info_path = PACKAGE / "build-info.json"
-    if not info_path.is_file() or not dll.is_file():
-        sys.exit("Run port.py build first")
-    info = json.loads(info_path.read_text(encoding="utf-8"))
-    if (
-        info["pack_digest"] != pack.digest
-        or info["game_build"] != checked.build
-        or info["backend"] != "dn2cpp"
-        or info[dll.name] != pipeline.sha256(dll)
-    ):
-        sys.exit("Game, offline pass or GameAssembly changed. Run port.py build again.")
-    return dll
+    return run_harness(engine).verified_dn2cpp_assembly(game, PACK, PACKAGE, pack_env=rewind_env(engine))
 
 
 def launch(engine, game, frames, work, env):
-    dll = verified_assembly(engine, game)
+    cmd = run_harness(engine).dn2cpp_command(
+        engine / "build/radical.exe", game, work, SCHEMAS, frames,
+        pack=PACK, package=PACKAGE, pack_env=rewind_env(engine),
+    )
     override = env.get("SIGNALIS_FMOD_EVENTS")
     # The suite passes resolved paths. Relative overrides run from the child's work directory.
     if not override or FMOD_EVENTS.resolve() in (Path(override).resolve(), (work / override).resolve()):
         env["SIGNALIS_FMOD_EVENTS"] = str(ensure_fmod_events(engine, game, launching=True))
     work.mkdir(parents=True, exist_ok=True)
-    return subprocess.call(
-        [
-            engine / "build/radical.exe",
-            "--game",
-            game,
-            "--game-assembly",
-            dll,
-            "--work",
-            work,
-            "--schemas",
-            SCHEMAS,
-            "--frames",
-            str(frames),
-        ],
-        env=env,
-        cwd=work,
-    )
+    return subprocess.call(cmd, env=env, cwd=work)
 
 
 def hidden_audio(spec):
@@ -198,17 +177,20 @@ def hidden_audio(spec):
         path = Path(spec[4:])
         if path.is_absolute():
             path = path.resolve()
-            if path.suffix.lower() == ".wav" and path.is_relative_to(WORK.resolve()):
+            if path.suffix.lower() == ".wav" and path.is_relative_to(WORK.resolve()) and not path.is_dir():
                 return f"wav:{path}"
     return "null"
 
 
 def run(engine, game, frames, *, work=WORK, env=None, capture_hz=None):
-    if frames < 1:
+    if type(frames) is not int or frames < 1:
         raise ValueError("a hidden run needs a positive frame count")
     if capture_hz is not None and (type(capture_hz) is not int or capture_hz <= 1):
         raise ValueError("capture_hz must be an integer greater than 1")
-    env = dict(os.environ if env is None else env)
+    # Windows treats mixed-case aliases as the same environment variable.
+    src = os.environ if env is None else env
+    controlled = ("RADICAL_WINDOW", "RADICAL_AUDIO", "RADICAL_FIXED_DT")
+    env = {k.upper() if k.upper() in controlled else k: v for k, v in src.items()}
     env["RADICAL_WINDOW"] = "hidden"
     env["RADICAL_AUDIO"] = hidden_audio(env.get("RADICAL_AUDIO", ""))
     # 1 selects the project's fixed timestep. Higher values match Unity's captureFramerate.
@@ -260,7 +242,8 @@ def main():
             sys.executable, "-I", engine / "tools/web-builder/stage_port.py",
             "--port", ROOT, "--out", out,
         ])
-    engine = locate.radical(needs=("pipeline",), exe=args.action != "build")
+    needs = ("pipeline",) if args.action == "build" else ("pipeline", "run_harness")
+    engine = locate.radical(needs=needs, exe=args.action != "build")
     game = (args.game or installed_game()).resolve()
     WORK.mkdir(exist_ok=True)
     if args.action == "run":
