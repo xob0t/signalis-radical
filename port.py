@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 from urllib.request import urlopen
 from zipfile import ZipFile
 
@@ -63,32 +64,54 @@ def rewind_env(engine=None):
     return env
 
 
-def ensure_fmod_events(engine, game):
+def ensure_fmod_events(engine, game, *, bundle_sha=None, launching=False):
     # Converter updates can add effects to a bank without changing the game build.
     exporter = ROOT / "tools" / "export_fmod.py"
     tools = engine / "tools" / "fmod"
     digest = hashlib.sha256()
     for source in (exporter, tools / "fmod_bank.py", tools / "fmod_rules.py"):
         digest.update(hashlib.sha256(source.read_bytes()).digest())
+
+    data = Path(game).resolve() / "SIGNALIS_Data"
+    bundle = data / "data.unity3d"
+    assets = bundle if bundle.is_file() else data / "resources.assets"
+    inputs = [assets, *sorted((data / "StreamingAssets").glob("*.bank"))]
+    digest.update(json.dumps([str(path) for path in inputs]).encode())
+    # Launches (including each room in a suite) can reuse a build's content
+    # check while the install, converter and file identities are unchanged.
+    stats = [(s.st_size, s.st_mtime_ns, s.st_ino) for s in map(Path.stat, inputs)]
+    quick = digest.copy()
+    quick.update(json.dumps(stats).encode())
     stamp = FMOD_EVENTS.with_suffix(".exporter.sha256")
-    fingerprint = digest.hexdigest()
-    if FMOD_EVENTS.is_file() and stamp.is_file() and stamp.read_text(encoding="ascii") == fingerprint:
+    previous = stamp.read_text(encoding="ascii").splitlines() if stamp.is_file() else []
+    cached = FMOD_EVENTS.is_file() and len(previous) == 2
+    if launching and cached and previous[0] == quick.hexdigest():
         return FMOD_EVENTS
-    env = dict(os.environ, RADICAL_ROOT=str(engine))
-    subprocess.run(
-        [
-            sys.executable,
-            "-I",
-            exporter,
-            "--game",
-            game,
-            "--out",
-            FMOD_EVENTS,
-        ],
-        env=env,
-        check=True,
-    )
-    stamp.write_text(fingerprint, encoding="ascii")
+
+    # Build and staging check content even after a timestamp-preserving copy.
+    # Staging has already hashed the bundle while validating its unpack cache.
+    for path in inputs:
+        if path == bundle and bundle_sha is not None:
+            digest.update(bytes.fromhex(bundle_sha))
+        else:
+            with path.open("rb") as stream:
+                digest.update(hashlib.file_digest(stream, "sha256").digest())
+
+    fingerprints = [quick.hexdigest(), digest.hexdigest()]
+    if cached and previous == fingerprints:
+        return FMOD_EVENTS
+    if not cached or previous[1] != fingerprints[1]:
+        FMOD_EVENTS.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=FMOD_EVENTS.parent) as tmp:
+            output = Path(tmp) / FMOD_EVENTS.name
+            subprocess.run(
+                [sys.executable, "-I", exporter, "--game", game, "--out", output],
+                env=dict(os.environ, RADICAL_ROOT=str(engine)),
+                check=True,
+            )
+            stamp.unlink(missing_ok=True)
+            output.replace(FMOD_EVENTS)
+    stamp.write_text("\n".join(fingerprints), encoding="ascii")
     return FMOD_EVENTS
 
 
@@ -146,6 +169,9 @@ def verified_assembly(engine, game):
 
 def launch(engine, game, frames, work, env):
     dll = verified_assembly(engine, game)
+    override = env.get("SIGNALIS_FMOD_EVENTS")
+    if not override or Path(override) == FMOD_EVENTS:
+        env["SIGNALIS_FMOD_EVENTS"] = str(ensure_fmod_events(engine, game, launching=True))
     work.mkdir(parents=True, exist_ok=True)
     return subprocess.call(
         [
@@ -176,8 +202,6 @@ def run(engine, game, frames, *, work=WORK, env=None, capture_hz=None):
     env.setdefault("RADICAL_AUDIO", "null")
     # 1 selects the project's fixed timestep. Higher values match Unity's captureFramerate.
     env["RADICAL_FIXED_DT"] = "1" if capture_hz is None else str(capture_hz)
-    if FMOD_EVENTS.is_file():
-        env.setdefault("SIGNALIS_FMOD_EVENTS", str(FMOD_EVENTS))
     return launch(engine, game, frames, work, env)
 
 
@@ -185,8 +209,7 @@ def play(engine, game, frames):
     # A manual session must never inherit a scripted route or a test data overlay.
     env = {k: v for k, v in os.environ.items() if not k.upper().startswith("RADICAL_")}
     env.update(RADICAL_WINDOW="normal", RADICAL_AUDIO="device")
-    if FMOD_EVENTS.is_file():
-        env["SIGNALIS_FMOD_EVENTS"] = str(FMOD_EVENTS)
+    env.pop("SIGNALIS_FMOD_EVENTS", None)
     return launch(engine, game, frames, WORK / "desktop", env)
 
 

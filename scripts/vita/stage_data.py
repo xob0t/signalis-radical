@@ -47,7 +47,6 @@ UNITY_VERSION = port.UNITY_VERSION
 UNPACKED_DEFAULT = port.WORK / "unpacked-data"
 TEXTURE_PACK_DEFAULT = port.WORK / "textures" / "pack"
 STAGE_DEFAULT = port.WORK / "vita-stage"
-FMOD_EVENTS = port.WORK / "fmod" / "events.json"
 UNPACK_STAMP = ".source-sha256"
 
 LOCK_NAME = "stage-signalis"
@@ -324,7 +323,7 @@ def collect_staged_files(
     pack_dir: Path | None,
     pack_info: dict | None,
     shader_catalog: Path | None,
-    fmod_events: Path | None,
+    fmod_events: Path,
     subst_mod,
     *,
     use_bundle: bool = True,
@@ -376,8 +375,7 @@ def collect_staged_files(
                 rel = "StreamingAssets/" + bank.relative_to(streaming).as_posix()
                 out.append((bank.resolve(strict=True), rel))
 
-    if fmod_events is not None and fmod_events.is_file():
-        out.append((fmod_events.resolve(strict=True), "StreamingAssets/events.json"))
+    out.append((fmod_events.resolve(strict=True), "StreamingAssets/events.json"))
 
     return out, skipped_bytes
 
@@ -548,7 +546,8 @@ def main(argv=None):
             dump_exe=a.dump,
         )
 
-        fmod_events = FMOD_EVENTS if FMOD_EVENTS.is_file() else None
+        bundle_sha = (unpacked_dir / UNPACK_STAMP).read_text(encoding="ascii").strip()
+        fmod_events = port.ensure_fmod_events(radical, game, bundle_sha=bundle_sha)
         data_entries, skipped_bytes = collect_staged_files(
             unpacked_dir,
             game_data,
