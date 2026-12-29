@@ -1,0 +1,28 @@
+<Project Sdk="Microsoft.NET.Sdk.WebAssembly">
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>dn2cpp</AssemblyName>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <WasmMainJSPath>signalis.mjs</WasmMainJSPath>
+    <RunAOTCompilation>false</RunAOTCompilation>
+    <!-- Large 3D games can exceed the stock 2 GiB heap during dn2cpp emission. -->
+    <WasmBuildNative>true</WasmBuildNative>
+    <EmccMaximumHeapSize>4294967296</EmccMaximumHeapSize>
+    <PublishTrimmed>false</PublishTrimmed>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <DefineConstants>$(DefineConstants);CECIL_0_11</DefineConstants>
+    <NoWarn>$(NoWarn);CS0168;CS0169;CS0219;CS0414;CS0618;CS0649;CS8632;CS8600;CS8601;CS8602;CS8603;CS8604;CS8618;CS8625;CA1416;SYSLIB0050</NoWarn>
+    <RadicalRoot Condition="'$(RadicalRoot)' == ''">$(MSBuildThisFileDirectory)..\..\..\radical</RadicalRoot>
+    <Dn2CppRoot Condition="'$(Dn2CppRoot)' == ''">$(RadicalRoot)\work\dn2cpp</Dn2CppRoot>
+    <DefineConstants>$(DefineConstants);REWIND_LINKED_IMPORTS</DefineConstants>
+  </PropertyGroup>
+
+  <Import Project="$(RadicalRoot)\tools\web-builder\aot\il2cpp\BrowserIl2Cpp.targets" />
+  <ItemGroup>
+    <Compile Include="..\..\recovered\passes\*.cs" />
+    <Compile Include="$(RadicalRoot)\tools\fmod\passes\FmodRedirect.cs" />
+  </ItemGroup>
+</Project>

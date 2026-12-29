@@ -25,6 +25,12 @@
       "asset": "sdk-3d.tar.gz",
       "size": 17954265,
       "sha256": "6e5ef43f2538c72a774bce72c6bb9ba144bb31d6faf23d7df55193148fd71108"
+    },
+    "bcl-win-11.tar.gz": {
+      "asset": "bcl-win-11.tar.gz",
+      "size": 29399986,
+      "sha256": "d8a8f555eecdbac59bb39dd5740573750b924af4ef06758d80163d2e84dc746a",
+      "tag": "aot-toolchain-v1"
     }
   }
 }

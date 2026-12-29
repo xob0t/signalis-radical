@@ -4,29 +4,18 @@ Code-only port of SIGNALIS (rose-engine, Unity `2020.3.36f1` IL2CPP, Steam AppID
 
 ## Browser VPK builder
 
-The builder takes a **private folder prepared on your PC**. It runs the ARM compiler and writes a self-contained `SIGNALIS.vpk` in desktop Chrome or Edge. The PC step handles Rewind, the offline compatibility passes, dn2cpp and the asset conversions. You need the PC tools from [Setup](#setup-and-windows-build), including `radical.exe` and `radical-dump.exe`. No VitaSDK, build host or console connection is required.
+Open the [staged builder](#staging-the-builder) in desktop Chrome or Edge and choose your original Steam build `20243420` folder, containing `GameAssembly.dll` and `SIGNALIS_Data`. The browser checks the build, recovers and repairs the code, converts the assets and compiles the Vita executable locally. No PC preparation tools are required to use the site. Your files stay on your computer.
 
-1. In this checkout, run `python -I port.py web --prepare`. Set `SIGNALIS_GAME` or use `--game <folder>` for a non-default Steam installation. Leave several GB free for intermediate files.
-2. Open the [builder](#staging-the-builder) in desktop Chrome or Edge. Choose `work/web-input`. Keep this folder private. It contains your game data and translated C++.
-3. Keep the tab open while it compiles. When prompted, save `SIGNALIS.vpk`. Install with VitaShell. The VPK includes the data, texture pack, audio banks, LiveArea, trophies and first-launch shader jobs. Install `libshacccg.suprx` before starting the game. The first launch compiles shaders and saves progress.
-
-Selecting an unprepared Steam installation checks the binary and metadata against the game pack. To stage just this small checker locally, run `python -I port.py web` and serve `work/web-site` over localhost or HTTPS.
+Allow an hour or more and leave the tab open. A desktop with plenty of free memory is recommended. Save `SIGNALIS.vpk`, copy it to the Vita and install it with VitaShell. First launch compiles the shaders and requires `libshacccg.suprx`. Keep your VPK private.
 
 ### Staging the builder
 
-Use the engine at [aot-toolchain-v3](https://github.com/xob0t/radical/tree/aot-toolchain-v3) for the PC step. Download the four compiler artifacts pinned in [web/aot-toolchain.json](web/aot-toolchain.json) and stage the site.
+For maintainers, the [builder workflow](.github/workflows/web-builder.yml) pins Radical, dn2cpp and Rewind. It publishes the .NET WebAssembly worker, generates the schemas and downloads the [compiler artifacts](web/aot-toolchain.json). Staging needs no game installation. Serve only `work/web-builder` over localhost or HTTPS. The separate `python -I port.py web` command stages a small install checker for development.
 
-```sh
-gh release download aot-toolchain-v3 -R xob0t/radical -D work/toolchain -p llvm.wasm.gz -p headers.tar.gz -p sdk-3d.tar.gz -p vita-elf-create.wasm
-python -I scripts/vita/stage_web.py --toolchain work/toolchain
-```
-
-Serve **only** `work/web-builder` over localhost or HTTPS. This directory contains the static builder and verified compiler downloads. Never serve `work/` or `work/web-input`.
-
-To test the whole flow headlessly with Playwright and Edge, run the following from the port checkout, adjusting the engine path as needed.
+To exercise the staged site in headless Edge with Playwright installed, pass the original game folder.
 
 ```powershell
-python -I ../radical/tools/web-builder/check_web.py --site work/web-builder --game work/web-input --channel msedge
+python -I ../radical/tools/web-builder/check_web.py --site work/web-builder --game "$env:SIGNALIS_GAME" --channel msedge --timeout 14400
 ```
 
 ## Status

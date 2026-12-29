@@ -33,15 +33,12 @@ import math
 import re
 import sys
 import time
-from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent
 sys.path.insert(0, str(REPO))
 sys.path.insert(0, str(REPO / "scripts"))
-import locate  # noqa: E402
-import port  # noqa: E402
 
 VITA_MAX_WORLD = 512
 VITA_MAX_UI = 1024
@@ -478,6 +475,8 @@ def plan_jobs(
 
 
 def data_files(data_dir: Path):
+    from concurrent.futures import ThreadPoolExecutor
+
     file_list = sorted(p for p in data_dir.iterdir() if p.is_file() and not p.name.startswith("."))
     with ThreadPoolExecutor(max_workers=6) as pool:
         digests = list(pool.map(file_sha256, file_list))
@@ -500,6 +499,8 @@ def build_pack(
     preswizzle_dxt: bool = True,
 ):
     """Builds the texture substitution pack from an unpacked Unity data directory."""
+    from concurrent.futures import ProcessPoolExecutor
+
     subst_dir = str(radical / "tools" / "texture-subst")
     if subst_dir not in sys.path:
         sys.path.insert(0, subst_dir)
@@ -600,6 +601,9 @@ def build_pack(
 
 
 def main(argv=None):
+    import locate
+    import port
+
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--data", type=Path, default=REPO / "work" / "unpacked-data",
                     help="unpacked SIGNALIS data directory (default: work/unpacked-data)")

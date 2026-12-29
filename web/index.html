@@ -2,7 +2,7 @@
 <html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; object-src 'none'; base-uri 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob: https://cdn.jsdelivr.net; worker-src 'self' blob: https://cdn.jsdelivr.net/pyodide/; connect-src 'self' https://cdn.jsdelivr.net; object-src 'none'; base-uri 'none'">
 <title>SIGNALIS for PS Vita</title>
 <link rel="stylesheet" href="style.css">
 <header>
@@ -38,13 +38,12 @@
   </article>
   <div class="guide">
     <section>
-      <h2>Prepare your copy on PC</h2>
-      <p>Use <span id="build"></span>. You can select your game folder here to check the version.</p>
-      <p>Follow the <a href="https://github.com/xob0t/signalis-radical#browser-vpk-builder">PC setup instructions</a>, then run <code>python -I port.py web --prepare</code> in the port checkout.</p>
+      <h2>Choose the game folder</h2>
+      <p>Use <span id="build"></span>. In Steam, choose Manage &rarr; Browse local files. Select the folder containing <code>GameAssembly.dll</code> and <code>SIGNALIS_Data</code>.</p>
     </section>
     <section>
       <h2>Build and install</h2>
-      <p>Choose <code>work/web-input</code> above. Keep this tab open while the browser compiles the Vita executable.</p>
+      <p>Keep this tab open. The browser converts the game and compiles the Vita executable locally. Allow an hour or more and close other large tabs.</p>
       <p>Save the VPK, copy it to your Vita and install it with VitaShell. First launch compiles shaders and requires <code>libshacccg.suprx</code>.</p>
     </section>
   </div>

@@ -1,5 +1,5 @@
 import { verifyInstall } from './verify.js';
-import { compile, readInputs, save } from './package.js';
+import { buildPackage, save } from './package.js';
 
 const el = Object.fromEntries([...document.querySelectorAll('[id]')].map(n => [n.id, n]));
 const input = el['dir-input'];
@@ -23,7 +23,7 @@ async function start() {
   if (!response.ok) throw new Error('Could not load the builder. Reload to try again.');
   const config = await response.json();
   el.build.textContent = config.game.builds.map(b => b.name).join(' or ');
-  show('Build your VPK', 'Choose the web-input folder prepared on your PC.');
+  show('Build your VPK', 'Choose your SIGNALIS game folder.');
   el.drop.disabled = false;
   el.drop.onclick = () => input.click();
   input.onchange = async () => {
@@ -34,19 +34,20 @@ async function start() {
     el.save.hidden = el.progress.hidden = el['log-box'].hidden = true;
     el.save.onclick = null;
     el.log.textContent = el.version.textContent = '';
+    let timer;
     try {
-      const files = new Map(selected.map(f => [f.webkitRelativePath.split('/').slice(1).join('/'), f]));
-      if (!files.has('signalis.json') && files.has(config.game.binary)) {
-        const {build} = await verifyInstall(config.game, selected, text => show('Checking install', text));
-        show('Game verified', build.name + ' matches. Run python -I port.py web --prepare and choose work/web-input.');
-        return;
-      }
-      const {entries, cpp, version, build} = await readInputs(files, config);
-      el.version.textContent = version;
-      show('Building SIGNALIS', build + '. Keep this tab open.');
-      report(0, 'Loading compiler');
+      const {files, build} = await verifyInstall(config.game, selected, text => show('Checking install', text));
+      el.version.textContent = config.version;
+      const startTime = Date.now();
+      const elapsed = () => {
+        const seconds = Math.floor((Date.now() - startTime) / 1000);
+        const time = Math.floor(seconds / 60) + 'm ' + (seconds % 60) + 's';
+        show('Building SIGNALIS', build.name + ' - ' + time + ' elapsed. Keep this tab open.');
+      };
+      elapsed();
+      timer = setInterval(elapsed, 1000);
       el['log-box'].hidden = false;
-      const exe = await compile(cpp, config, {
+      const {exe, entries} = await buildPackage(files, build, config, {
         onStep: report,
         onLine: line => { el.log.textContent += line + '\n'; },
       });
@@ -72,6 +73,7 @@ async function start() {
       el.progress.hidden = true;
       show('Build failed', error.message, true);
     } finally {
+      clearInterval(timer);
       el.drop.disabled = false;
     }
   };
