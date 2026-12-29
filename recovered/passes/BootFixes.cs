@@ -44,6 +44,8 @@ static class BootFixes
             n += RepairPatternCtors(module, changed, log, errors);
             n += RepairPuzzleReaders(module, changed, log, errors);
             n += RepairTimedTrail(module, changed, log, errors);
+            n += RepairInteractionIcon(module, changed, errors);
+            n += RepairTweenArguments(module, changed, errors);
             n += RepairMainMenuAndGameplayGaps(module, changed, log, errors);
         }
         else if (asm == "Assembly-CSharp-firstpass")
@@ -3757,6 +3759,186 @@ static class BootFixes
         return 1;
     }
 
+    // Rewind inferred stack addresses for three RGBA values at the shared cursor
+    // setter, and emitted two 16-byte Rect writes into a 12-byte Vector3.
+    static int RepairInteractionIcon(ModuleDefinition module, ISet<MethodDefinition> changed,
+                                     List<string> errors)
+    {
+        var type = module.GetType("InteractionTypeIcon");
+        var update = type == null ? null : type.Methods.SingleOrDefault(m => m.Name == "Update" && m.HasBody);
+        var clear = type == null ? null : type.Fields.SingleOrDefault(f => f.Name == "clear" && f.FieldType.FullName == "UnityEngine.Color");
+        if (update == null || clear == null || update.Body.Variables.Count < 48)
+        {
+            errors.Add(Tag + ": missing InteractionTypeIcon color state");
+            return 0;
+        }
+        var body = update.Body;
+        var code = body.Instructions;
+        var vars = body.Variables;
+        var sites = code.Where(i => i.OpCode == OpCodes.Ldstr && i.Operand as string == "__frame()")
+                        .Select(i => code.IndexOf(i)).ToArray();
+        var rects = code.Where(i => i.OpCode == OpCodes.Call &&
+            Convert.ToString(i.Operand) == "System.Void UnityEngine.Rect::.ctor(System.Single,System.Single,System.Single,System.Single)")
+                        .Select(i => code.IndexOf(i)).ToArray();
+        if (sites.Length != 3 || sites.Any(i => i < 4 || i + 3 >= code.Count || !IsFrameCall(code[i + 1]) ||
+            !IsLocalStore(code[i + 2]) || code[i + 2].Operand != vars[i == sites[1] ? 33 : 31]) ||
+            sites[2] + 11 >= code.Count || code[sites[0] + 3].Operand != code[sites[2] + 3] ||
+            code[sites[1] + 3].Operand != code[sites[2] + 8] || code[sites[1] - 3].Operand != vars[42] ||
+            code[sites[2] + 10].Operand != vars[33] ||
+            Convert.ToString(code[sites[2] + 11].Operand) != "System.Void UnityEngine.UI.Graphic::set_color(UnityEngine.Color)" ||
+            vars[42].VariableType.FullName != "UnityEngine.Color" ||
+            vars[31].VariableType.MetadataType != MetadataType.Int64 || vars[33].VariableType.MetadataType != MetadataType.Int64 ||
+            rects.Length != 2 || rects.Any(i => i < 5 || i + 8 >= code.Count || code[i - 5].Operand != vars[44] ||
+                code[i - 5].OpCode != OpCodes.Ldloca_S || code[i + 8].OpCode != OpCodes.Newobj ||
+                Convert.ToString(code[i + 8].Operand) != "System.Void UnityEngine.Color::.ctor(System.Single,System.Single,System.Single,System.Single)"))
+        {
+            errors.Add(Tag + ": unexpected InteractionTypeIcon.Update color flow");
+            return 0;
+        }
+
+        // The reverse and no-crosshair branches hide icon and dot respectively.
+        // The fade path has already computed dot.color in its typed temporary.
+        vars[31].VariableType = vars[33].VariableType = clear.FieldType;
+        foreach (int i in new[] { sites[0], sites[2] })
+        {
+            code[i].OpCode = OpCodes.Ldarg_0;
+            code[i].Operand = null;
+            code[i + 1].OpCode = OpCodes.Ldfld;
+            code[i + 1].Operand = clear;
+        }
+        code[sites[1]].OpCode = OpCodes.Ldloc;
+        code[sites[1]].Operand = vars[42];
+        ClearInstructions(body, sites[1] + 1, 1);
+        foreach (int i in rects)
+        {
+            // Feed the four existing float operands directly to the existing Color constructor.
+            ClearInstructions(body, i - 5, 1);
+            ClearInstructions(body, i, 8);
+        }
+        // The same inference reduced both the target and result of the six
+        // Event UI color fades to RGB, forcing every prompt's alpha to zero.
+        var fades = code.Where(i => i.OpCode == OpCodes.Call && Convert.ToString(i.Operand) ==
+            "UnityEngine.Color UnityEngine.Color::Lerp(UnityEngine.Color,UnityEngine.Color,System.Single)")
+            .Select(i => code.IndexOf(i)).Where(i => i > 2 && code[i - 2].Operand == vars[44]).ToArray();
+        if (fades.Length != 6 || fades.Any(i => i < 36 || i + 12 >= code.Count ||
+                code[i - 3].Operand != vars[42] || code[i + 1].Operand != vars[47] ||
+                code[i + 9].Operand != vars[44] || code[i + 11].Operand != vars[44] ||
+                Convert.ToString(code[i + 12].Operand) != "System.Void UnityEngine.UI.Graphic::set_color(UnityEngine.Color)") ||
+            fades.Take(3).Any(i => code[i - 10].Operand != vars[44]) ||
+            fades.Skip(3).Any(i => code[i - 30].Operand != vars[44] ||
+                code[i - 36].OpCode != OpCodes.Ldloc_S || code[i - 10].OpCode != OpCodes.Shr_Un ||
+                Convert.ToString(code[i - 8].Operand) != "System.Byte[] System.BitConverter::GetBytes(System.Int32)" ||
+                Convert.ToString(code[i - 6].Operand) != "System.Single System.BitConverter::ToSingle(System.Byte[],System.Int32)"))
+        {
+            errors.Add(Tag + ": unexpected InteractionTypeIcon.Update prompt fade");
+            return 0;
+        }
+
+        var targetColor = new VariableDefinition(clear.FieldType);
+        body.Variables.Add(targetColor);
+        var il = body.GetILProcessor();
+        for (int f = fades.Length - 1; f >= 0; --f)
+        {
+            int i = fades[f];
+            // Use the unmodified Color returned by Lerp when calling set_color.
+            ClearInstructions(body, i + 2, 8);
+            code[i + 11].Operand = vars[47];
+            code[i - 2].OpCode = OpCodes.Ldloc;
+            code[i - 2].Operand = targetColor;
+            int store = i - (f < 3 ? 10 : 30);
+            code[store].OpCode = OpCodes.Stloc;
+            code[store].Operand = targetColor;
+            if (f < 3)
+            {
+                // These prompts always fade to the serialized clear color.
+                ClearInstructions(body, store - 4, 4);
+                code[store - 2].OpCode = OpCodes.Ldarg_0;
+                code[store - 1].OpCode = OpCodes.Ldfld;
+                code[store - 1].Operand = clear;
+                continue;
+            }
+            // Other branches already selected clear or white. The low 32 bits
+            // of the final packed pair contain blue, the high 32 contain alpha.
+            // Mirror the decoder used by the source color immediately below.
+            var ctor = code[store - 1];
+            ctor.Operand = code[i - 5].Operand;
+            var pair = (VariableDefinition)code[i - 36].Operand;
+            var getBytes = (MethodReference)code[i - 8].Operand;
+            var toSingle = (MethodReference)code[i - 6].Operand;
+            il.InsertBefore(ctor, il.Create(OpCodes.Ldloc, pair));
+            il.InsertBefore(ctor, il.Create(OpCodes.Ldc_I4_S, (sbyte)32));
+            il.InsertBefore(ctor, il.Create(OpCodes.Shr_Un));
+            il.InsertBefore(ctor, il.Create(OpCodes.Conv_I4));
+            il.InsertBefore(ctor, il.Create(OpCodes.Call, getBytes));
+            il.InsertBefore(ctor, il.Create(OpCodes.Ldc_I4_0));
+            il.InsertBefore(ctor, il.Create(OpCodes.Call, toSingle));
+        }
+        ClearRewindNote(body);
+        Repairs.Cleanup.LongBranches(body);
+        changed.Add(update);
+        return 1;
+    }
+
+    // Recover the four scalar options whose default and boxed values were
+    // joined as raw pointers. Keep the original Contains tests and enum parsing.
+    static int RepairTweenArguments(ModuleDefinition module, ISet<MethodDefinition> changed,
+                                    List<string> errors)
+    {
+        var tween = module.GetType("DialogueriTween");
+        var defaults = tween == null ? null : tween.NestedTypes.SingleOrDefault(t => t.Name == "Defaults");
+        var method = tween == null ? null : tween.Methods.SingleOrDefault(m => m.Name == "RetrieveArgs" && m.HasBody);
+        if (defaults == null || method == null)
+        {
+            errors.Add(Tag + ": missing DialogueriTween argument reader");
+            return 0;
+        }
+        var body = method.Body;
+        Repairs.Cleanup.LongBranches(body);
+        var code = body.Instructions;
+        var il = body.GetILProcessor();
+        var get = code.Select(ins => ins.Operand as MethodReference).FirstOrDefault(m => m != null &&
+            m.FullName == "System.Object System.Collections.Hashtable::get_Item(System.Object)");
+        foreach (var option in new Dictionary<string, string> {
+            { "time", "time" }, { "delay", "delay" }, { "islocal", "isLocal" }, { "ignoretimescale", "useRealTime" }
+        })
+        {
+            var key = UniqueOrNull(code, ins => ins.OpCode == OpCodes.Ldstr && (string)ins.Operand == option.Key);
+            var field = tween.Fields.SingleOrDefault(f => f.Name == option.Value && !f.IsStatic);
+            var fallback = defaults.Fields.SingleOrDefault(f => f.Name == option.Value && f.IsStatic);
+            var store = UniqueOrNull(code, ins => ins.OpCode == OpCodes.Stfld && ins.Operand == field);
+            if (get == null || key == null || field == null || fallback == null || store == null ||
+                field.FieldType.FullName != fallback.FieldType.FullName ||
+                Convert.ToString(key.Next.Operand) != "System.Boolean System.Collections.Hashtable::Contains(System.Object)" ||
+                key.Next.Next.OpCode != OpCodes.Brtrue || code.IndexOf(store) <= code.IndexOf(key) ||
+                !code.Skip(code.IndexOf(key)).Take(code.IndexOf(store) - code.IndexOf(key))
+                    .Any(ins => ins.Operand as string == "__unboxed()"))
+            {
+                errors.Add(Tag + ": unexpected DialogueriTween option " + option.Key);
+                return 0;
+            }
+            var branch = key.Next.Next;
+            var start = code.IndexOf(branch);
+            ClearInstructions(body, start, code.IndexOf(store) - start);
+            var useDefault = il.Create(OpCodes.Ldsfld, fallback);
+            var assign = il.Create(OpCodes.Ldarg_0);
+            var value = new VariableDefinition(field.FieldType);
+            body.Variables.Add(value);
+            var save = il.Create(OpCodes.Stloc, value);
+            foreach (var ins in new[] {
+                il.Create(OpCodes.Brfalse, useDefault),
+                il.Create(OpCodes.Ldarg_0),
+                il.Create(OpCodes.Ldfld, tween.Fields.Single(f => f.Name == "tweenArguments")),
+                il.Create(OpCodes.Ldstr, option.Key),
+                il.Create(OpCodes.Callvirt, get),
+                il.Create(OpCodes.Unbox_Any, field.FieldType),
+                il.Create(OpCodes.Br, save),
+                useDefault, save, assign, il.Create(OpCodes.Ldloc, value)
+            }) il.InsertBefore(store, ins);
+        }
+        changed.Add(method);
+        return 1;
+    }
+
     static int RepairMainMenuAndGameplayGaps(ModuleDefinition module, ISet<MethodDefinition> changed,
                                              List<string> log, List<string> errors)
     {
@@ -4518,6 +4700,35 @@ static class BootFixes
                     Instruction.Create(OpCodes.Call, mathfAtan2)
                 }, changed, errors);
             }
+        }
+
+        // Launch inlines GenerateID. Both lost the character index to a native
+        // floor call. Range(int,int) already returns an integer, so keep the
+        // original exclusive upper bound and the existing conv.i4 and loop.
+        var tween = module.GetType("DialogueriTween");
+        var random = new TypeReference("UnityEngine", "Random", module, coreAsm);
+        var range = new MethodReference("Range", module.TypeSystem.Int32, random);
+        range.Parameters.Add(new ParameterDefinition(module.TypeSystem.Int32));
+        range.Parameters.Add(new ParameterDefinition(module.TypeSystem.Int32));
+        foreach (string name in new[] { "Launch", "GenerateID" })
+        {
+            var method = tween == null ? null : UniqueOrNull(tween.Methods, m => m.Name == name);
+            if (method == null || !method.HasBody || method.Body.Variables.Count < 4 ||
+                method.Body.Variables[2].VariableType.FullName != "System.Char[]" ||
+                method.Body.Variables[3].VariableType.MetadataType != MetadataType.Int32 ||
+                !method.Body.Instructions.Any(ins => ins.OpCode == OpCodes.Ldstr &&
+                    ((string)ins.Operand).Contains("Random.Range(0, (")))
+            {
+                errors.Add(Tag + ": expected DialogueriTween." + name + " random ID loop");
+                continue;
+            }
+            n += RepairNativeFloats(method, new[] { "0x180257770" }, 1, i => new[] {
+                Instruction.Create(OpCodes.Ldc_I4_0),
+                Instruction.Create(OpCodes.Ldloc_3), // alphabet length
+                Instruction.Create(OpCodes.Ldc_I4_1),
+                Instruction.Create(OpCodes.Sub),
+                Instruction.Create(OpCodes.Call, range)
+            }, changed, errors);
         }
 
         // 13. BlackSleekGuiSubs::onDialogueTextPhaseHandler(DialoguerTextData) (called via ObservationDialogue::Update -> Dialogue::StartDialogue):

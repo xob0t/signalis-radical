@@ -28,6 +28,37 @@ def dump(assembly, *methods):
 @unittest.skipUnless(DUMP.is_file() and (RECOVERED / "il/Assembly-CSharp.dll").is_file(),
                      "requires port.py build repair")
 class RepairedMethods(unittest.TestCase):
+    def test_dialogue_tween_retains_random_id_and_reads_typed_options(self):
+        for name in ("GenerateID", "Launch"):
+            body = dump("Assembly-CSharp", "DialogueriTween::" + name + "(")
+            self.assertNotIn("__Rewind::", body)
+            self.assertIn("UnityEngine.Random::Range(System.Int32,System.Int32)", body)
+            self.assertIn("ldelema System.Char", body)
+            self.assertIn("ldc.i4.s 15", body)
+        self.assertIn("AddComponent<DialogueriTween>", body)
+        args = dump("Assembly-CSharp", "DialogueriTween::RetrieveArgs()")
+        self.assertNotIn("__Rewind::Opaque", args)
+        for name, value in (("time", "Single"), ("delay", "Single"),
+                            ("isLocal", "Boolean"), ("useRealTime", "Boolean")):
+            self.assertIn(f"ldsfld System.{value} DialogueriTween/Defaults::{name}", args)
+            self.assertIn(f"stfld System.{value} DialogueriTween::{name}", args)
+        self.assertIn("DialogueriTween::GetEasingFunction()", args)
+
+    def test_interaction_icon_preserves_rgba_through_cursor_and_prompt_fades(self):
+        body = dump("Assembly-CSharp", "InteractionTypeIcon::Update()")
+        for invalid in ("__Rewind::", "UnityEngine.Rect::.ctor", "cpblk"):
+            self.assertNotIn(invalid, body)
+        for name, count in (("Graphic::set_color", 20), ("Color::Lerp", 11),
+                            ("Mathf::MoveTowards", 3), ("Image::set_sprite", 3)):
+            self.assertEqual(body.count(name + "("), count, name)
+        code = re.sub(r"\s+IL_\w+: ", " ", body).replace(" nop", "").replace("loc.s ", "loc ")
+        self.assertEqual(code.count("ldfld UnityEngine.Color InteractionTypeIcon::clear stloc V31"), 2)
+        self.assertIn("ldloc V42 stloc V33", code)
+        self.assertIn("ldloc V31 stloc V33 ldloc V32 ldloc V33 callvirt System.Void UnityEngine.UI.Graphic::set_color", code)
+        fades = re.findall(r"Color::Lerp\([^)]+\) stloc V47 ldloc V\d+ ldloc V47 "
+                           r"callvirt System.Void UnityEngine.UI.Graphic::set_color", code)
+        self.assertEqual(len(fades), 6)
+
     def test_rvo_bias_uses_both_desired_velocity_components(self):
         body = dump("AstarPathfindingProject", "Pathfinding.RVO.Sampled.Agent::CalculateVelocity(")
         code = re.sub(r"\s+IL_\w+: ", " ", body).replace(" nop", "")

@@ -716,6 +716,72 @@ def _verify_cryo_turn_release(
     return res
 
 
+def _build_cockpit_dialogue_script() -> str:
+    # The Flight Deck event starts on door traversal. Warping there skips its camera.
+    sb = ScriptBuilder("Forward Hall: enter Flight Deck, inspect the left controls and dismiss")
+    sb.axis(40, AXIS_LS_Y, 1.0)
+    sb.tap_button(83, BTN_CROSS)
+    sb.axis(100, AXIS_LS_Y, 0.0)
+    sb.tap_button(215, BTN_CROSS, hold=5)
+    sb.tap_button(315, BTN_CROSS, hold=5)
+    sb.axis(420, AXIS_LS_X, -0.8)
+    sb.axis(420, AXIS_LS_Y, 0.65)
+    sb.tap_button(455, BTN_CROSS)
+    sb.axis(460, AXIS_LS_X, 0.0)
+    sb.axis(460, AXIS_LS_Y, 0.0)
+    sb.tap_button(850, BTN_CROSS)
+    sb.end(950)
+    return sb.render()
+
+
+def _cockpit_panel(rgb: Any) -> str:
+    """Detect the dialogue borders, then look for text strokes inside them."""
+    h, w = rgb.shape[:2]
+    # Both 640-wide pixel-perfect and 960-wide fitted presentations cover this strip.
+    strip = rgb[:, w * 36 // 100:w * 64 // 100]
+    white = strip.min(axis=2) > 110
+    borders = np.flatnonzero(white.mean(axis=1) > 0.85)
+    borders = borders[borders >= h * 0.58]
+    if len(borders) < 2 or not h * 0.10 <= borders[-1] - borders[0] <= h * 0.24:
+        return "closed"
+    # Ignore border bloom and the bottom row with the advance prompt. A single
+    # icon or a bright rectangle should never count as a line of dialogue.
+    top, bottom = borders[0], borders[-1]
+    ink = strip[top + 5:bottom - 10].max(axis=2) > 100
+    starts = (ink[:, 1:] & ~ink[:, :-1]).sum(axis=1)
+    if (starts >= 6).sum() < 3 or ink.any(axis=0).sum() < w * 0.04:
+        return "blank"
+    return "text"
+
+
+def _verify_cockpit_dialogue(
+    run_dir: pathlib.Path, log_text: str, state: StateTsvData, exit_code: int, check_cg: bool = True
+) -> OracleResult:
+    res = OracleResult(route="cockpit_dialogue", passed=False)
+    if exit_code != 0:
+        res.failures.append(f"non-zero exit code: {exit_code}")
+    res.failures.extend(scan_log_for_fatals(log_text, check_cg=check_cg))
+    if np is None or Image is None:
+        res.failures.append("cockpit_dialogue requires NumPy and Pillow to verify visible text")
+        return res
+    for frame, expected in ((453, "closed"), (550, "text"), (810, "text"), (935, "closed")):
+        if state.find_position(frame, (r"/EventCameraCockpit$",)) is None:
+            res.failures.append(f"f{frame}: missing active cockpit camera")
+        shot = find_shot(run_dir, frame)
+        if shot is None or "-rt-" in shot.name:
+            res.failures.append(f"f{frame}: missing cockpit backbuffer")
+            continue
+        rgb = _load_rgb_array(shot)
+        panel = _cockpit_panel(rgb)
+        if panel != expected:
+            res.failures.append(f"f{frame}: cockpit panel {panel}, expected {expected}")
+        if expected == "closed" and (rgb.max(axis=2) > 60).mean() < 0.03:
+            res.failures.append(f"f{frame}: cockpit view is dark")
+        res.notes.append(f"f{frame}: cockpit panel {panel}")
+    res.passed = not res.failures
+    return res
+
+
 def _build_menus_and_graphics_modes_script() -> str:
     # ROT_Rotfront Metro: Start -> Pause -> Options -> Graphics (Fitting, 3D Resolution, FPS Cap)
     # -> cycle & preview -> Back (Circle) revert -> re-enter -> Apply -> Defaults -> Tab to Controls
@@ -927,6 +993,20 @@ ROUTES: Dict[str, RouteSpec] = {
         extra_env={"RADICAL_FIXED_DT": "60", "RADICAL_FIXED_DT_AFTER_UPDATE": "1"},
         build_script=_build_cryo_turn_release_script,
         verify=_verify_cryo_turn_release,
+    ),
+    "cockpit_dialogue": RouteSpec(
+        name="cockpit_dialogue",
+        description="Forward Hall to Flight Deck, read the controls dialogue and dismiss with Cross",
+        frames=951,
+        bench_scene="PEN_Wreck",
+        bench_room="Forward_Hall",
+        bench_menu=None,
+        shots=(453, 550, 810, 935),
+        detail_frames=(453, 550, 810, 935),
+        extra_env={"RADICAL_GAME_BENCH_POS": "607.2,-1426,0",
+                   "RADICAL_FIXED_DT": "60", "RADICAL_FIXED_DT_AFTER_UPDATE": "1"},
+        build_script=_build_cockpit_dialogue_script,
+        verify=_verify_cockpit_dialogue,
     ),
     "menus_and_graphics_modes": RouteSpec(
         name="menus_and_graphics_modes",
