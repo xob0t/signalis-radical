@@ -21,7 +21,8 @@ namespace Signalis
         const int DefaultVitaRenderMode = 0; // 640x360
         const int DefaultVitaFpsCap = 0; // 0 = 60 FPS (vSyncCount=1), 1 = 30 FPS (vSyncCount=2)
         const string FogQualityHint = "Penrose fog. More layers can lower FPS.";
-        static readonly string[] FogQualityLabels = { "Off", "Low", "Medium", "High" };
+        static readonly int[] FogQualityLayers = { 0, 1, 3 };
+        static readonly string[] FogQualityLabels = { "Off", "Low", "High" };
 
         static readonly string[] HiddenGraphicsRows =
         {
@@ -1285,7 +1286,7 @@ namespace Signalis
         }
 
         // Vita postfix for OptionsMenu::Defaults() before ApplySettings(): restores Vita's Fit=1,
-        // 3D Resolution=0 (640x360), FPS Cap=0 (60 FPS), Fog Quality=Off and Rear Touch Deadzone=15% defaults,
+        // 3D Resolution=0 (640x360), FPS Cap=0 (60 FPS), Fog Quality=Low and Rear Touch Deadzone=15% defaults,
         // keeps low-spec toggles disabled, and refreshes labels.
         public static void ApplyVitaDefaults(Component optionsMenu)
         {
@@ -1302,7 +1303,7 @@ namespace Signalis
                 ApplyScalingType(DefaultVitaFitMode);
                 ApplyRenderMode(DefaultVitaRenderMode);
                 VitaRuntime.ApplyFpsCap(DefaultVitaFpsCap);
-                VitaRuntime.ApplyFogQuality(0);
+                VitaRuntime.ApplyFogQuality(VitaRuntime.DefaultFogQuality);
                 VitaRuntime.ResetRearDeadzoneDefault(true);
                 VitaRuntime.ApplyLowSpecGameToggles();
                 UpdateVitaScale(optionsMenu);
@@ -1372,6 +1373,11 @@ namespace Signalis
             }
         }
 
+        static int FogQualityIndex
+        {
+            get { return Array.IndexOf(FogQualityLayers, VitaRuntime.ActiveFogQuality); }
+        }
+
         // Graphics/Reflections previews the lightweight height fog. Only Apply persists it.
         public static void CycleVitaFogQuality(Component optionsMenu, int delta)
         {
@@ -1379,9 +1385,9 @@ namespace Signalis
             EnsureOptionsLookups(optionsMenu.GetType());
             try
             {
-                int count = FogQualityLabels.Length;
-                int next = (VitaRuntime.ActiveFogQuality + count + delta % count) % count;
-                VitaRuntime.ApplyFogQuality(next);
+                int count = FogQualityLayers.Length;
+                int next = (FogQualityIndex + count + delta % count) % count;
+                VitaRuntime.ApplyFogQuality(FogQualityLayers[next]);
                 RefreshGraphicsPreview(optionsMenu, FogQualityHint);
             }
             catch (Exception ex)
@@ -1417,7 +1423,7 @@ namespace Signalis
                 if (s_OptFogTextField != null)
                     TrySetTmpText(s_OptFogTextField.GetValue(optionsMenu), FormatFpsCapLabel(VitaRuntime.ActiveFpsCap));
                 if (s_OptMirrorTextField != null)
-                    TrySetTmpText(s_OptMirrorTextField.GetValue(optionsMenu), FogQualityLabels[VitaRuntime.ActiveFogQuality]);
+                    TrySetTmpText(s_OptMirrorTextField.GetValue(optionsMenu), FogQualityLabels[FogQualityIndex]);
             }
             catch (Exception ex)
             {
@@ -1810,7 +1816,7 @@ namespace Signalis
         //   Row 0 (top):    Fitting (Pixel Perfect / Letterboxed / Distorted)
         //   Row 1 (second): 3D Resolution (repurposed Graphics/Scale: 640x360 / 960x544 (Native))
         //   Row 2 (third):  FPS Cap (repurposed Graphics/Fog: 60 FPS / 30 FPS via QualitySettings.vSyncCount)
-        //   Row 3 (fourth): Fog Quality (repurposed Graphics/Reflections: Off / Low / Medium / High)
+        //   Row 3 (fourth): Fog Quality (repurposed Graphics/Reflections: Off / Low / High)
         // plus FittingTester; hides the remaining 4 PC-only / Vita-disabled Graphics rows cleanly so D-pad/stick
         // navigation and Apply/Defaults/Back remain intact.
         static bool PatchGraphicsTab(Transform menuOptionsTr)

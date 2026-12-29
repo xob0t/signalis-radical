@@ -659,9 +659,9 @@ namespace Signalis
             s_CamMonitor = go.AddComponent<VitaCameraMonitor>();
         }
 
-        // Off, Low, Medium and High use zero through three slices. Keep this
-        // independent of the frame cap and of the stock volumetric fog flag.
+        // Saved values are layer counts. Keep High at 3 for existing saves.
         const string FogQualityPref = "VitaFogQuality";
+        internal const int DefaultFogQuality = 1;
         static int s_ActiveFogQuality, s_SavedFogQuality;
         static bool s_FogQualityLoaded;
         internal static bool FogQualityPreview { get { return s_ActiveFogQuality != s_SavedFogQuality; } }
@@ -677,7 +677,8 @@ namespace Signalis
 
         static int NormalizeFogQuality(int quality)
         {
-            return quality >= 0 && quality <= 3 ? quality : 0;
+            // Retired Medium (2) and invalid preferences fall back to Low.
+            return quality == 0 || quality == 3 ? quality : DefaultFogQuality;
         }
 
         internal static void LoadAndApplyFogQuality()
@@ -689,8 +690,8 @@ namespace Signalis
 
         static void ReadSavedFogQuality()
         {
-            try { s_SavedFogQuality = NormalizeFogQuality(PlayerPrefs.GetInt(FogQualityPref, 0)); }
-            catch { s_SavedFogQuality = 0; }
+            try { s_SavedFogQuality = NormalizeFogQuality(PlayerPrefs.GetInt(FogQualityPref, DefaultFogQuality)); }
+            catch { s_SavedFogQuality = DefaultFogQuality; }
             s_FogQualityLoaded = true;
         }
 

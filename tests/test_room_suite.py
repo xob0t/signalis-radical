@@ -354,6 +354,7 @@ class VitaHeightFogTests(unittest.TestCase):
         for case, layers, log, expected in (
             ("pen-cryo", None, "", 0),
             ("pen-cryo", 0, disabled, 0),
+            ("pen-cryo", 2, marker.replace("layers=7", "layers=2"), 0),
             ("pen-cryo", 7, marker, 0),
             ("rot-metro", 7, inactive, 0),
             ("pen-cryo", 7, "", 1),
