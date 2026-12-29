@@ -1,5 +1,6 @@
 """Unit tests for SIGNALIS Stage 4 FMOD Studio 2.01.09 export, compat glue, and Cecil repair pass."""
 
+import hashlib
 import importlib.util
 import json
 import os
@@ -2524,35 +2525,135 @@ static class PassDryRunDriver
 """
 
 
-class FmodExportAndGlueTests(unittest.TestCase):
-    def test_refresh_cached_events_when_converter_changes(self):
+class FmodCacheTests(unittest.TestCase):
+    def setUp(self):
         spec = importlib.util.spec_from_file_location("port", ROOT / "port.py")
-        port = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(port)
-        with tempfile.TemporaryDirectory() as tmp:
-            engine = Path(tmp)
-            tools = engine / "tools" / "fmod"
-            tools.mkdir(parents=True)
-            reader = tools / "fmod_bank.py"
-            rules = tools / "fmod_rules.py"
-            reader.write_text("reader")
-            rules.write_text("rules")
-            port.FMOD_EVENTS = engine / "events.json"
-            port.FMOD_EVENTS.write_text("{}")
-            with mock.patch.object(port.subprocess, "run") as export:
-                port.ensure_fmod_events(engine, engine)
-                port.ensure_fmod_events(engine, engine)
-                self.assertEqual(export.call_count, 1)
-                rules.write_text("new bus effects")
-                export.side_effect = subprocess.CalledProcessError(1, "export")
-                with self.assertRaises(subprocess.CalledProcessError):
-                    port.ensure_fmod_events(engine, engine)
-                export.side_effect = None
-                port.ensure_fmod_events(engine, engine)
-                self.assertEqual(export.call_count, 3)
-                reader.write_text("new reader")
-                port.ensure_fmod_events(engine, engine)
-                self.assertEqual(export.call_count, 4)
+        self.port = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.port)
+        self.engine = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.tools = self.engine / "tools/fmod"
+        self.tools.mkdir(parents=True)
+        (self.tools / "fmod_bank.py").write_text("reader")
+        (self.tools / "fmod_rules.py").write_text("rules")
+        self.port.WORK = self.engine / "work"
+        self.port.FMOD_EVENTS = self.port.WORK / "fmod/events.json"
+        self.game = self.engine / "game"
+        self.data = self.game / "SIGNALIS_Data"
+        self.banks = self.data / "StreamingAssets"
+        self.banks.mkdir(parents=True)
+        self.bundle = self.data / "data.unity3d"
+        self.bundle.write_bytes(b"bundle")
+        self.bank = self.banks / "UI.bank"
+        self.bank.write_bytes(b"A")
+        self.export = self.enterContext(mock.patch.object(subprocess, "run", side_effect=self.fake_export))
+
+    def fake_export(self, args, **kwargs):
+        game = args[args.index("--game") + 1]
+        output = args[args.index("--out") + 1]
+        output.write_bytes((game / "SIGNALIS_Data/StreamingAssets/UI.bank").read_bytes())
+
+    def ensure(self, **kwargs):
+        return self.port.ensure_fmod_events(self.engine, self.game, **kwargs)
+
+    def test_refresh_cached_events_when_converter_changes(self):
+        events = self.ensure()
+        (self.tools / "fmod_rules.py").write_text("new bus effects")
+        self.ensure()
+        (self.tools / "fmod_bank.py").write_text("new reader")
+        self.ensure()
+        events.unlink()
+        self.ensure()
+        self.assertEqual(self.export.call_count, 4)
+
+    def test_stream_threshold_invalidates_launch_cache(self):
+        with mock.patch.dict(os.environ, RADICAL_FMOD_STREAM_MIN="10"):
+            self.ensure()
+            os.environ["RADICAL_FMOD_STREAM_MIN"] = "20"
+            self.ensure(launching=True)
+        self.assertEqual(self.export.call_count, 2)
+
+    def test_legacy_stamp_and_metadata_only_changes(self):
+        events = self.ensure()
+        events.with_suffix(".exporter.sha256").write_text("old-stamp")
+        self.ensure(launching=True)
+        os.utime(self.bank, (1_700_000_000, 1_700_000_000))
+        self.ensure(launching=True)
+        with mock.patch.object(hashlib, "file_digest", side_effect=AssertionError):
+            self.ensure(launching=True)
+        self.assertEqual(self.export.call_count, 2)
+
+    def test_bank_inventory_content_and_install_identity(self):
+        self.assertEqual(self.ensure().read_bytes(), b"A")
+        (self.banks / "unrelated.txt").touch()
+        self.ensure()
+        self.assertEqual(self.export.call_count, 1)
+        stat = self.bank.stat()
+        self.bank.write_bytes(b"B")
+        os.utime(self.bank, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+        self.assertEqual(self.ensure().read_bytes(), b"B")
+        strings = self.banks / "Master.strings.bank"
+        strings.touch()
+        self.ensure()
+        strings.unlink()
+        self.ensure()
+        self.assertEqual(self.export.call_count, 4)
+        other = self.engine / "other"
+        shutil.copytree(self.game, other)
+        self.port.ensure_fmod_events(self.engine, other)
+        self.assertEqual(self.export.call_count, 5)
+
+    def test_stage_reuses_bundle_digest_and_tracks_loose_fallback(self):
+        self.ensure()
+        sha = hashlib.sha256(self.bundle.read_bytes()).hexdigest()
+        with mock.patch.object(hashlib, "file_digest", wraps=hashlib.file_digest) as hashed:
+            self.ensure(bundle_sha=sha)
+            self.assertEqual([c.args[0].name for c in hashed.call_args_list], [str(self.bank)])
+        self.assertEqual(self.export.call_count, 1)
+        self.bundle.write_bytes(b"new bundle")
+        self.ensure(bundle_sha=hashlib.sha256(self.bundle.read_bytes()).hexdigest())
+        loose = self.data / "resources.assets"
+        self.bundle.rename(loose)
+        self.ensure()
+        loose.write_bytes(b"new resources")
+        self.ensure()
+        self.assertEqual(self.export.call_count, 4)
+
+    def test_failed_export_cannot_publish_partial_output_or_stamp(self):
+        events = self.ensure()
+        self.bank.write_bytes(b"A2")
+
+        def fail(args, **kwargs):
+            self.fake_export(args, **kwargs)
+            raise subprocess.CalledProcessError(1, "export")
+
+        self.export.side_effect = fail
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.ensure()
+        self.assertEqual(events.read_bytes(), b"A")
+        self.export.side_effect = self.fake_export
+        self.assertEqual(self.ensure().read_bytes(), b"A2")
+        self.assertEqual(self.export.call_count, 3)
+
+    def test_launch_rechecks_default_events_without_rehashing_unchanged_inputs(self):
+        events = self.ensure()
+        with (mock.patch.object(self.port, "verified_assembly"),
+              mock.patch.object(subprocess, "call") as launch,
+              mock.patch.dict(os.environ, SIGNALIS_FMOD_EVENTS=str(events))):
+            with mock.patch.object(hashlib, "file_digest", side_effect=AssertionError):
+                self.port.run(self.engine, self.game, 10)
+            self.bank.write_bytes(b"A2")
+            self.port.run(self.engine, self.game, 10, work=self.port.WORK,
+                          env={"SIGNALIS_FMOD_EVENTS": "fmod/../fmod/events.json"})
+            self.assertEqual(events.read_bytes(), b"A2")
+            self.bank.write_bytes(b"A3!")
+            self.port.run(self.engine, self.game, 10, env={"SIGNALIS_FMOD_EVENTS": "custom.json"})
+            self.assertEqual(launch.call_args.kwargs["env"]["SIGNALIS_FMOD_EVENTS"], "custom.json")
+            self.assertEqual(self.export.call_count, 2)
+            self.port.play(self.engine, self.game, 10)
+            self.assertEqual(events.read_bytes(), b"A3!")
+
+
+class FmodExportAndGlueTests(unittest.TestCase):
 
     def test_export_fmod_structure_and_pins(self):
         mod = _load_export_fmod()
