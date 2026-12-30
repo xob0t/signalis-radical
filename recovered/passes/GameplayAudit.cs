@@ -15,7 +15,18 @@ static class GameplayAudit
         "BookScreen", "BookManager", "FadeUILayer", "Cable_Procedural_Simple", "Cable_Procedural_Static",
         "PersistentMinimapManager", "GameOverHandler", "DamageCameraEffects", "DynamicResupplyPickup",
         "PlayerAttack", "CombineRecipes", "RibbonScript", "EventScreen3DCam", "ikSidestepFootPlacer",
-        "OptionsMenu", "Cutscene_Typo_Timer", "MakeReport", "Splits", "SchoolPotato"
+        "OptionsMenu", "Cutscene_Typo_Timer", "MakeReport", "Splits", "SchoolPotato",
+        "SProgress", "BlackSleekGuiSubs", "postVHSPro", "FogVolume",
+        "TMPro.TMP_Text",
+        "UnityEngine.PostProcessing.DepthOfFieldComponent",
+        "UnityEngine.PostProcessing.EyeAdaptationComponent",
+        "UnityEngine.PostProcessing.MotionBlurComponent",
+        "UnityEngine.PostProcessing.TaaComponent",
+        "UnityEngine.PostProcessing.ScreenSpaceReflectionComponent",
+        "UnityEngine.PostProcessing.UserLutComponent",
+        "RootMotion.Interp", "RootMotion.FinalIK.IKSolverLookAt",
+        "ColorSuite", "Kino.Fog", "LlockhamIndustries.Decals.Projection",
+        "StylizedWater.StylizedWater"
     };
 
     static bool Protected(MethodDefinition m)
@@ -24,6 +35,13 @@ static class GameplayAudit
         if (root == "VLB.VolumetricLightBeam")
             return m.Name == "GetInsideBeamFactorFromObjectSpacePos";
         if (root == "Cheats") return m.Name == "LinearToDecibel";
+        if (root == "DialogueriTween")
+            return m.Name == "RetrieveArgs" || m.Name == "ConflictCheck";
+        if (root == "Rewired.Data.UserDataStore_PlayerPrefs")
+            return m.Name == "LoadControllerAssignmentsNow" ||
+                   m.Name == "LoadKeyboardAndMouseAssignmentsNow" ||
+                   m.Name == "LoadControllerAssignmentData" ||
+                   m.Name == "SaveControllerAssignments";
         return Shared.Contains(root) || (root.Length > 4 && root[3] == '_' &&
             root.Take(3).All(c => c >= 'A' && c <= 'Z'));
     }
