@@ -112,6 +112,8 @@
         "GameplayReferenceFixes",
         "CombatFixes",
         "RuntimeMathFixes",
+        "SaveDialogueFixes",
+        "SceneEffectsFixes",
         "TimerFixes",
         "EventCameraFixes",
         "RadioFix",
@@ -139,6 +141,8 @@
         "Platform",
         "BootFixes",
         "RuntimeMathFixes",
+        "SceneEffectsFixes",
+        "TmpTextFixes",
         "VitaOpt",
         "BclCompat",
         "GameplayAudit"
