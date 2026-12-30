@@ -114,6 +114,7 @@ static class VitaOpt
             n += OptimizeFixAtZeroUpdate(module, changed, log, errors);
             n += OptimizeThirdPersonCharacter(module, changed, log, errors);
             n += HookFaderSyncOverlay(module, changed, log, errors);
+            n += HookLightFlicker(module, changed, log, errors);
         }
         else if (asm == "FMODUnity")
         {
@@ -2533,6 +2534,196 @@ static class VitaOpt
         changed.Add(enterRoom);
         log.Add(Tag + " gated PlayerState::EnterRoom(Room) GC.Collect() -> VitaRuntime.MaybeCollectOnEnterRoom()");
         return 1;
+    }
+
+    internal static int HookLightFlicker(
+        ModuleDefinition module, ISet<MethodDefinition> changed, List<string> log, List<string> errors)
+    {
+        TypeDefinition lf = module.GetType("LightFlicker");
+        TypeDefinition ps = module.GetType("PlayerState");
+        TypeDefinition es = module.GetType("ElsterSettings");
+        if (lf == null || ps == null || es == null)
+        {
+            errors.Add(Tag + ": missing LightFlicker, PlayerState, or ElsterSettings for Vita lamp flicker");
+            return 0;
+        }
+
+        FieldDefinition fLamp = lf.Fields.FirstOrDefault(f => f.Name == "lamp" && !f.IsStatic);
+        FieldDefinition fComplex = lf.Fields.FirstOrDefault(f => f.Name == "complex" && !f.IsStatic);
+        FieldDefinition fHertz = lf.Fields.FirstOrDefault(f => f.Name == "flickerHertz" && !f.IsStatic);
+        FieldDefinition fHertzInt = lf.Fields.FirstOrDefault(f => f.Name == "HertzIntensity" && !f.IsStatic);
+        FieldDefinition fCurve = lf.Fields.FirstOrDefault(f => f.Name == "chanceCurve" && !f.IsStatic);
+        FieldDefinition fChanceTime = lf.Fields.FirstOrDefault(f => f.Name == "chanceTime" && !f.IsStatic);
+        FieldDefinition fRange = lf.Fields.FirstOrDefault(f => f.Name == "intensityRange" && !f.IsStatic);
+        FieldDefinition fModifier = lf.Fields.FirstOrDefault(f => f.Name == "modifier" && !f.IsStatic);
+        FieldDefinition fSettings = ps.Fields.FirstOrDefault(f => f.Name == "settings" && f.IsStatic);
+        FieldDefinition fPhoto = es.Fields.FirstOrDefault(f => f.Name == "photosensitiveMode" && !f.IsStatic);
+        AssemblyNameReference mscorlibRef = module.AssemblyReferences.FirstOrDefault(r => r.Name == "mscorlib");
+        if (fLamp == null || fComplex == null || fHertz == null || fHertzInt == null ||
+            fCurve == null || fChanceTime == null || fRange == null || fModifier == null ||
+            fSettings == null || fPhoto == null || mscorlibRef == null)
+        {
+            errors.Add(Tag + ": missing expected LightFlicker/PlayerState/ElsterSettings fields for Vita lamp flicker");
+            return 0;
+        }
+
+        MethodReference isVita = MakeIsVitaRef(module);
+        TypeReference vitaRtRef = MakeVitaRuntimeRef(module);
+        int hits = 0;
+
+        // 1-2. Guard stock LightFlicker::Start() and Update() on Vita so 60 Hz per-lamp updates and
+        //      UnityEngine.Random calls never run on Vita even if a script re-enables LightFlicker.
+        foreach (string methodName in new[] { "Start", "Update" })
+        {
+            MethodDefinition m = lf.Methods.FirstOrDefault(
+                x => x.Name == methodName && x.Parameters.Count == 0 && x.HasBody && !x.IsStatic);
+            if (m == null) continue;
+            PrependVoidGuard(module, m);
+            changed.Add(m);
+            log.Add(Tag + " guarded LightFlicker::" + methodName + "() on Vita");
+            hits++;
+        }
+
+        // 3. Implement Signalis.IVitaLightFlicker on LightFlicker so VitaRuntime reads all 8 authored
+        //    fields via a single typed struct return with zero reflection under dn2cpp --trim-reflection.
+        TypeReference ifaceRef = MakeCompatTypeRef(module, "IVitaLightFlicker");
+        TypeReference cfgRef = MakeCompatTypeRef(module, "VitaFlickerConfig");
+        cfgRef.IsValueType = true;
+        if (!lf.Interfaces.Any(ii => ii.InterfaceType.FullName == ifaceRef.FullName))
+            lf.Interfaces.Add(new InterfaceImplementation(ifaceRef));
+
+        if (!lf.Methods.Any(m => m.Name == "GetVitaFlickerConfig" && m.Parameters.Count == 0))
+        {
+            var getter = new MethodDefinition(
+                "GetVitaFlickerConfig",
+                MethodAttributes.Public | MethodAttributes.Virtual | MethodAttributes.Final |
+                MethodAttributes.NewSlot | MethodAttributes.HideBySig,
+                cfgRef);
+            var vCfg = new VariableDefinition(cfgRef);
+            getter.Body.Variables.Add(vCfg);
+            getter.Body.InitLocals = true;
+            ILProcessor il = getter.Body.GetILProcessor();
+            il.Append(il.Create(OpCodes.Ldloca, vCfg));
+            il.Append(il.Create(OpCodes.Initobj, cfgRef));
+
+            var pairs = new[]
+            {
+                new KeyValuePair<string, FieldDefinition>("Lamp", fLamp),
+                new KeyValuePair<string, FieldDefinition>("Complex", fComplex),
+                new KeyValuePair<string, FieldDefinition>("Hertz", fHertz),
+                new KeyValuePair<string, FieldDefinition>("HertzIntensity", fHertzInt),
+                new KeyValuePair<string, FieldDefinition>("ChanceCurve", fCurve),
+                new KeyValuePair<string, FieldDefinition>("ChanceTime", fChanceTime),
+                new KeyValuePair<string, FieldDefinition>("IntensityRange", fRange),
+                new KeyValuePair<string, FieldDefinition>("Modifier", fModifier),
+            };
+            for (int i = 0; i < pairs.Length; i++)
+            {
+                var dstField = new FieldReference(pairs[i].Key, pairs[i].Value.FieldType, cfgRef);
+                il.Append(il.Create(OpCodes.Ldloca, vCfg));
+                il.Append(il.Create(OpCodes.Ldarg_0));
+                il.Append(il.Create(OpCodes.Ldfld, pairs[i].Value));
+                il.Append(il.Create(OpCodes.Stfld, dstField));
+            }
+            il.Append(il.Create(OpCodes.Ldloc, vCfg));
+            il.Append(il.Create(OpCodes.Ret));
+
+            lf.Methods.Add(getter);
+            changed.Add(getter);
+            log.Add(Tag + " implemented IVitaLightFlicker.GetVitaFlickerConfig() on LightFlicker");
+            hits++;
+        }
+
+        // 4. Inject zero-reflection PlayerState::__VitaIsPhotosensitive() and register it on
+        //    VitaRuntime.PhotosensitiveModeProvider in PlayerState::Awake().
+        MethodDefinition psAwake = ps.Methods.FirstOrDefault(
+            m => m.Name == "Awake" && m.Parameters.Count == 0 && m.HasBody && !m.IsStatic);
+        if (psAwake != null)
+        {
+            MethodDefinition isPhoto = ps.Methods.FirstOrDefault(
+                m => m.Name == "__VitaIsPhotosensitive" && m.Parameters.Count == 0 && m.IsStatic);
+            if (isPhoto == null)
+            {
+                isPhoto = new MethodDefinition(
+                    "__VitaIsPhotosensitive",
+                    MethodAttributes.Assembly | MethodAttributes.Static,
+                    module.TypeSystem.Boolean);
+                ILProcessor ilP = isPhoto.Body.GetILProcessor();
+                Instruction lblHas = ilP.Create(OpCodes.Ldfld, fPhoto);
+                bool isUnityObj = es.BaseType != null && (
+                    es.BaseType.FullName == "UnityEngine.ScriptableObject" ||
+                    es.BaseType.FullName == "UnityEngine.Object" ||
+                    es.BaseType.FullName == "UnityEngine.MonoBehaviour");
+                ilP.Append(ilP.Create(OpCodes.Ldsfld, fSettings));
+                ilP.Append(ilP.Create(OpCodes.Dup));
+                if (isUnityObj)
+                {
+                    IMetadataScope uobjScope = es.BaseType.Scope ?? lf.BaseType.Scope;
+                    var uobjRef = new TypeReference("UnityEngine", "Object", module, uobjScope);
+                    var uobjEq = new MethodReference("op_Equality", module.TypeSystem.Boolean, uobjRef) { HasThis = false };
+                    uobjEq.Parameters.Add(new ParameterDefinition(uobjRef));
+                    uobjEq.Parameters.Add(new ParameterDefinition(uobjRef));
+                    ilP.Append(ilP.Create(OpCodes.Ldnull));
+                    ilP.Append(ilP.Create(OpCodes.Call, uobjEq));
+                    ilP.Append(ilP.Create(OpCodes.Brfalse, lblHas));
+                }
+                else
+                {
+                    ilP.Append(ilP.Create(OpCodes.Brtrue, lblHas));
+                }
+                ilP.Append(ilP.Create(OpCodes.Pop));
+                ilP.Append(ilP.Create(OpCodes.Ldc_I4_1));
+                ilP.Append(ilP.Create(OpCodes.Ret));
+                ilP.Append(lblHas);
+                ilP.Append(ilP.Create(OpCodes.Ret));
+                ps.Methods.Add(isPhoto);
+                changed.Add(isPhoto);
+            }
+
+            var funcOpen = new TypeReference("System", "Func`1", module, mscorlibRef);
+            funcOpen.GenericParameters.Add(new GenericParameter("TResult", funcOpen));
+            var funcClosed = new GenericInstanceType(funcOpen);
+            funcClosed.GenericArguments.Add(module.TypeSystem.Boolean);
+            var funcCtor = new MethodReference(".ctor", module.TypeSystem.Void, funcClosed) { HasThis = true };
+            funcCtor.Parameters.Add(new ParameterDefinition(module.TypeSystem.Object));
+            funcCtor.Parameters.Add(new ParameterDefinition(module.TypeSystem.IntPtr));
+            var providerField = new FieldReference("PhotosensitiveModeProvider", funcClosed, vitaRtRef);
+
+            Repairs.Cleanup.LongBranches(psAwake.Body);
+            Instruction first = psAwake.Body.Instructions[0];
+            ILProcessor ilA = psAwake.Body.GetILProcessor();
+            ilA.InsertBefore(first, ilA.Create(OpCodes.Call, isVita));
+            ilA.InsertBefore(first, ilA.Create(OpCodes.Brfalse, first));
+            ilA.InsertBefore(first, ilA.Create(OpCodes.Ldsfld, providerField));
+            ilA.InsertBefore(first, ilA.Create(OpCodes.Brtrue, first));
+            ilA.InsertBefore(first, ilA.Create(OpCodes.Ldnull));
+            ilA.InsertBefore(first, ilA.Create(OpCodes.Ldftn, isPhoto));
+            ilA.InsertBefore(first, ilA.Create(OpCodes.Newobj, funcCtor));
+            ilA.InsertBefore(first, ilA.Create(OpCodes.Stsfld, providerField));
+            changed.Add(psAwake);
+            log.Add(Tag + " wired PlayerState::__VitaIsPhotosensitive -> VitaRuntime.PhotosensitiveModeProvider");
+            hits++;
+        }
+
+        // 5. Notify VitaRuntime.OnRoomEntered() from PlayerState::EnterRoom(Room) so room transitions
+        //    immediately refresh visible flickering lamps on Vita.
+        MethodDefinition enterRoom = ps.Methods.FirstOrDefault(
+            m => m.Name == "EnterRoom" && m.Parameters.Count == 1 && m.HasBody);
+        if (enterRoom != null)
+        {
+            var onRoomEntered = new MethodReference("OnRoomEntered", module.TypeSystem.Void, vitaRtRef)
+            { HasThis = false };
+            if (AppendVitaBeforeRet(enterRoom, isVita, il => new[] { il.Create(OpCodes.Call, onRoomEntered) }))
+            {
+                changed.Add(enterRoom);
+                log.Add(Tag + " hooked PlayerState::EnterRoom(Room) -> VitaRuntime.OnRoomEntered()");
+                hits++;
+            }
+        }
+
+        if (hits != 5)
+            errors.Add(Tag + ": expected 5 Vita lamp flicker hooks (Start+Update+IVitaLightFlicker+Photosensitive+EnterRoom), patched " + hits);
+        return hits;
     }
 
     static int HookPlayerStateConsoleMode(

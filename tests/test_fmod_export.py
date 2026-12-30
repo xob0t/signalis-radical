@@ -179,6 +179,8 @@ namespace UnityEngine
         public static T[] FindObjectsByType<T>(FindObjectsSortMode mode) where T : Object { return new T[0]; }
     }
 
+    public class ScriptableObject : Object { }
+
     public static class QualitySettings
     {
         public static int pixelLightCount;
@@ -442,6 +444,13 @@ namespace UnityEngine
         public LightType type;
         public LightShadows shadows;
         public float range;
+        public float intensity;
+    }
+    public class AnimationCurve
+    {
+        public Func<float, float> evaluator;
+        public float constantValue = 1f;
+        public virtual float Evaluate(float time) { return evaluator != null ? evaluator(time) : constantValue; }
     }
     public class ParticleSystem : Component
     {
@@ -459,7 +468,20 @@ namespace UnityEngine
         public DepthTextureMode depthTextureMode;
         public int cullingMask = -1;
         public RenderTexture targetTexture;
-        public static Camera main { get { return null; } }
+        public Func<Vector3, Vector3> worldToViewportOverride;
+        public static Camera mainCamera;
+        public static Camera main { get { return mainCamera; } }
+        public Vector3 WorldToViewportPoint(Vector3 position)
+        {
+            if (worldToViewportOverride != null) return worldToViewportOverride(position);
+            Vector3 rel = transform != null ? (position - transform.position) : position;
+            if (orthographic && orthographicSize > 0.01f)
+            {
+                float a = aspect > 0.01f ? aspect : (16f / 9f);
+                return new Vector3(0.5f + rel.x / (2f * orthographicSize * a), 0.5f + rel.y / (2f * orthographicSize), rel.z);
+            }
+            return new Vector3(0.5f + rel.x * 0.05f, 0.5f + rel.y * 0.05f, rel.z);
+        }
         public static Camera[] liveCameras = new Camera[0];
         public static Camera[] allCameras { get { return liveCameras; } }
         public static int allCamerasCount { get { return liveCameras == null ? 0 : liveCameras.Length; } }
@@ -613,8 +635,10 @@ namespace UnityEngine.SceneManagement
         public static Scene current;
         public static Scene GetActiveScene() { return current; }
         public static void LoadScene(string sceneName) { }
-        public static void RaiseLoaded() { if (sceneLoaded != null) sceneLoaded(new Scene(), LoadSceneMode.Single); }
-        public static void RaiseUnloaded() { if (sceneUnloaded != null) sceneUnloaded(new Scene()); }
+        public static void RaiseLoaded() { RaiseLoaded(new Scene(), LoadSceneMode.Single); }
+        public static void RaiseLoaded(Scene scene, LoadSceneMode mode) { if (sceneLoaded != null) sceneLoaded(scene, mode); }
+        public static void RaiseUnloaded() { RaiseUnloaded(new Scene()); }
+        public static void RaiseUnloaded(Scene scene) { if (sceneUnloaded != null) sceneUnloaded(scene); }
     }
 }
 """

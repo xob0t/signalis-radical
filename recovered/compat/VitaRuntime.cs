@@ -30,6 +30,23 @@ namespace Radical
 
 namespace Signalis
 {
+    public struct VitaFlickerConfig
+    {
+        public Light Lamp;
+        public bool Complex;
+        public float Hertz;
+        public float HertzIntensity;
+        public AnimationCurve ChanceCurve;
+        public float ChanceTime;
+        public Vector2 IntensityRange;
+        public float Modifier;
+    }
+
+    public interface IVitaLightFlicker
+    {
+        VitaFlickerConfig GetVitaFlickerConfig();
+    }
+
     public static class VitaRuntime
     {
         const string VitaJoystickName = "PS Vita";
@@ -131,10 +148,69 @@ namespace Signalis
         const byte KindAIPath = 9;
         const byte KindRVOSimulator = 10;
         const byte KindEnemyIk = 11;
+        const byte KindLightFlicker = 12;
 
         static System.Collections.Generic.Dictionary<string, byte> s_BehaviourKindByName;
         static readonly System.Collections.Generic.Dictionary<Type, byte> s_BehaviourKindCache =
             new System.Collections.Generic.Dictionary<Type, byte>();
+
+        // Throttled Vita lamp flicker state (12 Hz tick, max 6 concurrent visible non-shadow lamps,
+        // zero added lights/shadows, zero UnityEngine.Random mutations).
+        public static Func<bool> PhotosensitiveModeProvider;
+        const int MaxActiveFlickerLamps = 6;
+        const float FlickerTickStep = 1f / 12f;
+        const int FlickerRefreshIntervalTicks = 4;
+        const uint DefaultFlickerSeed = 12345u;
+
+        sealed class FlickerLamp
+        {
+            public MonoBehaviour Source;
+            public GameObject SourceGo;
+            public Light Lamp;
+            public GameObject LampGo;
+            public Transform LampTr;
+            public int SceneHandle;
+            public float OriginalIntensity;
+            public float LastWrittenIntensity;
+            public float Modifier;
+            public bool Complex;
+            public float Hertz;
+            public float Dim;
+            public AnimationCurve Curve;
+            public float Duration;
+            public Vector2 Range;
+            public float Clock;
+            public bool Low;
+            public bool PhaseInitialized;
+            public bool Abandoned;
+            public int ActiveSlot;
+        }
+
+        static readonly System.Collections.Generic.List<FlickerLamp> s_SceneFlickerLamps =
+            new System.Collections.Generic.List<FlickerLamp>();
+        static readonly FlickerLamp[] s_ActiveFlickerLamps = new FlickerLamp[MaxActiveFlickerLamps];
+        static readonly FlickerLamp[] s_BestCandidateBuf = new FlickerLamp[MaxActiveFlickerLamps];
+        static readonly float[] s_BestScoreBuf = new float[MaxActiveFlickerLamps];
+        static int s_ActiveFlickerCount;
+        static float s_FlickerWait;
+        static int s_FlickerRefreshCountdown;
+        static bool s_FlickerNeedsRefresh;
+        static uint s_FlickerSeed = DefaultFlickerSeed;
+        static int s_FlickerWriteCount;
+        static int s_FlickerTickCount;
+
+        static bool s_PhotoFallbackLookedUp;
+        static FieldInfo s_PhotoPlayerSettingsField;
+        static FieldInfo s_PhotoModeField;
+        static bool s_FlickerFallbackLookedUp;
+        static FieldInfo s_LfLampField;
+        static FieldInfo s_LfComplexField;
+        static FieldInfo s_LfHertzField;
+        static FieldInfo s_LfHertzIntField;
+        static FieldInfo s_LfCurveField;
+        static FieldInfo s_LfChanceTimeField;
+        static FieldInfo s_LfRangeField;
+        static FieldInfo s_LfModifierField;
 
         // Configurable high-water delta for door-transition GC gating on Vita
         // (SIGNALIS_VITA_DOOR_GC_MB: default 16 MiB, 0 = always collect, <0 = never collect on door).
@@ -200,7 +276,6 @@ namespace Signalis
             "MirrorCameraScript",
             "MirrorReflectionScript",
             "StylizedWater.EnableDepthBuffer",
-            "LightFlicker",
             "ch.sycoforge.Decal.DecalRoot",
             "LlockhamIndustries.Decals.DynamicDecals",
         };
@@ -252,6 +327,7 @@ namespace Signalis
             if (s_Installed) return;
             s_Installed = true;
             SceneManager.sceneLoaded += OnSceneLoaded;
+            SceneManager.sceneUnloaded += OnSceneUnloaded;
             if (!IsVita()) return;
 
             // Prevent Vita front touchscreen taps from synthesizing mouse clicks on UI colliders.
@@ -1915,9 +1991,14 @@ namespace Signalis
             {
                 s_Frame = -1;
                 s_NonRebindMenuOpen = false;
+                ResetLampFlicker();
                 RollbackSplitMutations();
                 ResetRenderCamPresentation();
                 SetWorldCovered(false, false);
+            }
+            void OnDestroy()
+            {
+                ResetLampFlicker();
             }
             Camera[] _pcCams;
             Camera[] _killedCams;
@@ -2095,6 +2176,11 @@ namespace Signalis
                 {
                     RollbackSplitMutations();
                 }
+                try
+                {
+                    TickLampFlicker(_covered, _mainCam);
+                }
+                catch { }
                 int phase = Frame % 6;
                 if (phase != 0)
                 {
@@ -3385,6 +3471,17 @@ namespace Signalis
             }
         }
 
+        static void OnSceneUnloaded(Scene scene)
+        {
+            if (!IsVita()) return;
+            if (!scene.IsValid())
+            {
+                ResetLampFlicker();
+                return;
+            }
+            UnloadSceneLampFlicker(scene.handle);
+        }
+
         static void OnSceneLoaded(Scene scene, LoadSceneMode mode)
         {
             ClearManagedCaches();
@@ -3412,6 +3509,10 @@ namespace Signalis
                 }
                 return;
             }
+            if (mode == LoadSceneMode.Single)
+                ResetLampFlicker();
+            else
+                s_FlickerNeedsRefresh = true;
             Array.Clear(s_Sight, 0, s_Sight.Length);
             s_MapRoom = s_MapSet = s_MapFloor = s_Coord = s_Finder = null;
             s_MapCamera = null;
@@ -3422,6 +3523,544 @@ namespace Signalis
             EnsureCameraMonitor();
             if (s_CamMonitor != null) s_CamMonitor.Rescan();
             ResetDoorGcWatermark();
+        }
+
+        // --- Cheap Throttled Vita Lamp Flicker ---
+
+        internal static int FlickerSceneLampCount { get { return s_SceneFlickerLamps.Count; } }
+        internal static int FlickerActiveLampCount { get { return s_ActiveFlickerCount; } }
+        internal static int FlickerWriteCount { get { return s_FlickerWriteCount; } }
+        internal static int FlickerTickCount { get { return s_FlickerTickCount; } }
+
+        internal static void TickLampFlickerForTest(bool worldCovered, Camera mainCam)
+        {
+            TickLampFlicker(worldCovered, mainCam);
+        }
+
+        internal static void ResetLampFlickerForTest()
+        {
+            ResetLampFlicker();
+        }
+
+        internal static void SetFlickerSeedForTest(uint seed)
+        {
+            s_FlickerSeed = seed;
+        }
+
+        public static void OnRoomEntered()
+        {
+            if (!IsVita()) return;
+            s_FlickerNeedsRefresh = true;
+        }
+
+        static float NextFlickerRandom()
+        {
+            s_FlickerSeed = unchecked(1664525u * s_FlickerSeed + 1013904223u);
+            return (s_FlickerSeed >> 8) * (1f / 16777216f);
+        }
+
+        static bool IsPhotosensitiveMode()
+        {
+            Func<bool> provider = PhotosensitiveModeProvider;
+            if (provider != null)
+            {
+                try { return provider(); }
+                catch { return true; }
+            }
+            try
+            {
+                if (!s_PhotoFallbackLookedUp)
+                {
+                    s_PhotoFallbackLookedUp = true;
+                    const BindingFlags statFlags = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static;
+                    Type state = FindGameType("PlayerState");
+                    if (state != null)
+                        s_PhotoPlayerSettingsField = state.GetField("settings", statFlags);
+                }
+                if (s_PhotoPlayerSettingsField == null) return true;
+                object cfg = s_PhotoPlayerSettingsField.GetValue(null);
+                UnityEngine.Object uo = cfg as UnityEngine.Object;
+                if (cfg == null || (!object.ReferenceEquals(uo, null) && uo == null)) return true;
+                if (s_PhotoModeField == null)
+                    s_PhotoModeField = FindInstanceField(cfg.GetType(), "photosensitiveMode");
+                if (s_PhotoModeField == null) return true;
+                return (bool)s_PhotoModeField.GetValue(cfg);
+            }
+            catch
+            {
+                return true;
+            }
+        }
+
+        static bool TryReadFlickerConfig(MonoBehaviour source, out VitaFlickerConfig cfg)
+        {
+            IVitaLightFlicker typed = source as IVitaLightFlicker;
+            if (typed != null)
+            {
+                cfg = typed.GetVitaFlickerConfig();
+                return true;
+            }
+            cfg = new VitaFlickerConfig();
+            try
+            {
+                Type t = source.GetType();
+                if (!s_FlickerFallbackLookedUp)
+                {
+                    s_FlickerFallbackLookedUp = true;
+                    s_LfLampField = FindInstanceField(t, "lamp");
+                    s_LfComplexField = FindInstanceField(t, "complex");
+                    s_LfHertzField = FindInstanceField(t, "flickerHertz");
+                    s_LfHertzIntField = FindInstanceField(t, "HertzIntensity");
+                    s_LfCurveField = FindInstanceField(t, "chanceCurve");
+                    s_LfChanceTimeField = FindInstanceField(t, "chanceTime");
+                    s_LfRangeField = FindInstanceField(t, "intensityRange");
+                    s_LfModifierField = FindInstanceField(t, "modifier");
+                }
+                if (s_LfLampField == null || s_LfComplexField == null || s_LfModifierField == null)
+                    return false;
+                cfg.Lamp = s_LfLampField.GetValue(source) as Light;
+                cfg.Complex = (bool)s_LfComplexField.GetValue(source);
+                cfg.Modifier = (float)s_LfModifierField.GetValue(source);
+                if (s_LfHertzField != null) cfg.Hertz = (float)s_LfHertzField.GetValue(source);
+                if (s_LfHertzIntField != null) cfg.HertzIntensity = (float)s_LfHertzIntField.GetValue(source);
+                if (s_LfCurveField != null) cfg.ChanceCurve = s_LfCurveField.GetValue(source) as AnimationCurve;
+                if (s_LfChanceTimeField != null) cfg.ChanceTime = (float)s_LfChanceTimeField.GetValue(source);
+                if (s_LfRangeField != null) cfg.IntensityRange = (Vector2)s_LfRangeField.GetValue(source);
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        static void RestoreOwnedIntensity(FlickerLamp f)
+        {
+            if (f == null) return;
+            Light light = f.Lamp;
+            if (light != null)
+            {
+                if (light.intensity != f.LastWrittenIntensity)
+                {
+                    f.Abandoned = true;
+                    return;
+                }
+                if (f.LastWrittenIntensity != f.OriginalIntensity)
+                    light.intensity = f.OriginalIntensity;
+            }
+            f.LastWrittenIntensity = f.OriginalIntensity;
+        }
+
+        static void ReleaseAllActiveFlickerLamps()
+        {
+            for (int i = 0; i < s_ActiveFlickerCount; i++)
+            {
+                FlickerLamp f = s_ActiveFlickerLamps[i];
+                s_ActiveFlickerLamps[i] = null;
+                if (f != null)
+                {
+                    if (!f.Abandoned) RestoreOwnedIntensity(f);
+                    f.ActiveSlot = -1;
+                }
+            }
+            s_ActiveFlickerCount = 0;
+            s_FlickerNeedsRefresh = true;
+        }
+
+        static void ResetLampFlicker()
+        {
+            ReleaseAllActiveFlickerLamps();
+            s_SceneFlickerLamps.Clear();
+            Array.Clear(s_BestCandidateBuf, 0, s_BestCandidateBuf.Length);
+            s_FlickerWait = 0f;
+            s_FlickerRefreshCountdown = 0;
+            s_FlickerNeedsRefresh = false;
+            s_FlickerSeed = DefaultFlickerSeed;
+            s_FlickerWriteCount = 0;
+            s_FlickerTickCount = 0;
+        }
+
+        static void UnloadSceneLampFlicker(int sceneHandle)
+        {
+            // Compact active slots first, restoring any live lamp belonging to the unloaded scene.
+            int dstActive = 0;
+            for (int i = 0; i < s_ActiveFlickerCount; i++)
+            {
+                FlickerLamp f = s_ActiveFlickerLamps[i];
+                s_ActiveFlickerLamps[i] = null;
+                if (f == null) continue;
+                bool remove = f.Abandoned || f.SceneHandle == sceneHandle ||
+                              f.Source == null || f.Lamp == null ||
+                              f.SourceGo == null || f.LampGo == null ||
+                              f.LampGo.scene.handle == sceneHandle;
+                if (remove)
+                {
+                    if (!f.Abandoned) RestoreOwnedIntensity(f);
+                    f.ActiveSlot = -1;
+                }
+                else
+                {
+                    f.ActiveSlot = dstActive;
+                    s_ActiveFlickerLamps[dstActive++] = f;
+                }
+            }
+            s_ActiveFlickerCount = dstActive;
+
+            for (int i = s_SceneFlickerLamps.Count - 1; i >= 0; i--)
+            {
+                FlickerLamp f = s_SceneFlickerLamps[i];
+                if (f == null || f.Abandoned || f.SceneHandle == sceneHandle ||
+                    f.Source == null || f.Lamp == null ||
+                    f.SourceGo == null || f.LampGo == null ||
+                    f.LampGo.scene.handle == sceneHandle)
+                {
+                    s_SceneFlickerLamps.RemoveAt(i);
+                }
+            }
+            if (s_SceneFlickerLamps.Count == 0)
+            {
+                s_FlickerWait = 0f;
+                s_FlickerRefreshCountdown = 0;
+                s_FlickerNeedsRefresh = false;
+            }
+            else
+            {
+                s_FlickerNeedsRefresh = true;
+            }
+        }
+
+        static int RegisterSceneFlickerSources(System.Collections.Generic.List<MonoBehaviour> sources)
+        {
+            if (sources == null || sources.Count == 0) return 0;
+            int added = 0;
+            for (int i = 0; i < sources.Count; i++)
+            {
+                MonoBehaviour source = sources[i];
+                if (source == null) continue;
+                GameObject srcGo = source.gameObject;
+                if (srcGo == null || !srcGo.scene.IsValid()) continue;
+
+                VitaFlickerConfig cfg;
+                if (!TryReadFlickerConfig(source, out cfg)) continue;
+                Light light = cfg.Lamp;
+                if (light == null || light.shadows != LightShadows.None || light.intensity <= 0f) continue;
+                GameObject lampGo = light.gameObject;
+                if (lampGo == null || !lampGo.scene.IsValid()) continue;
+                if (cfg.Modifier <= 0f) continue;
+
+                // Deduplicate by Light so multiple LightFlickers on one lamp never fight.
+                bool dup = false;
+                for (int k = 0; k < s_SceneFlickerLamps.Count; k++)
+                {
+                    if (s_SceneFlickerLamps[k].Lamp == light)
+                    {
+                        dup = true;
+                        break;
+                    }
+                }
+                if (dup) continue;
+
+                float hertz = 0f;
+                if (cfg.Complex)
+                {
+                    if (cfg.ChanceCurve == null || cfg.ChanceTime <= 0f || cfg.IntensityRange.y <= 0f) continue;
+                }
+                else
+                {
+                    hertz = Mathf.Min(6f, cfg.Hertz);
+                    if (hertz <= 0f || cfg.HertzIntensity == 1f) continue;
+                }
+
+                var entry = new FlickerLamp
+                {
+                    Source = source,
+                    SourceGo = srcGo,
+                    Lamp = light,
+                    LampGo = lampGo,
+                    LampTr = light.transform,
+                    SceneHandle = srcGo.scene.handle,
+                    OriginalIntensity = light.intensity,
+                    LastWrittenIntensity = light.intensity,
+                    Modifier = cfg.Modifier,
+                    Complex = cfg.Complex,
+                    Hertz = hertz,
+                    Dim = cfg.HertzIntensity,
+                    Curve = cfg.Complex ? cfg.ChanceCurve : null,
+                    Duration = cfg.Complex ? cfg.ChanceTime : 0f,
+                    Range = cfg.IntensityRange,
+                    ActiveSlot = -1,
+                };
+                s_SceneFlickerLamps.Add(entry);
+                added++;
+            }
+            if (added > 0)
+            {
+                s_FlickerNeedsRefresh = true;
+                s_FlickerRefreshCountdown = 0;
+            }
+            return added;
+        }
+
+        static bool IsLampEligibleNow(FlickerLamp f)
+        {
+            if (f == null || f.Abandoned) return false;
+            if (f.Source == null || f.Lamp == null || f.SourceGo == null || f.LampGo == null) return false;
+            if (!f.SourceGo.activeInHierarchy || !f.Lamp.enabled || !f.LampGo.activeInHierarchy) return false;
+            if (f.Lamp.shadows != LightShadows.None) return false;
+            return true;
+        }
+
+        static bool IsLampVisibleToCamera(FlickerLamp f, Camera cam, out float score)
+        {
+            score = 0f;
+            if (cam == null || f.LampTr == null || f.Lamp == null) return true;
+            Vector3 pos = f.LampTr.position;
+            Vector3 vp = cam.WorldToViewportPoint(pos);
+            float range = f.Lamp.range;
+            if (range < 0f) range = 0f;
+            if (!cam.orthographic)
+            {
+                if (vp.z < -range) return false;
+                if (cam.transform != null)
+                {
+                    float d2 = (pos - cam.transform.position).sqrMagnitude;
+                    float r2 = range * range;
+                    if (d2 <= r2)
+                    {
+                        score = 1f + (r2 > 0.0001f ? d2 / r2 : 0f);
+                        return true;
+                    }
+                }
+                if (vp.z <= 0.01f) return false;
+            }
+            else if (vp.z < -range)
+            {
+                return false;
+            }
+
+            float marginX = 0.35f;
+            float marginY = 0.35f;
+            if (cam.orthographic)
+            {
+                float halfH = cam.orthographicSize;
+                float aspect = cam.aspect > 0.01f ? cam.aspect : (16f / 9f);
+                if (halfH > 0.01f)
+                {
+                    float halfW = halfH * aspect;
+                    marginX = Mathf.Clamp(range / (2f * halfW), 0.15f, 0.75f);
+                    marginY = Mathf.Clamp(range / (2f * halfH), 0.15f, 0.75f);
+                }
+            }
+            else if (vp.z > 0.1f)
+            {
+                float m = Mathf.Clamp(range / (vp.z * 1.5f), 0.2f, 0.75f);
+                marginX = m;
+                marginY = m;
+            }
+            if (vp.x < -marginX || vp.x > 1f + marginX || vp.y < -marginY || vp.y > 1f + marginY)
+                return false;
+            float dx = vp.x - 0.5f;
+            float dy = vp.y - 0.5f;
+            score = dx * dx + dy * dy;
+            return true;
+        }
+
+        static void RefreshActiveFlickerLamps(Camera mainCam)
+        {
+            s_FlickerNeedsRefresh = false;
+            s_FlickerRefreshCountdown = FlickerRefreshIntervalTicks;
+
+            Camera viewCam = (mainCam != null && mainCam.enabled && mainCam.gameObject.activeInHierarchy)
+                ? mainCam
+                : Camera.main;
+            if (viewCam != null && (!viewCam.enabled || !viewCam.gameObject.activeInHierarchy))
+                viewCam = null;
+
+            // 1. Validate existing active slots and release inactive/offscreen/destroyed/abandoned lamps.
+            int dst = 0;
+            for (int i = 0; i < s_ActiveFlickerCount; i++)
+            {
+                FlickerLamp f = s_ActiveFlickerLamps[i];
+                s_ActiveFlickerLamps[i] = null;
+                if (f == null) continue;
+                float dummyScore;
+                if (!IsLampEligibleNow(f) || (viewCam != null && !IsLampVisibleToCamera(f, viewCam, out dummyScore)))
+                {
+                    if (!f.Abandoned) RestoreOwnedIntensity(f);
+                    f.ActiveSlot = -1;
+                    continue;
+                }
+                f.ActiveSlot = dst;
+                s_ActiveFlickerLamps[dst++] = f;
+            }
+            s_ActiveFlickerCount = dst;
+
+            // 2. Prune destroyed/abandoned entries from the scene catalog so references never linger.
+            for (int i = s_SceneFlickerLamps.Count - 1; i >= 0; i--)
+            {
+                FlickerLamp f = s_SceneFlickerLamps[i];
+                if (f == null || f.Abandoned || f.Source == null || f.Lamp == null || f.SourceGo == null || f.LampGo == null)
+                {
+                    if (f != null && f.ActiveSlot >= 0)
+                    {
+                        f.ActiveSlot = -1;
+                        s_FlickerNeedsRefresh = true;
+                    }
+                    s_SceneFlickerLamps.RemoveAt(i);
+                }
+            }
+
+            // 3. Fill any remaining active slots with the closest visible eligible lamps.
+            int freeSlots = MaxActiveFlickerLamps - s_ActiveFlickerCount;
+            if (freeSlots <= 0 || s_SceneFlickerLamps.Count == 0) return;
+
+            int bestCount = 0;
+            for (int i = 0; i < s_SceneFlickerLamps.Count; i++)
+            {
+                FlickerLamp f = s_SceneFlickerLamps[i];
+                if (f.ActiveSlot >= 0 || !IsLampEligibleNow(f)) continue;
+                if (f.Lamp.intensity <= 0f) continue;
+                float score = (float)i;
+                if (viewCam != null && !IsLampVisibleToCamera(f, viewCam, out score)) continue;
+
+                if (bestCount < freeSlots)
+                {
+                    int pos = bestCount++;
+                    while (pos > 0 && score < s_BestScoreBuf[pos - 1])
+                    {
+                        s_BestCandidateBuf[pos] = s_BestCandidateBuf[pos - 1];
+                        s_BestScoreBuf[pos] = s_BestScoreBuf[pos - 1];
+                        pos--;
+                    }
+                    s_BestCandidateBuf[pos] = f;
+                    s_BestScoreBuf[pos] = score;
+                }
+                else if (score < s_BestScoreBuf[bestCount - 1])
+                {
+                    int pos = bestCount - 1;
+                    while (pos > 0 && score < s_BestScoreBuf[pos - 1])
+                    {
+                        s_BestCandidateBuf[pos] = s_BestCandidateBuf[pos - 1];
+                        s_BestScoreBuf[pos] = s_BestScoreBuf[pos - 1];
+                        pos--;
+                    }
+                    s_BestCandidateBuf[pos] = f;
+                    s_BestScoreBuf[pos] = score;
+                }
+            }
+
+            for (int i = 0; i < bestCount; i++)
+            {
+                FlickerLamp f = s_BestCandidateBuf[i];
+                s_BestCandidateBuf[i] = null;
+                if (f == null || f.Lamp == null || f.Abandoned) continue;
+                // If an external script modified this light's intensity while released (e.g. offscreen or
+                // during photosensitive mode), yield ownership permanently rather than adopting it.
+                if (f.Lamp.intensity != f.LastWrittenIntensity)
+                {
+                    f.Abandoned = true;
+                    s_FlickerNeedsRefresh = true;
+                    continue;
+                }
+                f.OriginalIntensity = f.LastWrittenIntensity = f.Lamp.intensity;
+                if (!f.PhaseInitialized)
+                {
+                    f.Clock = f.Complex ? 0f : (NextFlickerRandom() / f.Hertz);
+                    f.Low = false;
+                    f.PhaseInitialized = true;
+                }
+                f.ActiveSlot = s_ActiveFlickerCount;
+                s_ActiveFlickerLamps[s_ActiveFlickerCount++] = f;
+            }
+        }
+
+        static void TickLampFlicker(bool worldCovered, Camera mainCam)
+        {
+            if (s_SceneFlickerLamps.Count == 0) return;
+            if (s_ActiveFlickerCount > 0 && IsPhotosensitiveMode())
+            {
+                ReleaseAllActiveFlickerLamps();
+                return;
+            }
+            if (worldCovered || Time.timeScale <= 0f) return;
+
+            float dt = CachedDeltaTime();
+            if (dt <= 0f) return;
+            s_FlickerWait += dt;
+            if (s_FlickerWait < FlickerTickStep) return;
+            s_FlickerWait -= FlickerTickStep;
+            if (s_FlickerWait > FlickerTickStep) s_FlickerWait = FlickerTickStep;
+
+            if (IsPhotosensitiveMode())
+            {
+                if (s_ActiveFlickerCount > 0) ReleaseAllActiveFlickerLamps();
+                return;
+            }
+
+            s_FlickerTickCount++;
+            if (s_FlickerNeedsRefresh || s_FlickerRefreshCountdown <= 0)
+                RefreshActiveFlickerLamps(mainCam);
+            else
+                s_FlickerRefreshCountdown--;
+
+            for (int i = 0; i < s_ActiveFlickerCount; i++)
+            {
+                FlickerLamp f = s_ActiveFlickerLamps[i];
+                if (f == null || f.Abandoned) continue;
+                Light light = f.Lamp;
+                if (f.Source == null || light == null || f.SourceGo == null || f.LampGo == null)
+                {
+                    RestoreOwnedIntensity(f);
+                    f.Abandoned = true;
+                    s_FlickerNeedsRefresh = true;
+                    continue;
+                }
+                if (!f.SourceGo.activeInHierarchy || !light.enabled || !f.LampGo.activeInHierarchy)
+                {
+                    RestoreOwnedIntensity(f);
+                    s_FlickerNeedsRefresh = true;
+                    continue;
+                }
+                // An external/scripted intensity write takes ownership without overwriting it.
+                if (light.intensity != f.LastWrittenIntensity)
+                {
+                    f.Abandoned = true;
+                    s_FlickerNeedsRefresh = true;
+                    continue;
+                }
+                // If shadows are enabled externally, restore owned intensity before abandoning.
+                if (light.shadows != LightShadows.None)
+                {
+                    RestoreOwnedIntensity(f);
+                    f.Abandoned = true;
+                    s_FlickerNeedsRefresh = true;
+                    continue;
+                }
+
+                f.Clock += FlickerTickStep;
+                float target = f.OriginalIntensity;
+                if (f.Complex)
+                {
+                    if (f.Clock >= f.Duration) f.Clock %= f.Duration;
+                    float chance = f.Curve.Evaluate(f.Clock);
+                    if (chance > 0f)
+                    {
+                        if (NextFlickerRandom() >= chance) continue;
+                        target = f.Range.x + NextFlickerRandom() * (f.Range.y - f.Range.x);
+                    }
+                }
+                else
+                {
+                    if (f.Clock * f.Hertz < 1f) continue;
+                    f.Clock -= 1f / f.Hertz;
+                    f.Low = !f.Low;
+                    if (f.Low) target *= f.Dim;
+                }
+                target = Mathf.Max(0f, target * f.Modifier);
+                if (Mathf.Abs(target - f.LastWrittenIntensity) < 0.001f) continue;
+                light.intensity = f.LastWrittenIntensity = target;
+                s_FlickerWriteCount++;
+            }
         }
 
         static int ReadEnvInt(string name, int fallback)
@@ -3747,6 +4386,7 @@ namespace Signalis
                 map["Pathfinding.RVO.RVOSimulator"] = KindRVOSimulator;
                 map["RootMotion.FinalIK.AimIK"] = KindEnemyIk;
                 map["RootMotion.FinalIK.LimbIK"] = KindEnemyIk;
+                map["LightFlicker"] = KindLightFlicker;
                 s_BehaviourKindByName = map;
             }
 
@@ -3792,6 +4432,7 @@ namespace Signalis
         {
             MonoBehaviour[] monoBehaviours = null;
             System.Collections.Generic.List<MonoBehaviour> ikSolvers = null;
+            System.Collections.Generic.List<MonoBehaviour> flickerSources = null;
             int disabledCount = 0;
             int nclCount = 0;
             int waterCount = 0;
@@ -3825,6 +4466,17 @@ namespace Signalis
                             {
                                 b.enabled = false;
                                 disabledCount++;
+                            }
+                            break;
+
+                        case KindLightFlicker:
+                            if (b.enabled)
+                            {
+                                b.enabled = false;
+                                disabledCount++;
+                                if (flickerSources == null)
+                                    flickerSources = new System.Collections.Generic.List<MonoBehaviour>();
+                                flickerSources.Add(b);
                             }
                             break;
 
@@ -3968,7 +4620,7 @@ namespace Signalis
                     }
                 }
             }
-            catch (Exception e) { ikSolvers = null; WarnScenePhase("behaviours", e); }
+            catch (Exception e) { ikSolvers = null; flickerSources = null; WarnScenePhase("behaviours", e); }
 
             // Tighten redundant full-scene cameras, disable empty cameras, and clear DepthTextureMode.
             int depthCleared = 0;
@@ -4187,6 +4839,14 @@ namespace Signalis
             }
             catch (Exception e) { WarnScenePhase("shadows", e); }
 
+            int flickerRegistered = 0;
+            try
+            {
+                if (flickerSources != null && ReadEnvInt("RADICAL_GAME_VITA_LAMP_FLICKER", 1) != 0)
+                    flickerRegistered = RegisterSceneFlickerSources(flickerSources);
+            }
+            catch (Exception e) { WarnScenePhase("flicker", e); }
+
             try
             {
                 Type enemy = FindGameType("EnemyController");
@@ -4282,7 +4942,8 @@ namespace Signalis
 
             if (disabledCount > 0 || nclCount > 0 || waterCount > 0 || overlayIdleCount > 0 ||
                 bakedDecalCount > 0 || tunedCount > 0 || depthCleared > 0 || camsTightened > 0 ||
-                camsDisabled > 0 || pointShadowsOff > 0 || rtsTrimmed > 0 || enemyIkOff > 0 || masksOff > 0)
+                camsDisabled > 0 || pointShadowsOff > 0 || rtsTrimmed > 0 || enemyIkOff > 0 ||
+                masksOff > 0 || flickerRegistered > 0)
             {
                 Debug.Log("SIGNALIS_VITA [" + (sceneName ?? "") + "]: disabled " + disabledCount +
                           " heavy FX, " + overlayIdleCount + " idle ScreenOverlay(s), " +
@@ -4290,7 +4951,8 @@ namespace Signalis
                           waterCount + " water, tuned " + tunedCount + " AI/RVO, cams tightened=" +
                           camsTightened + " disabled=" + camsDisabled + " depthCleared=" + depthCleared +
                           " ptShadowsOff=" + pointShadowsOff + " enemyIkOff=" + enemyIkOff +
-                          " masksOff=" + masksOff + " rtsTrim=" + rtsTrimmed);
+                          " masksOff=" + masksOff + " rtsTrim=" + rtsTrimmed +
+                          " flickerLamps=" + flickerRegistered);
             }
         }
 
