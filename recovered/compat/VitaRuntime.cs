@@ -30,7 +30,7 @@ namespace Radical
 
 namespace Signalis
 {
-    public struct VitaFlickerConfig
+    public sealed class VitaFlickerConfig
     {
         public Light Lamp;
         public bool Complex;
@@ -40,11 +40,23 @@ namespace Signalis
         public float ChanceTime;
         public Vector2 IntensityRange;
         public float Modifier;
+
+        public void Clear()
+        {
+            Lamp = null;
+            Complex = false;
+            Hertz = 0f;
+            HertzIntensity = 0f;
+            ChanceCurve = null;
+            ChanceTime = 0f;
+            IntensityRange = default(Vector2);
+            Modifier = 0f;
+        }
     }
 
     public interface IVitaLightFlicker
     {
-        VitaFlickerConfig GetVitaFlickerConfig();
+        void FillVitaFlickerConfig(VitaFlickerConfig dst);
     }
 
     public static class VitaRuntime
@@ -3592,15 +3604,17 @@ namespace Signalis
             }
         }
 
-        static bool TryReadFlickerConfig(MonoBehaviour source, out VitaFlickerConfig cfg)
+        static readonly VitaFlickerConfig s_FlickerConfigScratch = new VitaFlickerConfig();
+
+        static bool TryReadFlickerConfig(MonoBehaviour source, VitaFlickerConfig cfg)
         {
+            cfg.Clear();
             IVitaLightFlicker typed = source as IVitaLightFlicker;
             if (typed != null)
             {
-                cfg = typed.GetVitaFlickerConfig();
+                typed.FillVitaFlickerConfig(cfg);
                 return true;
             }
-            cfg = new VitaFlickerConfig();
             try
             {
                 Type t = source.GetType();
@@ -3740,8 +3754,8 @@ namespace Signalis
                 GameObject srcGo = source.gameObject;
                 if (srcGo == null || !srcGo.scene.IsValid()) continue;
 
-                VitaFlickerConfig cfg;
-                if (!TryReadFlickerConfig(source, out cfg)) continue;
+                VitaFlickerConfig cfg = s_FlickerConfigScratch;
+                if (!TryReadFlickerConfig(source, cfg)) continue;
                 Light light = cfg.Lamp;
                 if (light == null || light.shadows != LightShadows.None || light.intensity <= 0f) continue;
                 GameObject lampGo = light.gameObject;

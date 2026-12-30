@@ -20,7 +20,7 @@ class VitaLampFlickerTests(unittest.TestCase):
             "HookLightFlicker(",
             "IVitaLightFlicker",
             "VitaFlickerConfig",
-            "GetVitaFlickerConfig",
+            "FillVitaFlickerConfig",
             "__VitaIsPhotosensitive",
             "PhotosensitiveModeProvider",
             "OnRoomEntered",
@@ -30,7 +30,7 @@ class VitaLampFlickerTests(unittest.TestCase):
 
         runtime = (ROOT / "recovered/compat/VitaRuntime.cs").read_text(encoding="utf-8")
         for needle in (
-            "public struct VitaFlickerConfig",
+            "public sealed class VitaFlickerConfig",
             "public interface IVitaLightFlicker",
             "const int MaxActiveFlickerLamps = 6;",
             "const float FlickerTickStep = 1f / 12f;",
@@ -275,10 +275,13 @@ class VitaLampFlickerTests(unittest.TestCase):
                             lf.intensityRange = new Vector2(1.2f, 3.4f);
                             lf.modifier = 0.9f;
 
-                            // Typed IVitaLightFlicker interface check (zero reflection).
+                            // Typed IVitaLightFlicker interface check (zero reflection, class config avoids StructBits FmodCompat resolve).
                             IVitaLightFlicker iface = lf as IVitaLightFlicker;
                             Assert(iface != null, "LightFlicker implements IVitaLightFlicker");
-                            VitaFlickerConfig cfg = iface.GetVitaFlickerConfig();
+                            Assert(!typeof(VitaFlickerConfig).IsValueType, "VitaFlickerConfig must be a class so StructBits skips it");
+                            iface.FillVitaFlickerConfig(null);
+                            var cfg = new VitaFlickerConfig();
+                            iface.FillVitaFlickerConfig(cfg);
                             Assert(object.ReferenceEquals(cfg.Lamp, l), "cfg.Lamp");
                             Assert(cfg.Complex == false, "cfg.Complex");
                             Assert(cfg.Hertz == 4f, "cfg.Hertz");
@@ -364,17 +367,16 @@ class VitaLampFlickerTests(unittest.TestCase):
                     public Vector2 intensityRange;
                     public float modifier = 1f;
 
-                    public VitaFlickerConfig GetVitaFlickerConfig() {
-                        return new VitaFlickerConfig {
-                            Lamp = lamp,
-                            Complex = complex,
-                            Hertz = flickerHertz,
-                            HertzIntensity = HertzIntensity,
-                            ChanceCurve = chanceCurve,
-                            ChanceTime = chanceTime,
-                            IntensityRange = intensityRange,
-                            Modifier = modifier,
-                        };
+                    public void FillVitaFlickerConfig(VitaFlickerConfig dst) {
+                        if (dst == null) return;
+                        dst.Lamp = lamp;
+                        dst.Complex = complex;
+                        dst.Hertz = flickerHertz;
+                        dst.HertzIntensity = HertzIntensity;
+                        dst.ChanceCurve = chanceCurve;
+                        dst.ChanceTime = chanceTime;
+                        dst.IntensityRange = intensityRange;
+                        dst.Modifier = modifier;
                     }
                 }
 
