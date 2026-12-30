@@ -783,11 +783,6 @@ static class BclCompat
         return null;
     }
 
-    // Rewind x64 inlines delegate construction as 3 raw Delegate field stores without extra_arg:
-    //   ldloc Vd; ldstr "__methodcode()"; call __Rewind::Opaque<Int64>; conv.i; stfld Delegate::method_ptr
-    //   ldloc Vd; <target>; stfld Delegate::m_target
-    //   ldloc Vd; ldftn M; stfld Delegate::method
-    // Replace those 3 stores in-place with: <target>; ldftn M; newobj D::.ctor(Object, IntPtr); stloc Vd.
     static int OptimizeBitConverterReinterprets(
         ModuleDefinition module, ISet<MethodDefinition> changed, List<string> log)
     {
@@ -849,6 +844,11 @@ static class BclCompat
         return total;
     }
 
+    // Rewind x64 inlines delegate construction as 3 raw Delegate field stores without extra_arg:
+    //   ldloc Vd; ldstr "__methodcode()"; call __Rewind::Opaque<Int64>; conv.i; stfld Delegate::method_ptr
+    //   ldloc Vd; <target>; stfld Delegate::m_target
+    //   ldloc Vd; ldftn M; stfld Delegate::method
+    // Replace those 3 stores in-place with: <target>; ldftn M; newobj D::.ctor(Object, IntPtr); stloc Vd.
     static int RepairInlinedDelegates(ModuleDefinition module, ISet<MethodDefinition> changed, List<string> log)
     {
         int total = 0;

@@ -39,12 +39,12 @@ Playable on **Windows x64 (`x64-dn2cpp`)** and **PS Vita (`SGNL00001`)** with fu
   - FMOD Studio compatibility bridge (`recovered/compat/SignalisFmodSetup.cs`, `FmodUnityBridge.cs`, `tools/export_fmod.py`) covering all 15 shipped FMOD banks with Vita voice/stream budgets and radio FFT tap support.
   - Fast room and scene loading via deferred door GC, tight camera culling layers, GPU skinning, and compact bundle staging.
 - **LiveArea & Native Trophies:**
-  - Automated LiveArea packaging from pinned Steam store artwork (`tools/signalis_livearea.py`, `recovered/livearea.json`) with offline fallback.
+  - Automated LiveArea packaging from pinned Steam store artwork (`tools/signalis_livearea.py`, `recovered/livearea.json`; requires cached store art when offline).
   - Native `SceNpTrophy` set (`SGNL00001_00`, 13 trophies locked in `trophies.lock`; see [docs/trophies.md](docs/trophies.md)). Requires `NoTrpDrm` on retail HENkaku/Ensō consoles; local offline use only.
 
 ## Setup and Windows Build
 
-Requires a sibling checkout of [xob0t/radical](https://github.com/xob0t/radical) (or `RADICAL_ROOT`), a sibling checkout of `rewind-fork` / [Rewind-IL2CPP-Decompiler](https://github.com/ratman-bit/Rewind-IL2CPP-Decompiler) (or `REWIND_ROOT` / `REWIND_EXE` + `REWIND_SIGNATURES`), MinGW-w64, Python 3.11+ with `UnityPy` and `Pillow`, .NET Framework `csc`, the .NET SDK, and Radical's pinned [dn2cpp checkout](https://github.com/xob0t/radical/blob/main/docs/aot-runtime.md#setup-dn2cpp-external-checkout). Set `SIGNALIS_GAME` to the folder containing `SIGNALIS_Data` (or pass `--game <folder>`); Steam's default library path is checked automatically.
+Requires a sibling checkout of [xob0t/radical](https://github.com/xob0t/radical) (or `RADICAL_ROOT`), a sibling checkout of `rewind-fork` / [xob0t/Rewind-IL2CPP-Decompiler](https://github.com/xob0t/Rewind-IL2CPP-Decompiler) (or `REWIND_ROOT` / `REWIND_EXE` + `REWIND_SIGNATURES`), MinGW-w64, Python 3.11+ with `UnityPy`, `Pillow`, and `NumPy`, .NET Framework `csc`, the .NET SDK, and Radical's pinned [dn2cpp checkout](https://github.com/xob0t/radical/blob/main/docs/aot-runtime.md#setup-and-updating-the-dn2cpp-pin). Set `SIGNALIS_GAME` to the folder containing `SIGNALIS_Data` (or pass `--game <folder>`); Steam's default library path is checked automatically.
 
 1. In the Radical checkout, build with 3D physics enabled:
    ```powershell
@@ -58,7 +58,6 @@ Requires a sibling checkout of [xob0t/radical](https://github.com/xob0t/radical)
    ```
 3. Build the offline package and audit the generated C++ before playtesting. Adjust `../radical` if the engine checkout is elsewhere. The audit defaults enable both Physics3D and NavMesh, matching the game pack.
    ```powershell
-   python -I port.py build recover
    python -I port.py build
    python -I ../radical/tools/audit_icalls.py --cpp-dir work/recovered/x64-release-dn2cpp/il2cpp/cpp
    ```
@@ -92,7 +91,7 @@ Stage `work/vita-stage/Data` and `work/vita-stage/typetrees` under `ux0:radical-
 ## Verification Tools
 
 - `python -I -m unittest discover -s tests -v` — pack validation, C# 5 compat/pass compilation & runtime smoke tests, trophy & LiveArea checks, texture quantization checks, and oracle/suite tests.
-- `python -I tools/playtest_suite.py --list-routes` — automated gamepad playtest routes (Title first-press, Cryogenics Left Stick & door traversal, Options/Graphics/Controls menus, Metro combat/rear-touch/HUD controls, and `BOS_Adler` `CRT/Blur` passthrough).
+- `python -I tools/playtest_suite.py --list-routes` — automated gamepad playtest routes (Title first-press, Cryogenics Left Stick / turn-release / door traversal, Cockpit dialogue, Options/Graphics/Controls menus, Metro combat/rear-touch/HUD controls, and `BOS_Adler` `CRT/Blur` passthrough, plus opt-in `personell_bed`, `cryo_panel`, and `field_manual`).
 - `python -I tools/room_suite.py` — multi-room PC/Vita rendering and performance benchmark suite.
 
 ### Checking recovered gameplay

@@ -12,10 +12,9 @@ sys.path.insert(0, str(ROOT))
 import port
 import locate
 
-ENGINE = locate.radical(needs=("pipeline", "vita_target", "vita_staging", "web_builder", "web_site"), exe=False)
+ENGINE = locate.radical(needs=("pipeline", "vita_target", "web_builder", "web_site"), exe=False)
 BUILDER = ENGINE / "tools/web-builder"
 sys.path.insert(0, str(BUILDER))
-sys.path.insert(0, str(ENGINE / "tools/vita"))
 sys.path.insert(0, str(ENGINE / "tools/recovered"))
 import export_base
 import livearea

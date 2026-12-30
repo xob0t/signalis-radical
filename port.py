@@ -207,8 +207,7 @@ def play(engine, game, frames):
 
 
 def installed_game():
-    steam = Path(os.environ.get("ProgramFiles(x86)", os.environ.get("ProgramFiles", "."))) / "Steam/steamapps/common"
-    return locate.LOCATOR.game("SIGNALIS_GAME", steam / "SIGNALIS")
+    return locate.default_game()
 
 
 def main():

@@ -22,7 +22,7 @@ Patched textures & sprite rects (Unity bottom-left origin -> PIL top-left origin
 
 Usage:
     python -I tools/build_vita_glyphs.py [--data work/unpacked-data] [--out work/vita-glyphs]
-        [--pack work/vita-glyphs/pack] [--game <SIGNALIS folder>]
+        [--pack work/vita-glyphs/pack] [--build-name <name>]
 """
 
 import argparse

@@ -8,7 +8,7 @@ for SIGNALIS's single-bundle `SIGNALIS_Data/data.unity3d` layout (keeping the St
    `tools/build_vita_textures.py` and `radical/tools/shader_catalog.py` can build the pre-swizzled DXT/ETC1
    texture substitution pack (`work/textures/pack`, ~39.6 MiB for all 1,685 textures) and `radical-shaders.bin`.
 3. Collects the staged `Data/` tree:
-   - Default compact bundle mode (`--bundle`): ships `data.unity3d` (581.8 MiB) + `Resources/unity default resources`
+   - Default compact bundle mode: ships `data.unity3d` (581.8 MiB) + `Resources/unity default resources`
      + `radical-textures/` (39.6 MiB) + `radical-textures.required` + `radical-shaders.bin` + `StreamingAssets/*.bank`
      + `StreamingAssets/events.json` (~921 MiB total, 22 files — over 2x smaller than loose unpacked files and faster
      to load & FTP to `ux0:`).
