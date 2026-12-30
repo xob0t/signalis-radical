@@ -2585,26 +2585,25 @@ static class VitaOpt
         }
 
         // 3. Implement Signalis.IVitaLightFlicker on LightFlicker so VitaRuntime reads all 8 authored
-        //    fields via a single typed struct return with zero reflection under dn2cpp --trim-reflection.
+        //    fields into a reusable class instance with zero reflection under dn2cpp --trim-reflection
+        //    (and no external value-type loads that would trigger StructBits.Resolve on FmodCompat).
         TypeReference ifaceRef = MakeCompatTypeRef(module, "IVitaLightFlicker");
         TypeReference cfgRef = MakeCompatTypeRef(module, "VitaFlickerConfig");
-        cfgRef.IsValueType = true;
         if (!lf.Interfaces.Any(ii => ii.InterfaceType.FullName == ifaceRef.FullName))
             lf.Interfaces.Add(new InterfaceImplementation(ifaceRef));
 
-        if (!lf.Methods.Any(m => m.Name == "GetVitaFlickerConfig" && m.Parameters.Count == 0))
+        if (!lf.Methods.Any(m => m.Name == "FillVitaFlickerConfig" && m.Parameters.Count == 1))
         {
-            var getter = new MethodDefinition(
-                "GetVitaFlickerConfig",
+            var filler = new MethodDefinition(
+                "FillVitaFlickerConfig",
                 MethodAttributes.Public | MethodAttributes.Virtual | MethodAttributes.Final |
                 MethodAttributes.NewSlot | MethodAttributes.HideBySig,
-                cfgRef);
-            var vCfg = new VariableDefinition(cfgRef);
-            getter.Body.Variables.Add(vCfg);
-            getter.Body.InitLocals = true;
-            ILProcessor il = getter.Body.GetILProcessor();
-            il.Append(il.Create(OpCodes.Ldloca, vCfg));
-            il.Append(il.Create(OpCodes.Initobj, cfgRef));
+                module.TypeSystem.Void);
+            filler.Parameters.Add(new ParameterDefinition("dst", ParameterAttributes.None, cfgRef));
+            ILProcessor il = filler.Body.GetILProcessor();
+            Instruction retInst = il.Create(OpCodes.Ret);
+            il.Append(il.Create(OpCodes.Ldarg_1));
+            il.Append(il.Create(OpCodes.Brfalse, retInst));
 
             var pairs = new[]
             {
@@ -2620,17 +2619,16 @@ static class VitaOpt
             for (int i = 0; i < pairs.Length; i++)
             {
                 var dstField = new FieldReference(pairs[i].Key, pairs[i].Value.FieldType, cfgRef);
-                il.Append(il.Create(OpCodes.Ldloca, vCfg));
+                il.Append(il.Create(OpCodes.Ldarg_1));
                 il.Append(il.Create(OpCodes.Ldarg_0));
                 il.Append(il.Create(OpCodes.Ldfld, pairs[i].Value));
                 il.Append(il.Create(OpCodes.Stfld, dstField));
             }
-            il.Append(il.Create(OpCodes.Ldloc, vCfg));
-            il.Append(il.Create(OpCodes.Ret));
+            il.Append(retInst);
 
-            lf.Methods.Add(getter);
-            changed.Add(getter);
-            log.Add(Tag + " implemented IVitaLightFlicker.GetVitaFlickerConfig() on LightFlicker");
+            lf.Methods.Add(filler);
+            changed.Add(filler);
+            log.Add(Tag + " implemented IVitaLightFlicker.FillVitaFlickerConfig() on LightFlicker");
             hits++;
         }
 
