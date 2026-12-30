@@ -1,0 +1,54 @@
+// Cleanroom Legacy Shaders/Transparent/Diffuse pass 0 (ForwardBase) FP16 fragment program for PS Vita GXM.
+// Always preserves straight alpha (tex.a * _Color.a) without requiring _ALPHABLEND_ON.
+uniform sampler2D _MainTex;
+#ifdef LIGHTMAP_ON
+uniform sampler2D unity_Lightmap;
+#ifdef HAS_unity_Lightmap_HDR
+uniform float4 unity_Lightmap_HDR;
+#endif
+#endif
+#ifdef HAS__Color
+uniform float4 _Color;
+#else
+#define _Color float4(1.0, 1.0, 1.0, 1.0)
+#endif
+#ifdef HAS__LightColor0
+uniform float4 _LightColor0;
+#endif
+#if (defined(FOG_LINEAR) || defined(FOG_EXP) || defined(FOG_EXP2)) && defined(HAS_unity_FogColor)
+uniform float4 unity_FogColor;
+#endif
+
+half4 main(float2 uv0 : TEXCOORD0,
+#ifdef LIGHTMAP_ON
+           float2 uv1 : TEXCOORD1,
+#endif
+           half4 wnormal_ndl : TEXCOORD2,
+           half4 hv_fog : TEXCOORD3
+#ifndef LIGHTMAP_ON
+           , half4 vlit : TEXCOORD4
+#endif
+) : COLOR {
+    half4 tex = (half4)tex2D(_MainTex, uv0) * (half4)_Color;
+#ifdef LIGHTMAP_ON
+    half4 lm_raw = (half4)tex2D(unity_Lightmap, uv1);
+#ifdef HAS__LightColor0
+    half3 lcol = (half3)_LightColor0.rgb;
+#else
+    const half3 lcol = half3(0.0, 0.0, 0.0);
+#endif
+#ifdef HAS_unity_Lightmap_HDR
+    half lm_hdr = (half)unity_Lightmap_HDR.x;
+#else
+    half lm_hdr = half(5.0);
+#endif
+    half3 light = lcol * wnormal_ndl.w + (lm_hdr * lm_raw.a) * lm_raw.rgb + half3(0.04, 0.04, 0.05);
+#else
+    half3 light = vlit.xyz;
+#endif
+    half3 col = tex.rgb * light;
+#if (defined(FOG_LINEAR) || defined(FOG_EXP) || defined(FOG_EXP2)) && defined(HAS_unity_FogColor)
+    col = lerp((half3)unity_FogColor.rgb, col, hv_fog.w);
+#endif
+    return half4(saturate(col), tex.a);
+}

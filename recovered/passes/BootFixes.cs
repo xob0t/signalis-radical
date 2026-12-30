@@ -5069,7 +5069,7 @@ static class BootFixes
         var vec3X = new FieldReference("x", module.TypeSystem.Single, vec3Type);
 
         // 1. RootMotion.FinalIK.IKSolverAim::GetClampedIKPosition():
-        //    replace __native_0x180256030 in clampSmoothing loop with `float s = Mathf.Sin(v11 * 1.57079637f); v11 = s * s;`
+        //    replace __native_0x180256030 in clampSmoothing loop with `v11 = Mathf.Sin(v11 * 1.57079637f);`
         TypeDefinition aimTd = module.GetType("RootMotion.FinalIK.IKSolverAim");
         if (aimTd != null)
         {
@@ -5106,8 +5106,6 @@ static class BootFixes
                             il.Create(OpCodes.Ldc_R4, 1.57079637f),
                             il.Create(OpCodes.Mul),
                             il.Create(OpCodes.Call, mathfSin),
-                            il.Create(OpCodes.Dup),
-                            il.Create(OpCodes.Mul),
                             il.Create(OpCodes.Stloc, vOut),
                         })
                         {
@@ -5195,6 +5193,238 @@ static class BootFixes
                     }
                     if (!patched) errors.Add(Tag + ": could not patch IKSolverAim::RotateToTarget");
                 }
+            }
+        }
+
+        // 2b. RootMotion.FinalIK.IKSolverLookAt::OnInitiate():
+        //     Rewind dropped Transform::get_position() return buffer (pop + __load8(__undefined()) +
+        //     __load4((__undefined() + 8L))), causing LookAtIK.Start/LateUpdate to throw
+        //     NotSupportedException in LOV_Reeducation (Aula). Restore `IKPosition = bonePos + root.forward * 3f`.
+        // 2c. RootMotion.FinalIK.IKSolverLookAt::GetForwards(...):
+        //     replace __native_0x180256030 in clampSmoothing loop with `v9 = Mathf.Sin(v9 * 1.57079637f);`
+        TypeDefinition lookTd = module.GetType("RootMotion.FinalIK.IKSolverLookAt");
+        if (lookTd != null)
+        {
+            MethodDefinition mInit = lookTd.Methods.FirstOrDefault(
+                m => m.Name == "OnInitiate" && m.HasBody && m.Parameters.Count == 0);
+            if (mInit != null)
+            {
+                MethodBody body = mInit.Body;
+                Repairs.Cleanup.LongBranches(body);
+                var insns = body.Instructions;
+                ILProcessor il = body.GetILProcessor();
+
+                int getPosIdx = -1;
+                int stIkIdx = -1;
+                FieldReference fRoot = null;
+                FieldReference fIkPos = null;
+                MethodReference mGetFwd = null;
+                MethodReference vec3Ctor = null;
+                FieldReference vec3XRef = null;
+                FieldReference vec3YRef = null;
+                FieldReference vec3ZRef = null;
+
+                for (int i = 0; i + 6 < insns.Count; i++)
+                {
+                    var mr = insns[i].Operand as MethodReference;
+                    if (mr != null && mr.DeclaringType.FullName == "UnityEngine.Transform" &&
+                        mr.Name == "get_position" && mr.Parameters.Count == 0 &&
+                        insns[i + 1].OpCode == OpCodes.Pop &&
+                        insns[i + 2].OpCode == OpCodes.Ldstr &&
+                        (string)insns[i + 2].Operand == "__load8(__undefined())" &&
+                        insns[i + 5].OpCode == OpCodes.Ldstr &&
+                        (string)insns[i + 5].Operand == "__load4((__undefined() + 8L))")
+                    {
+                        getPosIdx = i;
+                        for (int j = i + 6; j < insns.Count; j++)
+                        {
+                            var fr = insns[j].Operand as FieldReference;
+                            var mr2 = insns[j].Operand as MethodReference;
+                            if (fr != null && fr.Name == "root" && fr.DeclaringType.FullName == "RootMotion.FinalIK.IKSolver")
+                                fRoot = fr;
+                            else if (mr2 != null && mr2.Name == "get_forward" && mr2.DeclaringType.FullName == "UnityEngine.Transform")
+                                mGetFwd = mr2;
+                            else if (fr != null && fr.DeclaringType.FullName == "UnityEngine.Vector3")
+                            {
+                                if (fr.Name == "x") vec3XRef = fr;
+                                else if (fr.Name == "y") vec3YRef = fr;
+                                else if (fr.Name == "z") vec3ZRef = fr;
+                            }
+                            else if (mr2 != null && mr2.Name == ".ctor" && mr2.DeclaringType.FullName == "UnityEngine.Vector3" &&
+                                     mr2.Parameters.Count == 3)
+                                vec3Ctor = mr2;
+                            else if (insns[j].OpCode == OpCodes.Stfld && fr != null &&
+                                     fr.Name == "IKPosition" && fr.DeclaringType.FullName == "RootMotion.FinalIK.IKSolver")
+                            {
+                                fIkPos = fr;
+                                stIkIdx = j;
+                                break;
+                            }
+                        }
+                        break;
+                    }
+                }
+
+                bool innerBranch = false;
+                if (getPosIdx >= 0 && stIkIdx > getPosIdx)
+                {
+                    var span = new HashSet<Instruction>();
+                    for (int k = getPosIdx + 1; k <= stIkIdx; k++) span.Add(insns[k]);
+                    foreach (Instruction ins in insns)
+                    {
+                        var tgt = ins.Operand as Instruction;
+                        if (tgt != null && span.Contains(tgt)) { innerBranch = true; break; }
+                        var tgts = ins.Operand as Instruction[];
+                        if (tgts != null && tgts.Any(span.Contains)) { innerBranch = true; break; }
+                    }
+                }
+
+                if (getPosIdx >= 0 && stIkIdx > getPosIdx && !innerBranch &&
+                    fRoot != null && fIkPos != null && mGetFwd != null && vec3Ctor != null &&
+                    vec3XRef != null && vec3YRef != null && vec3ZRef != null)
+                {
+                    var vBonePos = new VariableDefinition(vec3Ctor.DeclaringType);
+                    var vRootFwd = new VariableDefinition(vec3Ctor.DeclaringType);
+                    body.Variables.Add(vBonePos);
+                    body.Variables.Add(vRootFwd);
+
+                    Instruction anchor = insns[getPosIdx];
+                    for (int k = getPosIdx + 1; k <= stIkIdx; k++)
+                    {
+                        insns[k].OpCode = OpCodes.Nop;
+                        insns[k].Operand = null;
+                    }
+                    Instruction cur = anchor;
+                    foreach (Instruction ins in new[]
+                    {
+                        il.Create(OpCodes.Stloc, vBonePos),
+                        il.Create(OpCodes.Ldarg_0),
+                        il.Create(OpCodes.Ldfld, fRoot),
+                        il.Create(OpCodes.Callvirt, mGetFwd),
+                        il.Create(OpCodes.Stloc, vRootFwd),
+                        il.Create(OpCodes.Ldarg_0),
+                        il.Create(OpCodes.Ldloca, vRootFwd),
+                        il.Create(OpCodes.Ldfld, vec3XRef),
+                        il.Create(OpCodes.Ldc_R4, 3.0f),
+                        il.Create(OpCodes.Mul),
+                        il.Create(OpCodes.Ldloca, vBonePos),
+                        il.Create(OpCodes.Ldfld, vec3XRef),
+                        il.Create(OpCodes.Add),
+                        il.Create(OpCodes.Ldloca, vRootFwd),
+                        il.Create(OpCodes.Ldfld, vec3YRef),
+                        il.Create(OpCodes.Ldc_R4, 3.0f),
+                        il.Create(OpCodes.Mul),
+                        il.Create(OpCodes.Ldloca, vBonePos),
+                        il.Create(OpCodes.Ldfld, vec3YRef),
+                        il.Create(OpCodes.Add),
+                        il.Create(OpCodes.Ldloca, vRootFwd),
+                        il.Create(OpCodes.Ldfld, vec3ZRef),
+                        il.Create(OpCodes.Ldc_R4, 3.0f),
+                        il.Create(OpCodes.Mul),
+                        il.Create(OpCodes.Ldloca, vBonePos),
+                        il.Create(OpCodes.Ldfld, vec3ZRef),
+                        il.Create(OpCodes.Add),
+                        il.Create(OpCodes.Newobj, vec3Ctor),
+                        il.Create(OpCodes.Stfld, fIkPos),
+                    })
+                    {
+                        il.InsertAfter(cur, ins);
+                        cur = ins;
+                    }
+                    ClearRewindNote(body);
+                    changed.Add(mInit);
+                    n++;
+                }
+                else
+                {
+                    errors.Add(Tag + ": could not patch IKSolverLookAt::OnInitiate");
+                }
+            }
+            else
+            {
+                errors.Add(Tag + ": missing IKSolverLookAt::OnInitiate");
+            }
+
+            MethodDefinition mFwd = lookTd.Methods.FirstOrDefault(
+                m => m.Name == "GetForwards" && m.HasBody && m.Parameters.Count == 5);
+            if (mFwd != null && mFwd.Body.Variables.Count > 9)
+            {
+                MethodBody body = mFwd.Body;
+                Repairs.Cleanup.LongBranches(body);
+                var insns = body.Instructions;
+                ILProcessor il = body.GetILProcessor();
+                VariableDefinition vIn = body.Variables[2];
+                VariableDefinition vOut = body.Variables[9];
+                bool patched = false;
+                if (vIn.VariableType.FullName == "System.Single" && vOut.VariableType.FullName == "System.Single")
+                {
+                    for (int i = 0; i + 1 < insns.Count; i++)
+                    {
+                        if (insns[i].OpCode != OpCodes.Ldstr) continue;
+                        string s = insns[i].Operand as string;
+                        if (s == null || !s.Contains("__native_0x180256030")) continue;
+                        var effMr = insns[i + 1].Operand as MethodReference;
+                        if (effMr == null || effMr.DeclaringType.FullName != "__Rewind" || effMr.Name != "Effect")
+                            continue;
+
+                        // Locate the `clampSmoothing <= 0` skip branch preceding the loop header.
+                        int skipIdx = -1;
+                        for (int k = i - 1; k >= 0 && k >= i - 16; k--)
+                        {
+                            if (insns[k].OpCode == OpCodes.Brtrue)
+                            {
+                                skipIdx = k;
+                                break;
+                            }
+                        }
+                        if (skipIdx < 0) break;
+
+                        Instruction skipTarget = insns[skipIdx].Operand as Instruction;
+                        // Sanity check: the skip branch target initializes vOut = vIn (`nop; ldloc.2; stloc.s V_9`).
+                        int tgtIdx = skipTarget != null ? insns.IndexOf(skipTarget) : -1;
+                        if (tgtIdx < 0 || tgtIdx + 2 >= insns.Count ||
+                            !(insns[tgtIdx + 1].OpCode == OpCodes.Ldloc_2 ||
+                              (insns[tgtIdx + 1].OpCode == OpCodes.Ldloc && insns[tgtIdx + 1].Operand == vIn) ||
+                              (insns[tgtIdx + 1].OpCode == OpCodes.Ldloc_S && insns[tgtIdx + 1].Operand == vIn)) ||
+                            !((insns[tgtIdx + 2].OpCode == OpCodes.Stloc || insns[tgtIdx + 2].OpCode == OpCodes.Stloc_S) &&
+                              insns[tgtIdx + 2].Operand == vOut))
+                            break;
+
+                        // Initialize vOut = vIn right after the skip branch (before the loop back-edge target).
+                        Instruction initAnchor = insns[skipIdx + 1];
+                        il.InsertBefore(initAnchor, il.Create(OpCodes.Ldloc, vIn));
+                        il.InsertBefore(initAnchor, il.Create(OpCodes.Stloc, vOut));
+
+                        // Replace `__native_0x180256030` Effect (shifted by +2) with Mathf.Sin(vOut * PI/2).
+                        int hit = i + 2;
+                        Instruction anchor = insns[hit];
+                        insns[hit].OpCode = OpCodes.Nop; insns[hit].Operand = null;
+                        insns[hit + 1].OpCode = OpCodes.Nop; insns[hit + 1].Operand = null;
+                        Instruction cur = anchor;
+                        foreach (Instruction ins in new[]
+                        {
+                            il.Create(OpCodes.Ldloc, vOut),
+                            il.Create(OpCodes.Ldc_R4, 1.57079637f),
+                            il.Create(OpCodes.Mul),
+                            il.Create(OpCodes.Call, mathfSin),
+                            il.Create(OpCodes.Stloc, vOut),
+                        })
+                        {
+                            il.InsertAfter(cur, ins);
+                            cur = ins;
+                        }
+                        ClearRewindNote(body);
+                        changed.Add(mFwd);
+                        n++;
+                        patched = true;
+                        break;
+                    }
+                }
+                if (!patched) errors.Add(Tag + ": could not patch IKSolverLookAt::GetForwards");
+            }
+            else
+            {
+                errors.Add(Tag + ": missing IKSolverLookAt::GetForwards");
             }
         }
 

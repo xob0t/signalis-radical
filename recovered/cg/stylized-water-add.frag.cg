@@ -1,0 +1,72 @@
+// Cleanroom StylizedWater/Desktop pass 2 (ForwardAdd) FP16 fragment program for PS Vita GXM.
+// Matches stylized-water.frag.cg water tint/ripple and forward-add.frag.cg analytic point/spot
+// attenuation with zero _MainTex dependency (StylizedWater/Desktop exposes no _MainTex sampler).
+// StylizedWater/Desktop exposes HAS_unity_FogParams only on the fragment stage, so fog is
+// evaluated here from vertex clip depth (wpos.w) when HAS_unity_FogParams is defined.
+#ifdef SPOT
+uniform sampler2D _LightTexture0;
+#endif
+#ifdef HAS__WaterColor
+uniform float4 _WaterColor;
+#else
+#define _WaterColor float4(0.12, 0.28, 0.34, 0.85)
+#endif
+#ifdef HAS__WaterShallowColor
+uniform float4 _WaterShallowColor;
+#else
+#define _WaterShallowColor float4(0.25, 0.52, 0.58, 0.75)
+#endif
+#ifdef HAS__LightColor0
+uniform float4 _LightColor0;
+#else
+#define _LightColor0 float4(0.0, 0.0, 0.0, 1.0)
+#endif
+#if (defined(FOG_LINEAR) || defined(FOG_EXP) || defined(FOG_EXP2)) && defined(HAS_unity_FogParams)
+uniform float4 unity_FogParams;
+#endif
+
+half4 main(float2 uv0 : TEXCOORD0,
+#ifdef SPOT
+           float4 cookie_proj : TEXCOORD1,
+#endif
+           half4 wnormal : TEXCOORD2,
+           float4 wpos : TEXCOORD3,
+           float4 lcoord : TEXCOORD4,
+           float3 lvec : TEXCOORD5) : COLOR {
+    half ripple = half(0.5) + half(0.5) * (half)sin(uv0.x * 16.0) * (half)cos(uv0.y * 16.0);
+    half4 wc = lerp((half4)_WaterColor, (half4)_WaterShallowColor, ripple * half(0.35));
+#ifdef SPOT
+    // Substitute a safe denominator only for non-positive w so valid positive w is undistorted.
+    float safe_w = (cookie_proj.w > 0.0) ? cookie_proj.w : 1.0;
+    float3 safe_cookie_proj = float3(cookie_proj.xy, safe_w);
+    half cookie = (half)tex2Dproj(_LightTexture0, safe_cookie_proj).a;
+#endif
+    // Keep lvec length squared in FP32 so long-range lights (>= 256) never overflow FP16.
+    float3 ldir = lvec * rsqrt(max(dot(lvec, lvec), 1e-12));
+    half ndl = saturate(dot(wnormal.xyz, (half3)ldir));
+
+    half atten = half(1.0);
+#if defined(SPOT) || defined(POINT) || defined(POINT_COOKIE)
+    half d2 = (half)min(dot(lcoord.xyz, lcoord.xyz), 1.0);
+    half fade = saturate((half(1.0) - d2) * half(2.7777778));
+    atten = (half(1.0) / (half(1.0) + half(25.0) * d2)) * fade;
+#ifdef SPOT
+    half in_w = (lcoord.w > 0.0) ? cookie : half(0.0);
+    float edge = max(abs(lcoord.x), abs(lcoord.y));
+    atten *= (edge <= 0.5 * lcoord.w) ? in_w : half(0.0);
+#endif
+#endif
+
+    half fog = wnormal.w;
+#if defined(FOG_LINEAR) && defined(HAS_unity_FogParams)
+    fog = (half)saturate(wpos.w * unity_FogParams.z + unity_FogParams.w);
+#elif defined(FOG_EXP) && defined(HAS_unity_FogParams)
+    fog = (half)saturate(exp2(-max(0.0, wpos.w * unity_FogParams.y)));
+#elif defined(FOG_EXP2) && defined(HAS_unity_FogParams)
+    float fz = max(0.0, wpos.w * unity_FogParams.x);
+    fog = (half)saturate(exp2(-(fz * fz)));
+#endif
+
+    half3 col = wc.rgb * ((half3)_LightColor0.rgb * (ndl * atten * fog));
+    return half4(saturate(col), wc.a);
+}

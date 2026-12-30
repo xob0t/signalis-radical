@@ -205,7 +205,7 @@ void main(float3 position : POSITION, float3 normal : NORMAL, float4 color : COL
 #endif
 
     o_wnormal = float4(wn, fog);
-    o_wpos = float4(w.xyz, 1.0);
+    o_wpos = float4(w.xyz, c.z);
     o_light = _WorldSpaceLightPos0.xyz - w.xyz * _WorldSpaceLightPos0.w;
     o_color = color;
 }

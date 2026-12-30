@@ -1,0 +1,49 @@
+// Cleanroom Legacy Shaders/Transparent/Diffuse pass 1 (ForwardAdd) FP16 fragment program for PS Vita GXM.
+// Always preserves straight alpha (tex.a * _Color.a) for SrcAlpha:One blending without _ALPHABLEND_ON.
+// Shipped Transparent/Diffuse vertex variants never read COLOR0, so no vertex color modulation is applied.
+#ifdef SPOT
+uniform sampler2D _LightTexture0;
+#endif
+uniform sampler2D _MainTex;
+#ifdef HAS__Color
+uniform float4 _Color;
+#else
+#define _Color float4(1.0, 1.0, 1.0, 1.0)
+#endif
+#ifdef HAS__LightColor0
+uniform float4 _LightColor0;
+#else
+#define _LightColor0 float4(0.0, 0.0, 0.0, 1.0)
+#endif
+
+half4 main(float2 uv0 : TEXCOORD0,
+#ifdef SPOT
+           float4 cookie_proj : TEXCOORD1,
+#endif
+           half4 wnormal : TEXCOORD2,
+           float4 lcoord : TEXCOORD4,
+           float3 lvec : TEXCOORD5) : COLOR {
+    half4 tex = (half4)tex2D(_MainTex, uv0) * (half4)_Color;
+#ifdef SPOT
+    float safe_w = (cookie_proj.w > 0.0) ? cookie_proj.w : 1.0;
+    float3 safe_cookie_proj = float3(cookie_proj.xy, safe_w);
+    half cookie = (half)tex2Dproj(_LightTexture0, safe_cookie_proj).a;
+#endif
+    float3 ldir = lvec * rsqrt(max(dot(lvec, lvec), 1e-12));
+    half ndl = saturate(dot(wnormal.xyz, (half3)ldir));
+
+    half atten = half(1.0);
+#if defined(SPOT) || defined(POINT) || defined(POINT_COOKIE)
+    half d2 = (half)min(dot(lcoord.xyz, lcoord.xyz), 1.0);
+    half fade = saturate((half(1.0) - d2) * half(2.7777778));
+    atten = (half(1.0) / (half(1.0) + half(25.0) * d2)) * fade;
+#ifdef SPOT
+    half in_w = (lcoord.w > 0.0) ? cookie : half(0.0);
+    float edge = max(abs(lcoord.x), abs(lcoord.y));
+    atten *= (edge <= 0.5 * lcoord.w) ? in_w : half(0.0);
+#endif
+#endif
+
+    half3 col = tex.rgb * ((half3)_LightColor0.rgb * (ndl * atten * wnormal.w));
+    return half4(saturate(col), tex.a);
+}

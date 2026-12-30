@@ -494,6 +494,121 @@ class PackTests(unittest.TestCase):
         self.assertEqual(floats, {b"_DissolveAmount", b"_DissolveUVScale",
                                   b"_DissolveInverseOne", b"_DissolveInverseTwo"})
 
+    def test_water_shader_passes(self):
+        cg = ROOT / "recovered/cg"
+        rows = [line.split("\t") for line in (cg / "cg-programs.txt").read_text().splitlines()
+                if line.startswith("program\t")]
+        by_key = {(r[1], r[2]): r[3:] for r in rows}
+
+        # Every water shader used across SIGNALIS scenes must cover both ForwardBase and ForwardAdd.
+        self.assertEqual(
+            by_key["StylizedWater/Desktop", "1"],
+            ["-", "forward-lit.vert.cg", "stylized-water.frag.cg",
+             "blend=SrcAlpha:OneMinusSrcAlpha blend_alpha=Zero:One"],
+        )
+        self.assertEqual(
+            by_key["StylizedWater/Desktop", "2"],
+            ["-", "forward-add.vert.cg", "stylized-water-add.frag.cg",
+             "blend=SrcAlpha:One blend_alpha=Zero:One"],
+        )
+        self.assertEqual(
+            by_key["StylizedWater/Particle/Desktop", "0"],
+            ["-", "toon-fwd.vert.cg", "toon-fwd.frag.cg"],
+        )
+        self.assertEqual(
+            by_key["StylizedWater/Particle/Desktop", "1"],
+            ["-", "forward-add.vert.cg", "forward-add.frag.cg"],
+        )
+        self.assertEqual(
+            by_key["Legacy Shaders/Transparent/Diffuse", "0"],
+            ["-", "standard-fwd.vert.cg", "transparent-diffuse-fwd.frag.cg",
+             "blend=SrcAlpha:OneMinusSrcAlpha blend_alpha=Zero:One"],
+        )
+        self.assertEqual(
+            by_key["Legacy Shaders/Transparent/Diffuse", "1"],
+            ["-", "forward-add.vert.cg", "transparent-diffuse-add.frag.cg",
+             "blend=SrcAlpha:One blend_alpha=Zero:One"],
+        )
+
+        # Depth-invariance: StylizedWater/Desktop pass 1 (forward-lit) and pass 2 (forward-add)
+        # share identical column-FMA world transform order.
+        for vs_name in ("forward-lit.vert.cg", "forward-add.vert.cg"):
+            vs_src = (cg / vs_name).read_text()
+            self.assertIn("w = unity_ObjectToWorld[3];", vs_src)
+            self.assertIn("w = unity_ObjectToWorld[2] * position.z + w;", vs_src)
+            self.assertIn("w = unity_ObjectToWorld[1] * position.y + w;", vs_src)
+            self.assertIn("w = unity_ObjectToWorld[0] * position.x + w;", vs_src)
+
+        # Safety guards on the additive water & transparent diffuse fragment shaders.
+        for fs_name in ("stylized-water-add.frag.cg", "transparent-diffuse-add.frag.cg"):
+            fs_src = (cg / fs_name).read_text()
+            self.assertIn("float4 lcoord : TEXCOORD4,", fs_src)
+            self.assertIn("float3 lvec : TEXCOORD5", fs_src)
+            self.assertIn("lvec * rsqrt(max(dot(lvec, lvec), 1e-12))", fs_src)
+            self.assertIn("(half)min(dot(lcoord.xyz, lcoord.xyz), 1.0)", fs_src)
+            self.assertIn("float safe_w = (cookie_proj.w > 0.0) ? cookie_proj.w : 1.0;", fs_src)
+            self.assertIn("(lcoord.w > 0.0) ? cookie : half(0.0)", fs_src)
+            self.assertIn("(edge <= 0.5 * lcoord.w) ? in_w : half(0.0)", fs_src)
+        water_add_src = (cg / "stylized-water-add.frag.cg").read_text()
+        self.assertNotIn("sampler2D _MainTex", water_add_src)
+        self.assertIn("uniform float4 unity_FogParams;", water_add_src)
+        self.assertIn("float4 wpos : TEXCOORD3,", water_add_src)
+        self.assertIn("ndl * atten * fog", water_add_src)
+        self.assertIn("o_wpos = float4(w.xyz, c.z);", (cg / "forward-add.vert.cg").read_text())
+        trans_add_src = (cg / "transparent-diffuse-add.frag.cg").read_text()
+        self.assertNotIn(": COLOR0", trans_add_src)
+        self.assertNotIn("color.rgb", trans_add_src)
+        self.assertIn("ndl * atten * wnormal.w", trans_add_src)
+
+        compiler = os.environ.get("RADICAL_PSP2CGC") or shutil.which("psp2cgc")
+        cpp = shutil.which("cpp")
+        water_variants = [
+            ("stylized-water-add.frag.cg", "SPOT _LIGHTING_ON HAS__WaterColor HAS__WaterShallowColor HAS__LightColor0"),
+            ("stylized-water-add.frag.cg", "SPOT _LIGHTING_ON _MACRO_WAVES_ON _SECONDARY_WAVES_ON FOG_EXP2 HAS__WaterColor HAS__WaterShallowColor HAS__LightColor0 HAS_unity_FogParams"),
+            ("stylized-water-add.frag.cg", "POINT _LIGHTING_ON FOG_EXP HAS__WaterColor HAS__WaterShallowColor HAS__LightColor0 HAS_unity_FogParams"),
+            ("stylized-water-add.frag.cg", "DIRECTIONAL FOG_LINEAR HAS__LightColor0 HAS_unity_FogParams"),
+            ("stylized-water-add.frag.cg", "POINT"),
+            ("transparent-diffuse-fwd.frag.cg", "DIRECTIONAL HAS__Color HAS__LightColor0"),
+            ("transparent-diffuse-fwd.frag.cg", "DIRECTIONAL LIGHTMAP_ON FOG_LINEAR HAS__Color HAS__LightColor0 HAS_unity_Lightmap_HDR HAS_unity_FogColor"),
+            ("transparent-diffuse-fwd.frag.cg", "DIRECTIONAL"),
+            ("transparent-diffuse-add.frag.cg", "SPOT HAS__Color HAS__LightColor0"),
+            ("transparent-diffuse-add.frag.cg", "POINT HAS__Color HAS__LightColor0"),
+            ("transparent-diffuse-add.frag.cg", "DIRECTIONAL"),
+        ]
+        work = ROOT / "work"
+        work.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=work) as tmp:
+            for name, flags in water_variants:
+                arguments = ["-D" + flag for flag in flags.split()]
+                if compiler:
+                    cmd = [compiler, "-W1", "-profile", "sce_fp_psp2", *arguments,
+                           "-o", str(Path(tmp) / "out.gxp"), str(cg / name)]
+                elif cpp:
+                    cmd = [cpp, "-P", *arguments, str(cg / name)]
+                else:
+                    continue
+                result = subprocess.run(cmd, capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, name + " " + flags + result.stderr)
+                if compiler:
+                    self.assertNotRegex(result.stdout + result.stderr, r"(?i)\bwarning\b|D5202", name + " " + flags)
+                    params = list(self.gxp_parameters((Path(tmp) / "out.gxp").read_bytes()))
+                    samplers = {p for p, kind, *_ in params if kind & 15 == 2}
+                    uniforms = {p for p, kind, *_ in params if kind & 15 == 1}
+                    if name == "stylized-water-add.frag.cg":
+                        self.assertNotIn(b"_MainTex", samplers)
+                        expected_samplers = {b"_LightTexture0"} if "SPOT" in flags.split() else set()
+                        self.assertEqual(samplers, expected_samplers, flags)
+                        self.assertEqual(b"_WaterColor" in uniforms, "HAS__WaterColor" in flags and "HAS__LightColor0" in flags)
+                        self.assertEqual(b"_WaterShallowColor" in uniforms, "HAS__WaterShallowColor" in flags and "HAS__LightColor0" in flags)
+                        has_fog_mode = any(k in flags.split() for k in ("FOG_LINEAR", "FOG_EXP", "FOG_EXP2"))
+                        self.assertEqual(b"unity_FogParams" in uniforms, has_fog_mode and "HAS_unity_FogParams" in flags and "HAS__LightColor0" in flags)
+                    elif name == "transparent-diffuse-fwd.frag.cg":
+                        expected_samplers = {b"_MainTex", b"unity_Lightmap"} if "LIGHTMAP_ON" in flags.split() else {b"_MainTex"}
+                        self.assertEqual(samplers, expected_samplers, flags)
+                    elif name == "transparent-diffuse-add.frag.cg":
+                        expected_samplers = {b"_MainTex", b"_LightTexture0"} if "SPOT" in flags.split() else {b"_MainTex"}
+                        self.assertEqual(samplers, expected_samplers, flags)
+
     def test_lower_deck_fog_uses_tint_opacity_in_both_light_passes(self):
         # WhitePixel01 has alpha 3/255. Sampling it again for opacity would
         # erase almost all of the lower deck fog in both light passes.

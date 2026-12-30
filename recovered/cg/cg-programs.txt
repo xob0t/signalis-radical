@@ -200,6 +200,9 @@ program	Shader Forge/WallFloorTri	0	-	standard-fwd.vert.cg	standard-fwd.frag.cg
 program	Shader Forge/WallFloorTri	1	-	forward-add.vert.cg	forward-add.frag.cg
 program	Shader Forge/RampAndDissolveTut	0	-	forward-lit.vert.cg	gradual-burn.frag.cg
 program	StylizedWater/Desktop	1	-	forward-lit.vert.cg	stylized-water.frag.cg	blend=SrcAlpha:OneMinusSrcAlpha blend_alpha=Zero:One
+program	StylizedWater/Desktop	2	-	forward-add.vert.cg	stylized-water-add.frag.cg	blend=SrcAlpha:One blend_alpha=Zero:One
+program	Legacy Shaders/Transparent/Diffuse	0	-	standard-fwd.vert.cg	transparent-diffuse-fwd.frag.cg	blend=SrcAlpha:OneMinusSrcAlpha blend_alpha=Zero:One
+program	Legacy Shaders/Transparent/Diffuse	1	-	forward-add.vert.cg	transparent-diffuse-add.frag.cg	blend=SrcAlpha:One blend_alpha=Zero:One
 program	UCLA Game Lab/Wireframe/Single-Sided	0	-	unlit-tex-vcolor.vert.cg	unlit-tex-vcolor.frag.cg
 program	UCLA Game Lab/Wireframe/Single-Sided Cutout	0	-	unlit-tex-vcolor.vert.cg	unlit-tex-vcolor.frag.cg
 program	UCLA Game Lab/Wireframe/Double-Sided Cutout	0	-	unlit-tex-vcolor.vert.cg	unlit-tex-vcolor.frag.cg
