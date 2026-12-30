@@ -20,8 +20,8 @@ Inspected from the pinned Steam build (`AppID 1262350`, build `20243420`, depot 
    - Pinned Steam build verification (`GameAssembly.dll` + `global-metadata.dat` SHA-256).
    - Full recovered assembly graph and IL repair passes (`recovered/passes/`, wired via `recovered/game-pack.json`: `AstarFixes`, `BclCompat`/`StructCoerce`, `BookFixes`, `BootFixes`, `CombatFixes`, `EventCameraFixes`, `GameplayAudit`, `GameplayReferenceFixes`, `MapSaveFixes`, `ProgressionFixes`, `PuzzleArrayFixes`, `RadioFix`, `RuntimeMathFixes`, `TimerFixes`, `UnityApiRestore`).
 2. **Stage 2 — Middleware replacements & `dn2cpp` PC compile — Complete**
-   - `Platform.cs` strips/stubs Steamworks, DualSense native plugins, `fccore`, `SDL2`, and outbound network calls (`forbid` / `forbid_native`).
-   - `RewiredStub.cs` bridges Rewired actions, axes, controller layouts, and Vita back/front touch zones onto Radical's input layer.
+   - `Platform.cs` strips/stubs Steamworks, DualSense native plugins, `fccore`, and outbound network calls (`forbid` / `forbid_native`).
+   - `RewiredStub.cs` strips/stubs `SDL2` and bridges Rewired actions, axes, controller layouts, and Vita back/front touch zones onto Radical's input layer.
    - `SignalisFmodPass.cs`, `SignalisFmodSetup.cs`, `FmodUnityBridge.cs`, and `tools/export_fmod.py` implement bank loading, bus routing, Vita voice/stream budgets, and radio FFT spectrum taps across all 15 banks.
 3. **Stage 3 — Static icall audit & PC gameplay verification — Complete**
    - `StartupPC` -> `MainMenu` -> New Game -> `PEN_Wreck` and campaign rooms verified under `x64-dn2cpp` with Odin serialization, A* pathfinding, Timeline cutscenes, saves, CRT/post-processing, and FMOD playback.

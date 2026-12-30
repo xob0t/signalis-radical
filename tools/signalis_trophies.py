@@ -31,7 +31,6 @@ import sys
 import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
-import zipfile
 from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFilter, ImageFont

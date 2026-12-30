@@ -44,7 +44,7 @@ Playable on **Windows x64 (`x64-dn2cpp`)** and **PS Vita (`SGNL00001`)** with fu
 
 ## Setup and Windows Build
 
-Requires a sibling checkout of [xob0t/radical](https://github.com/xob0t/radical) (or `RADICAL_ROOT`), a sibling checkout of `rewind-fork` / [xob0t/Rewind-IL2CPP-Decompiler](https://github.com/xob0t/Rewind-IL2CPP-Decompiler) (or `REWIND_ROOT` / `REWIND_EXE` + `REWIND_SIGNATURES`), MinGW-w64, Python 3.11+ with `UnityPy` and `Pillow`, .NET Framework `csc`, the .NET SDK, and Radical's pinned [dn2cpp checkout](https://github.com/xob0t/radical/blob/main/docs/aot-runtime.md#setup-and-updating-the-dn2cpp-pin). Set `SIGNALIS_GAME` to the folder containing `SIGNALIS_Data` (or pass `--game <folder>`); Steam's default library path is checked automatically.
+Requires a sibling checkout of [xob0t/radical](https://github.com/xob0t/radical) (or `RADICAL_ROOT`), a sibling checkout of `rewind-fork` / [xob0t/Rewind-IL2CPP-Decompiler](https://github.com/xob0t/Rewind-IL2CPP-Decompiler) (or `REWIND_ROOT` / `REWIND_EXE` + `REWIND_SIGNATURES`), MinGW-w64, Python 3.11+ with `UnityPy`, `Pillow`, and `NumPy`, .NET Framework `csc`, the .NET SDK, and Radical's pinned [dn2cpp checkout](https://github.com/xob0t/radical/blob/main/docs/aot-runtime.md#setup-and-updating-the-dn2cpp-pin). Set `SIGNALIS_GAME` to the folder containing `SIGNALIS_Data` (or pass `--game <folder>`); Steam's default library path is checked automatically.
 
 1. In the Radical checkout, build with 3D physics enabled:
    ```powershell
