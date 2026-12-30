@@ -54,6 +54,7 @@ AXIS_RS_X = 3  # -1 left, +1 right
 AXIS_RS_Y = 4  # -1 up,   +1 down
 AXIS_DPAD_X = 5  # -1 left, +1 right
 AXIS_DPAD_Y = 6  # +1 up,   -1 down
+AXIS_LT = 8      # PC Xbox 360 Left Trigger (Aim Mode); paired with BTN_L for Vita
 
 # Strict fatal log patterns that fail ANY playtest route immediately.
 FATAL_LOG_PATTERNS: Tuple[Tuple[str, re.Pattern[str]], ...] = (
@@ -472,6 +473,7 @@ def screenshot_metrics(path: pathlib.Path) -> Optional[Dict[str, float]]:
         "width": float(arr.shape[1]),
         "height": float(arr.shape[0]),
         "mean_luma": float(luma.mean()),
+        "luma_std": float(luma.std()),
         "lit_ratio": lit_ratio,
         "edge_mean": edge_mean,
         "edge_p99": edge_p99,
@@ -938,6 +940,398 @@ def _verify_field_manual(
     return res
 
 
+SCHOOL_FRAMES = (835, 1025, 1045, 1046, 1047, 1060, 1080)
+SCHOOL_SHOTS = (835, 1080)
+_SCHOOL_CLASSROOM = "Events/ROT_School/RES_School/Classroom"
+_SCHOOL_LIBRARY = "Events/ROT_School/RES_School/Classroom_1"
+_SCHOOL_LIBRARY_PROPS = "Events/ROT_School/RES_School/LibraryFurniture"
+_SCHOOL_WALKER = "Events/ROT_School/CameraOrigin/Walker"
+
+
+def _build_school_visibility_script() -> str:
+    # Enter Events/ROT_School through the normal RES_School intro transition so
+    # ZoomInPoint._active enables EventWalking, then traverse from CullZoneClassRoom
+    # out through the gap and into CullZoneLibrary to verify SchoolPotato::Update().
+    # Note: current Radical Physics3D CharacterController overlaps Walker's child
+    # Interactor BoxCollider (layer 16 vs 17), ejecting Walker by 1.600 units/frame
+    # during EventWalking.Move. Once fixed in Radical, recalibrate this path to walk
+    # through Interaction_1/RadioBuildingDoor and Interaction_4/RadioBuildingDoor so
+    # SchoolPotato's classroom door-open continuation is exercised alongside culling.
+    sb = ScriptBuilder("RES_School: skip intro cutscenes, leave classroom cull zone, stay inside library")
+    sb.comment("Skip Adler Intro 2 and Isa School cutscenes with Circle holds")
+    sb.button(40, BTN_CIRCLE, True)
+    sb.button(165, BTN_CIRCLE, False)
+    sb.button(185, BTN_CIRCLE, True)
+    sb.button(310, BTN_CIRCLE, False)
+    sb.comment("Dismiss Isa's three intro dialogue lines")
+    for frame in (490, 520, 590, 620, 700, 730, 790, 820):
+        sb.tap_button(frame, BTN_CROSS)
+    sb.comment("Turn camera (+156 deg) and move from CullZoneClassRoom into CullZoneLibrary")
+    sb.hold_axis(840, 996, AXIS_RS_X, 1.0)
+    sb.hold_axis(1005, 1038, AXIS_LS_Y, 1.0)
+    return sb.end(1085).render()
+
+
+def _verify_school_visibility(
+    run_dir: pathlib.Path, log_text: str, state: StateTsvData, exit_code: int, check_cg: bool = True
+) -> OracleResult:
+    res = OracleResult(route="school_visibility", passed=False)
+    if exit_code:
+        res.failures.append(f"non-zero exit code: {exit_code}")
+    res.failures.extend(scan_log_for_fatals(log_text, check_cg=check_cg))
+    if "loading scene 'RES_School'" not in log_text:
+        res.failures.append("missing RES_School scene load")
+    for event in (
+        f"input-script frame 40: button joystick1 {BTN_CIRCLE} down",
+        f"input-script frame 165: button joystick1 {BTN_CIRCLE} up",
+        f"input-script frame 185: button joystick1 {BTN_CIRCLE} down",
+        f"input-script frame 310: button joystick1 {BTN_CIRCLE} up",
+        f"input-script frame 840: axis joystick1 {AXIS_RS_X} 1",
+        f"input-script frame 996: axis joystick1 {AXIS_RS_X} 0",
+        f"input-script frame 1005: axis joystick1 {AXIS_LS_Y} 1",
+        f"input-script frame 1038: axis joystick1 {AXIS_LS_Y} 0",
+    ):
+        if not re.search(re.escape(event) + r"(?:\.0+)?(?:\s|$)", log_text):
+            res.failures.append(f"missing {event}")
+
+    expected_active = {
+        835: (True, False, False),
+        1025: (False, False, False),
+        1045: (False, True, True),
+        1046: (False, True, True),
+        1047: (False, True, True),
+        1060: (False, True, True),
+        1080: (False, True, True),
+    }
+    walker_pos: Dict[int, Tuple[float, float]] = {}
+    for frame in SCHOOL_FRAMES:
+        rows = state.details.get(frame, [])
+        paths = {p for kind, p, _ in rows if kind == "go"}
+        walkers = [r for kind, p, r in rows if kind == "go" and p == _SCHOOL_WALKER]
+        if len(walkers) != 1:
+            res.failures.append(f"f{frame}: missing active ROT_School Walker")
+            continue
+        w = walkers[0]
+        if not all(math.isfinite(w.get(k, math.nan)) for k in ("px", "py", "pz")):
+            res.failures.append(f"f{frame}: incomplete Walker position")
+            continue
+        px, pz = w["px"], w["pz"]
+        walker_pos[frame] = (px, pz)
+        if frame == 835 and not (2289.45 <= px <= 2338.89 and -246.96 <= pz <= -199.56):
+            res.failures.append(f"f{frame}: Walker ({px:.2f}, {pz:.2f}) not inside CullZoneClassRoom")
+        elif frame == 1025 and not (-267.70 < pz < -246.96):
+            res.failures.append(f"f{frame}: Walker ({px:.2f}, {pz:.2f}) not in gap outside cull zones")
+        elif frame >= 1045 and not (2290.68 <= px <= 2340.12 and -315.10 <= pz <= -267.70):
+            res.failures.append(f"f{frame}: Walker ({px:.2f}, {pz:.2f}) not inside CullZoneLibrary")
+
+        actual = (
+            _SCHOOL_CLASSROOM in paths,
+            _SCHOOL_LIBRARY in paths,
+            _SCHOOL_LIBRARY_PROPS in paths,
+        )
+        exp = expected_active[frame]
+        if actual != exp:
+            res.failures.append(
+                f"f{frame}: school chunks (Classroom={actual[0]}, Classroom_1={actual[1]}, "
+                f"LibraryFurniture={actual[2]}), expected {exp}"
+            )
+        res.notes.append(
+            f"f{frame}: walker=({px:.2f},{pz:.2f}) cls={actual[0]} lib={actual[1]}/{actual[2]}"
+        )
+
+    shots_loaded: Dict[int, pathlib.Path] = {}
+    for frame in SCHOOL_SHOTS:
+        shot = find_shot(run_dir, frame)
+        if shot is None or "-rt-" in shot.name:
+            res.failures.append(f"f{frame}: missing school backbuffer")
+            continue
+        m = screenshot_metrics(shot)
+        if m is None:
+            res.failures.append(f"f{frame}: need backbuffer, NumPy and Pillow")
+            continue
+        if (
+            m["lit_ratio"] < 0.05
+            or m["mean_luma"] < 0.8
+            or m["edge_mean"] < 0.05
+            or m["luma_std"] < 1.0
+        ):
+            res.failures.append(
+                f"f{frame}: school view appears blank or uniform "
+                f"(lit_ratio={m['lit_ratio']:.4f}, luma={m['mean_luma']:.2f}, "
+                f"std={m['luma_std']:.2f}, edge={m['edge_mean']:.3f})"
+            )
+        else:
+            shots_loaded[frame] = shot
+            res.notes.append(
+                f"f{frame}: lit_ratio={m['lit_ratio']:.3f} mean_luma={m['mean_luma']:.2f} "
+                f"std={m['luma_std']:.2f} edge={m['edge_mean']:.3f}"
+            )
+
+    if 835 in shots_loaded and 1080 in shots_loaded:
+        mae = screenshot_mae(shots_loaded[835], shots_loaded[1080])
+        if mae is not None and mae < 1.0:
+            res.failures.append(f"classroom to library view did not change (MAE={mae:.3f})")
+        elif mae is not None:
+            res.notes.append(f"classroom->library MAE={mae:.2f}")
+
+    res.passed = not res.failures
+    return res
+
+
+SIDESTEP_WINDOW = tuple(range(525, 724, 2))
+SIDESTEP_WEST_WINDOW = (535, 615)
+SIDESTEP_EAST_WINDOW = (620, 700)
+SIDESTEP_DETAIL_FRAMES = (38, 285, 500) + SIDESTEP_WINDOW
+SIDESTEP_SHOTS = (345, 530, 575, 660)
+_EQUIPPED_FLAREGUN_SUFFIX = "/WeaponMount/Weapons/FlareGun"
+
+
+def _completed_step_arcs(
+    samples: Sequence[Tuple[int, float]],
+    ground_max: float = 0.03,
+    lift_thresh: float = 0.05,
+    min_peak: float = 0.08,
+    min_lifted: int = 3,
+) -> List[Tuple[int, float, int]]:
+    """Returns (peak_frame, peak_lift, lifted_count) for each grounded->peak->grounded arc."""
+    arcs: List[Tuple[int, float, int]] = []
+    seen_ground = False
+    in_arc = False
+    peak_f = -1
+    peak_v = -math.inf
+    lifted = 0
+
+    for frame, lift in samples:
+        if lift <= ground_max:
+            if in_arc:
+                if peak_v >= min_peak and lifted >= min_lifted:
+                    arcs.append((peak_f, peak_v, lifted))
+                in_arc = False
+                peak_f = -1
+                peak_v = -math.inf
+                lifted = 0
+            seen_ground = True
+        elif seen_ground:
+            if not in_arc:
+                in_arc = True
+                peak_f = frame
+                peak_v = lift
+                lifted = 1 if lift >= lift_thresh else 0
+            else:
+                if lift > peak_v:
+                    peak_f = frame
+                    peak_v = lift
+                if lift >= lift_thresh:
+                    lifted += 1
+    return arcs
+
+
+def _build_sidestep_foot_lift_script() -> str:
+    # EXC_Mines Office (Save Room): pick up FlareGun, equip it in Inventory, move onto
+    # the open floor, hold Aim (BTN_L for Vita + AXIS_LT for PC Xbox 360 map), and
+    # sidestep west then east so ikSidestepFootPlacer::LateUpdate() runs full step arcs.
+    sb = ScriptBuilder("EXC_Mines Office (Save Room): equip FlareGun, aim and sidestep west/east")
+    sb.comment("Approach FlareGun pickup and dismiss pickup dialogue")
+    sb.hold_axis(40, 52, AXIS_LS_Y, 1.0)
+    for frame in (55, 130, 195, 260):
+        sb.tap_button(frame, BTN_CROSS)
+    sb.comment("Open Inventory, select FlareGun, equip and close")
+    sb.tap_button(290, BTN_SQUARE)
+    sb.tap_dpad(315, "right")
+    sb.tap_button(335, BTN_CROSS)
+    sb.tap_button(355, BTN_CROSS)
+    sb.tap_button(380, BTN_CIRCLE)
+    sb.comment("Walk north and west onto clear office floor")
+    sb.hold_axis(400, 445, AXIS_LS_Y, -1.0)
+    sb.hold_axis(450, 485, AXIS_LS_X, -1.0)
+    sb.comment("Hold Aim (BTN_L on Vita, AXIS_LT on PC) and sidestep west then east")
+    sb.button(505, BTN_L, True)
+    sb.axis(505, AXIS_LT, 1.0)
+    sb.hold_axis(535, 615, AXIS_LS_X, -1.0)
+    sb.hold_axis(620, 700, AXIS_LS_X, 1.0)
+    sb.axis(725, AXIS_LT, 0.0)
+    sb.button(725, BTN_L, False)
+    return sb.end(735).render()
+
+
+def _verify_sidestep_foot_lift(
+    run_dir: pathlib.Path, log_text: str, state: StateTsvData, exit_code: int, check_cg: bool = True
+) -> OracleResult:
+    res = OracleResult(route="sidestep_foot_lift", passed=False)
+    if exit_code:
+        res.failures.append(f"non-zero exit code: {exit_code}")
+    res.failures.extend(scan_log_for_fatals(log_text, check_cg=check_cg))
+    if "activated room 'Office (Save Room)' (RoomComp=True)" not in log_text:
+        res.failures.append("missing Office (Save Room) room activation")
+    for event in (
+        f"input-script frame 505: button joystick1 {BTN_L} down",
+        f"input-script frame 505: axis joystick1 {AXIS_LT} 1",
+        f"input-script frame 535: axis joystick1 {AXIS_LS_X} -1",
+        f"input-script frame 615: axis joystick1 {AXIS_LS_X} 0",
+        f"input-script frame 620: axis joystick1 {AXIS_LS_X} 1",
+        f"input-script frame 700: axis joystick1 {AXIS_LS_X} 0",
+        f"input-script frame 725: axis joystick1 {AXIS_LT} 0",
+        f"input-script frame 725: button joystick1 {BTN_L} up",
+    ):
+        if not re.search(re.escape(event) + r"(?:\.0+)?(?:\s|$)", log_text):
+            res.failures.append(f"missing {event}")
+
+    rows_38 = state.details.get(38, [])
+    rows_285 = state.details.get(285, [])
+    rows_500 = state.details.get(500, [])
+    office_after = any(
+        k == "go" and (p == "Office (Save Room)" or p.startswith("Office (Save Room)/"))
+        for k, p, _ in rows_285
+    )
+    weapon_before = any(
+        k == "go" and p.endswith("/ItemPickup_FlareGun") for k, p, _ in rows_38
+    )
+    weapon_after = any(
+        k == "go" and p.endswith("/ItemPickup_FlareGun") for k, p, _ in rows_285
+    )
+    if not office_after:
+        res.failures.append("f285: missing active Office (Save Room) telemetry at pickup completion")
+    if not weapon_before or weapon_after:
+        res.failures.append(
+            f"expected FlareGun pickup transition (before={weapon_before}, after={weapon_after})"
+        )
+
+    flares_500 = [
+        r for k, p, r in rows_500
+        if k == "go" and p.endswith(_EQUIPPED_FLAREGUN_SUFFIX)
+    ]
+    if len(flares_500) != 1 or not all(
+        math.isfinite(flares_500[0].get(axis, math.nan)) for axis in ("px", "py", "pz")
+    ):
+        res.failures.append("f500: missing or non-finite equipped WeaponMount/Weapons/FlareGun")
+
+    root_x: Dict[int, float] = {}
+    feet_lifts: Dict[str, List[Tuple[int, float]]] = {"Left": [], "Right": []}
+    feet_xs: Dict[str, List[float]] = {"Left": [], "Right": []}
+    missing_frames = 0
+    missing_weapon_frames = 0
+    for frame in SIDESTEP_WINDOW:
+        rows = state.details.get(frame, [])
+        roots = [r for k, p, r in rows if k == "go" and p.endswith("Character Origin/Character Root")]
+        ctrs = [r for k, p, r in rows if k == "go" and p.endswith("/IK Walker/Center")]
+        lefts = [r for k, p, r in rows if k == "go" and p.endswith("/IK Walker/Center/Left")]
+        rights = [r for k, p, r in rows if k == "go" and p.endswith("/IK Walker/Center/Right")]
+        flares = [r for k, p, r in rows if k == "go" and p.endswith(_EQUIPPED_FLAREGUN_SUFFIX)]
+        if len(flares) != 1:
+            missing_weapon_frames += 1
+        elif not all(math.isfinite(flares[0].get(axis, math.nan)) for axis in ("px", "py", "pz")):
+            res.failures.append(f"f{frame}: non-finite equipped WeaponMount/Weapons/FlareGun transform")
+        if len(roots) != 1 or len(ctrs) != 1 or len(lefts) != 1 or len(rights) != 1:
+            missing_frames += 1
+            continue
+        root, ctr, left, right = roots[0], ctrs[0], lefts[0], rights[0]
+        if not all(
+            math.isfinite(tr.get(axis, math.nan))
+            for tr in (root, ctr, left, right)
+            for axis in ("px", "py", "pz")
+        ):
+            res.failures.append(f"f{frame}: non-finite player or IK foot transform")
+            continue
+        root_x[frame] = root["px"]
+        for name, ft in (("Left", left), ("Right", right)):
+            # In SIGNALIS top-down rooms, -Z is up so foot lift is center.pz - foot.pz.
+            feet_lifts[name].append((frame, ctr["pz"] - ft["pz"]))
+            feet_xs[name].append(ft["px"])
+
+    if missing_weapon_frames:
+        res.failures.append(
+            f"missing equipped WeaponMount/Weapons/FlareGun on {missing_weapon_frames} aiming frames"
+        )
+    if missing_frames:
+        res.failures.append(f"missing player/IK Walker transforms on {missing_frames} aiming frames")
+    elif not res.failures or len(root_x) == len(SIDESTEP_WINDOW):
+        if 531 in root_x and 615 in root_x and 701 in root_x:
+            west_dx = root_x[531] - root_x[615]
+            east_dx = root_x[701] - root_x[615]
+            if west_dx < 2.0 or east_dx < 2.0:
+                res.failures.append(
+                    f"insufficient aiming sidestep travel (west_dx={west_dx:.2f}, east_dx={east_dx:.2f})"
+                )
+            else:
+                res.notes.append(f"aim sidestep west_dx={west_dx:.2f}, east_dx={east_dx:.2f}")
+        else:
+            res.failures.append("missing anchor root samples at f531/f615/f701")
+
+        for name in ("Left", "Right"):
+            samples = feet_lifts[name]
+            if len(samples) != len(SIDESTEP_WINDOW):
+                continue
+            vals = [v for _, v in samples]
+            base = [abs(v) for f, v in samples if f <= 533]
+            if max(base) > 0.03:
+                res.failures.append(f"{name} foot not grounded before sidestep (baseline max={max(base):.4f})")
+            if min(vals) < -0.05 or max(vals) > 0.60:
+                res.failures.append(
+                    f"{name} foot lift out of physical range (min={min(vals):.4f}, max={max(vals):.4f})"
+                )
+            dir_notes = []
+            for dir_name, (start_f, end_f) in (
+                ("west", SIDESTEP_WEST_WINDOW),
+                ("east", SIDESTEP_EAST_WINDOW),
+            ):
+                dir_samples = [(f, v) for f, v in samples if start_f <= f <= end_f]
+                arcs = _completed_step_arcs(dir_samples)
+                if not arcs:
+                    dir_vals = [v for _, v in dir_samples]
+                    dir_max = max(dir_vals) if dir_vals else math.nan
+                    dir_min = min(dir_vals) if dir_vals else math.nan
+                    dir_lifted = sum(1 for v in dir_vals if v >= 0.05)
+                    if not dir_vals or dir_max < 0.08 or dir_lifted < 3:
+                        res.failures.append(
+                            f"{name} foot did not lift cleanly during {dir_name} sidestep "
+                            f"(f{start_f}-f{end_f}: max={dir_max:.4f}, lifted_frames={dir_lifted})"
+                        )
+                    else:
+                        res.failures.append(
+                            f"{name} foot did not complete a rise/peak/return arc during {dir_name} sidestep "
+                            f"(f{start_f}-f{end_f}: min={dir_min:.4f}, max={dir_max:.4f})"
+                        )
+                else:
+                    best_f, best_v, best_lifted = max(arcs, key=lambda item: item[1])
+                    dir_notes.append(f"{dir_name}={best_v:.4f}@f{best_f}({best_lifted})")
+            foot_dx = max(feet_xs[name]) - min(feet_xs[name])
+            if foot_dx < 1.5:
+                res.failures.append(f"{name} foot horizontal span too small ({foot_dx:.2f})")
+            if dir_notes:
+                res.notes.append(f"{name}: {' '.join(dir_notes)} dx={foot_dx:.2f}")
+
+    shots_loaded: Dict[int, pathlib.Path] = {}
+    for frame in (530, 575):
+        shot = find_shot(run_dir, frame)
+        if shot is None or "-rt-" in shot.name:
+            res.failures.append(f"f{frame}: missing aiming backbuffer")
+            continue
+        m = screenshot_metrics(shot)
+        if m is None:
+            res.failures.append(f"f{frame}: need backbuffer, NumPy and Pillow")
+            continue
+        if m["lit_ratio"] < 0.05 or m["edge_mean"] < 0.1 or m["luma_std"] < 2.0:
+            res.failures.append(
+                f"f{frame}: aiming frame appears blank or uniform "
+                f"(lit_ratio={m['lit_ratio']:.4f}, std={m['luma_std']:.2f}, edge={m['edge_mean']:.3f})"
+            )
+        else:
+            shots_loaded[frame] = shot
+            res.notes.append(
+                f"f{frame}: lit_ratio={m['lit_ratio']:.3f} mean_luma={m['mean_luma']:.2f} "
+                f"std={m['luma_std']:.2f} edge={m['edge_mean']:.3f}"
+            )
+    if 530 in shots_loaded and 575 in shots_loaded:
+        mae = screenshot_mae(shots_loaded[530], shots_loaded[575])
+        if mae is not None and mae < 0.05:
+            res.failures.append(f"aiming sidestep frames showed no visual change (MAE={mae:.4f})")
+        elif mae is not None:
+            res.notes.append(f"aim sidestep MAE(530,575)={mae:.3f}")
+
+    res.passed = not res.failures
+    return res
+
+
 def _build_cockpit_dialogue_script() -> str:
     # The Flight Deck event starts on door traversal. Warping there skips its camera.
     sb = ScriptBuilder("Forward Hall: enter Flight Deck, inspect the left controls and dismiss")
@@ -1259,6 +1653,35 @@ ROUTES: Dict[str, RouteSpec] = {
                    "RADICAL_FIXED_DT": "60", "RADICAL_FIXED_DT_AFTER_UPDATE": "1"},
         build_script=_build_field_manual_script,
         verify=_verify_field_manual,
+        opt_in=True,
+    ),
+    "school_visibility": RouteSpec(
+        name="school_visibility",
+        description="RES_School ROT_School - SchoolPotato classroom cull and sustained library visibility",
+        frames=1088,
+        bench_scene="RES_School",
+        bench_room=None,
+        bench_menu=None,
+        shots=SCHOOL_SHOTS,
+        detail_frames=SCHOOL_FRAMES,
+        extra_env={"RADICAL_FIXED_DT": "60", "RADICAL_FIXED_DT_AFTER_UPDATE": "1"},
+        build_script=_build_school_visibility_script,
+        verify=_verify_school_visibility,
+        opt_in=True,
+    ),
+    "sidestep_foot_lift": RouteSpec(
+        name="sidestep_foot_lift",
+        description="EXC_Mines Office (Save Room) - aim sidestep ikSidestepFootPlacer sine foot-lift arcs",
+        frames=738,
+        bench_scene="EXC_Mines",
+        bench_room="Office",
+        bench_menu=None,
+        shots=SIDESTEP_SHOTS,
+        detail_frames=SIDESTEP_DETAIL_FRAMES,
+        extra_env={"RADICAL_GAME_BENCH_POS": "392.0,-4746.0,0",
+                   "RADICAL_FIXED_DT": "60", "RADICAL_FIXED_DT_AFTER_UPDATE": "1"},
+        build_script=_build_sidestep_foot_lift_script,
+        verify=_verify_sidestep_foot_lift,
         opt_in=True,
     ),
     "cockpit_dialogue": RouteSpec(
