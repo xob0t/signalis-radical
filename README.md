@@ -113,6 +113,10 @@ The optional `cryo_panel` route opens the Cryogenics override and toggles its ce
 
 The optional `field_manual` route reads the English Penrose manual in Stern Hall. It checks that the cover, title and three body pages appear separately, that the page indicator stays clear and that turning back and forward restores the same pages. Other alphabets and alternate fonts need separate rendering checks.
 
+The optional `school_visibility` route enters the first-person `RES_School` sequence (`Events/ROT_School`), leaves `CullZoneClassRoom` so the classroom culls, and stays inside `CullZoneLibrary` to verify `SchoolPotato::Update()` keeps `Classroom_1` and `LibraryFurniture` active across consecutive frames with a non-blank library backbuffer.
+
+The optional `sidestep_foot_lift` route picks up and equips the flare gun in `EXC_Mines` (`Office (Save Room)`), holds aim (both Vita `L` and PC left trigger), and sidesteps west and east to verify `ikSidestepFootPlacer::LateUpdate()` lifts and grounds both feet in bounded sine arcs while Elster moves horizontally.
+
 ### Measuring Vita height fog
 
 Low samples one translucent layer and High samples three from the original 19, 35 or 127 planes. Both settings preserve full-stack opacity and approximate the lighting. More layers soften depth transitions and cost more to render. Edges where a plane intersects scenery can still be visible.
