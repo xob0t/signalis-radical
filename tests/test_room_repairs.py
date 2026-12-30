@@ -181,16 +181,16 @@ class RepairedMethods(unittest.TestCase):
                                     rf"\s+IL_\w+: brfalse IL_\w+\s+IL_\w+: ldloc (V\d+)"
                                     rf"\s+IL_\w+: call System.Char System.Char::{method}\(System.Char\)"
                                     rf"\s+IL_\w+: stloc \1\b")
-        self.assertLess(mesh.index("stelem.i4"), mesh.index("::TryGetValue("))
+        self.assertLess(mesh.index("stelem.i4"), mesh.index("TMP_Text::__RadicalResolveGlyph("))
 
     def test_tmp_spacing_used_in_wrap_measurement_and_placement(self):
         mesh = dump("Assembly-CSharp-firstpass", "TMPro.TMP_Text::__RadicalGenerateMesh(")
         code = re.sub(r"\s+IL_\w+: ", " ", mesh)
         gap = re.search(r"::m_characterSpacing ldloc (V\d+) mul stloc (V\d+)", code)
         self.assertIsNotNone(gap)
-        scale, spacing = gap.groups()
+        _, spacing = gap.groups()
         before, measure, placement = code.split("::xAdvance ")
-        self.assertIn(f"ldloc {scale} mul ldloc {spacing} add add", placement)
+        self.assertRegex(placement, rf"ldloc V\d+ mul ldloc {spacing} add add")
         carry = re.search(rf"ldloc {spacing} stloc (V\d+)", measure)
         self.assertIsNotNone(carry)
         # A new line has no leading gap, whether explicit or wrapped.
@@ -245,7 +245,8 @@ class RepairedMethods(unittest.TestCase):
         gap = re.search(r"::m_wordSpacing ldloc V\d+ mul stloc (V\d+)", code)
         self.assertIsNotNone(gap)
         self.assertIn("FaceInfo::TabWidth", code)
-        tags, measure, place = code.split("::TryGetValue(")
+        tags, rest = code.split("TMP_Text::__RadicalResolveGlyph(", 1)
+        measure, place = rest.split("TmpMarkup::SelectPage(", 1)
         for operation in ("TmpMarkup::Tag(", "TMP_StyleSheet::GetStyle(", "TMP_Style::get_styleOpeningDefinition(",
                           "TmpMarkup::Style("):
             self.assertIn(operation, tags)
@@ -259,11 +260,42 @@ class RepairedMethods(unittest.TestCase):
     def test_tmp_position_before_measurement_and_drawing(self):
         mesh = dump("Assembly-CSharp-firstpass", "TMPro.TMP_Text::__RadicalGenerateMesh(")
         code = re.sub(r"\s+IL_\w+: ", " ", mesh)
-        measure, draw, _ = code.split("::TryGetValue(")
+        measure, draw = code.split("TmpMarkup::SelectPage(", 1)
         # Measurement drops pending letter spacing. Emission adds the aligned origin.
         call = r"TmpMarkup::TryPosition\([^)]*\) brfalse IL_\w+ ldloc V\d+ "
         self.assertRegex(measure, call + r"stloc V\d+ ldc.r4 0 stloc V\d+")
         self.assertRegex(draw, call + r"ldloc V\d+ add stloc V\d+")
+
+    def test_tmp_multifont_fallback_and_update_material_guards(self):
+        mesh = dump("Assembly-CSharp-firstpass", "TMPro.TMP_Text::__RadicalGenerateMesh(")
+        for needle in (
+            "TmpMarkup::FontAt(",
+            "TMP_Text::__RadicalResolveGlyph(",
+            "TmpMarkup::IsInvisibleGlyph(",
+            "TmpMarkup::IsCjkBreak(",
+            "TmpMarkup::BuildSubmeshTriangles(",
+            "UnityEngine.Mesh::set_subMeshCount(",
+            "UnityEngine.Mesh::SetTriangles(",
+            "TMP_Text::__RadicalApplyMaterials(",
+        ):
+            self.assertIn(needle, mesh)
+        resolve = dump("Assembly-CSharp-firstpass", "TMPro.TMP_Text::__RadicalResolveGlyph(")
+        self.assertIn("TMP_Text::__RadicalLoadFont(", resolve)
+        self.assertIn("TMP_Text::__RadicalSearchFallbacks(", resolve)
+        self.assertIn("TMP_FontAsset::fallbackFontAssets", resolve)
+        self.assertIn("TMP_Settings::get_fallbackFontAssets()", resolve)
+        load_font = dump("Assembly-CSharp-firstpass", "TMPro.TMP_Text::__RadicalLoadFont(")
+        self.assertIn("TMP_Settings::get_defaultFontAssetPath()", load_font)
+        self.assertIn("UnityEngine.Resources::Load(", load_font)
+        apply_mats = dump("Assembly-CSharp-firstpass", "TMPro.TMP_Text::__RadicalApplyMaterials(")
+        self.assertIn("CanvasRenderer::SetTexture(", apply_mats)
+        self.assertIn("CanvasRenderer::set_materialCount(", apply_mats)
+        self.assertIn("CanvasRenderer::SetMaterial(UnityEngine.Material,System.Int32)", apply_mats)
+        self.assertIn("Renderer::set_sharedMaterials(", apply_mats)
+        for renderer in ("TextMeshProUGUI", "TextMeshPro"):
+            um = dump("Assembly-CSharp-firstpass", f"TMPro.{renderer}::UpdateMaterial()")
+            self.assertIn("TMP_Text::__radicalCustomMats", um)
+            self.assertIn("TMP_Text::__RadicalApplyMaterials(", um)
 
     def branch_target(self, body, hook):
         branch = re.search(r"brtrue(?:\.s)? (IL_[0-9a-f]+)", body.split(hook, 1)[1])

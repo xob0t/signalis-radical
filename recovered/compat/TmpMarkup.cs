@@ -10,6 +10,7 @@ namespace Signalis
     public sealed class TmpMarkup
     {
         readonly Stack<Color32> saved = new Stack<Color32>();
+        readonly Stack<string> savedFonts = new Stack<string>();
         readonly Color32[] colors;
         readonly Color32 initialColor;
         readonly byte opacity;
@@ -18,6 +19,8 @@ namespace Signalis
         byte alignment;
         float[] cells;
         float cell;
+        string[] fonts;
+        string currentFont;
         Dictionary<int, float> percentPositions;
         Color32 current;
         int filled;
@@ -72,7 +75,7 @@ namespace Signalis
                 while (occupied > start + 1)
                 {
                     int line = occupied - 1, i = starts[line];
-                    while (i < ends[line] && chars[i] <= 32) ++i;
+                    while (i < ends[line] && IsInvisibleGlyph(chars[i])) ++i;
                     if (i < ends[line]) break;
                     --occupied;
                 }
@@ -129,6 +132,127 @@ namespace Signalis
             return index < filled ? colors[index] : current;
         }
 
+        public string FontAt(int index)
+        {
+            return index < filled && fonts != null ? fonts[index] : currentFont;
+        }
+
+        // Space, control characters, non-breaking space and zero-width markers
+        // advance the pen when present in a font dictionary without emitting a quad.
+        public static bool IsInvisibleGlyph(int ch)
+        {
+            return ch <= 32 || ch == 160 || ch == 8203 || ch == 8288;
+        }
+
+        // Kana and Han ideographs wrap at character boundaries rather than rewinding
+        // across an entire phrase to an earlier space. Korean Hangul keeps word breaks.
+        public static bool IsCjkBreak(int ch)
+        {
+            return (ch >= 0x3040 && ch <= 0x30FF) ||
+                   (ch >= 0x3400 && ch <= 0x9FFF) ||
+                   (ch >= 0xF900 && ch <= 0xFAFF);
+        }
+
+        // Group emitted quads into compact non-empty submeshes ordered with the
+        // primary font first (when present) and additional fonts by first use.
+        public static int BuildSubmeshTriangles(object[] quadFonts, int quadCount, object primaryFont,
+                                                out object[] usedFonts, out int[][] subTris)
+        {
+            if (quadCount <= 0)
+            {
+                usedFonts = new object[0];
+                subTris = new int[0][];
+                return 0;
+            }
+
+            bool allPrimary = true;
+            for (int q = 0; q < quadCount; ++q)
+            {
+                if (!ReferenceEquals(quadFonts[q], primaryFont))
+                {
+                    allPrimary = false;
+                    break;
+                }
+            }
+            if (allPrimary)
+            {
+                int[] tris = new int[quadCount * 6];
+                for (int q = 0; q < quadCount; ++q)
+                {
+                    int vi = q * 4, ti = q * 6;
+                    tris[ti] = vi;
+                    tris[ti + 1] = vi + 1;
+                    tris[ti + 2] = vi + 2;
+                    tris[ti + 3] = vi + 2;
+                    tris[ti + 4] = vi + 3;
+                    tris[ti + 5] = vi;
+                }
+                usedFonts = new object[] { primaryFont };
+                subTris = new int[][] { tris };
+                return 1;
+            }
+
+            var fontsList = new List<object>(4);
+            var countsList = new List<int>(4);
+            bool hasPrimary = false;
+            for (int q = 0; q < quadCount; ++q)
+            {
+                if (ReferenceEquals(quadFonts[q], primaryFont))
+                {
+                    hasPrimary = true;
+                    break;
+                }
+            }
+            if (hasPrimary)
+            {
+                fontsList.Add(primaryFont);
+                countsList.Add(0);
+            }
+            int[] quadSlots = new int[quadCount];
+            for (int q = 0; q < quadCount; ++q)
+            {
+                object f = quadFonts[q];
+                int slot = -1;
+                for (int s = 0; s < fontsList.Count; ++s)
+                {
+                    if (ReferenceEquals(fontsList[s], f))
+                    {
+                        slot = s;
+                        break;
+                    }
+                }
+                if (slot < 0)
+                {
+                    slot = fontsList.Count;
+                    fontsList.Add(f);
+                    countsList.Add(0);
+                }
+                quadSlots[q] = slot;
+                countsList[slot] = countsList[slot] + 1;
+            }
+
+            int subCount = fontsList.Count;
+            usedFonts = fontsList.ToArray();
+            subTris = new int[subCount][];
+            int[] writePos = new int[subCount];
+            for (int s = 0; s < subCount; ++s)
+                subTris[s] = new int[countsList[s] * 6];
+            for (int q = 0; q < quadCount; ++q)
+            {
+                int slot = quadSlots[q];
+                int[] dst = subTris[slot];
+                int vi = q * 4, ti = writePos[slot];
+                dst[ti] = vi;
+                dst[ti + 1] = vi + 1;
+                dst[ti + 2] = vi + 2;
+                dst[ti + 3] = vi + 2;
+                dst[ti + 4] = vi + 3;
+                dst[ti + 5] = vi;
+                writePos[slot] = ti + 6;
+            }
+            return subCount;
+        }
+
         // A percentage position sets the pen for the following character only.
         // Keep its stripped index so wrapping can revisit the same character.
         public bool TryPosition(int index, float width, out float position)
@@ -151,6 +275,7 @@ namespace Signalis
             {
                 if (cells != null) cells[filled] = cell;
                 if (alignments != null) alignments[filled] = alignment;
+                if (fonts != null) fonts[filled] = currentFont;
                 colors[filled++] = current;
             }
             string tag = source.Substring(start, end - start);
@@ -203,6 +328,41 @@ namespace Signalis
                 {
                     if (cells == null) cells = new float[colors.Length];
                     cell = relative ? value * em : value;
+                }
+            }
+            else if (tag.Equals("/font", StringComparison.OrdinalIgnoreCase))
+            {
+                currentFont = savedFonts.Count != 0 ? savedFonts.Pop() : null;
+            }
+            else if (tag.StartsWith("font=", StringComparison.OrdinalIgnoreCase))
+            {
+                string name = tag.Substring(5).Trim();
+                if (name.Length > 0)
+                {
+                    char first = name[0];
+                    char last = name[name.Length - 1];
+                    bool startsQuote = first == '"' || first == '\'';
+                    bool endsQuote = last == '"' || last == '\'';
+                    if (startsQuote || endsQuote)
+                    {
+                        if (name.Length < 2 || first != last)
+                            name = string.Empty;
+                        else
+                            name = name.Substring(1, name.Length - 2).Trim();
+                    }
+                    if (name.Length > 0)
+                    {
+                        savedFonts.Push(currentFont);
+                        if (name.Equals("default", StringComparison.OrdinalIgnoreCase))
+                        {
+                            currentFont = null;
+                        }
+                        else
+                        {
+                            if (fonts == null) fonts = new string[colors.Length];
+                            currentFont = name;
+                        }
+                    }
                 }
             }
             else if (tag.StartsWith("style=", StringComparison.OrdinalIgnoreCase))
