@@ -11,7 +11,10 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
 WORK = REPO / "work"
-DEFAULT_STEAM_INSTALL = Path(r"C:\Program Files (x86)\Steam\steamapps\common\SIGNALIS")
+DEFAULT_STEAM_INSTALL = (
+    Path(os.environ.get("ProgramFiles(x86)", os.environ.get("ProgramFiles", r"C:\Program Files (x86)")))
+    / "Steam/steamapps/common/SIGNALIS"
+)
 
 API = {
     "pipeline": 4,

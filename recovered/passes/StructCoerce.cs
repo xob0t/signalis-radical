@@ -305,11 +305,6 @@ static class StructCoerce
         }
     }
 
-    static bool IsBranchOrSwitch(OpCode op)
-    {
-        return op.FlowControl == FlowControl.Branch || op.FlowControl == FlowControl.Cond_Branch;
-    }
-
     // Abstract stack simulation: returns entry stack types for each instruction index.
     static TypeReference[][] AnalyzeStacks(MethodDefinition method)
     {
@@ -1048,8 +1043,7 @@ static class StructCoerce
 
                 if (sites.Count > 0)
                 {
-                    if (!touched) Repairs.Cleanup.LongBranches(body);
-                    else Repairs.Cleanup.LongBranches(body);
+                    Repairs.Cleanup.LongBranches(body);
                     ILProcessor il = body.GetILProcessor();
 
                     foreach (CoerceSite site in sites)

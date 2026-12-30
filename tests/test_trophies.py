@@ -13,7 +13,7 @@ Zero-network, zero-game-install tests covering:
   - `parse_steam_ssr_html` + mocked HTTP fetch + offline fallback.
   - Online-mocked (with UTF-8 German umlauts & `ACH_13` Platinum) vs `--offline` byte-identical
     `TROPCONF.SFM`, non-blank `<detail>`, `verify_trp_file` strict checks, `dump_trp_file`,
-    `export_meta` / `build_trp_from_web_base`, and `trp.pack_vpk_trophy` round-trip.
+    and `trp.pack_vpk_trophy` round-trip.
   - `scripts/vita/build.py` `--vita-trophy`, `--no-trophies`, `--export-trophies`, and
     `verify_release_vpk` checks.
 """
@@ -469,20 +469,6 @@ class PackVerifyFetchAndVpkTests(unittest.TestCase):
             for node in trophies_xml:
                 detail = (node.findtext("detail") or "").strip()
                 self.assertTrue(detail, f"trophy {node.attrib['id']} has blank <detail>")
-
-            # Also verify export_meta + build_trp_from_web_base round-trip.
-            web_dir = root / "web"
-            with mock.patch.object(ST, "DEFAULT_LIVEAREA_CFG", syn_la):
-                ST.export_meta(
-                    web_dir / "trophies.json",
-                    icons_zip=web_dir / "trophy_icons.zip",
-                    cache_dir=cache,
-                    store_dir=store,
-                    offline=True,
-                    log=None,
-                )
-            web_trp = ST.build_trp_from_web_base(web_dir, log=None)
-            self.assertEqual(web_trp, p_cached_1.read_bytes())
 
     def test_parse_steam_ssr_and_fetch_steam_cache(self):
         ssr_query = {

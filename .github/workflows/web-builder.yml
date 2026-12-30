@@ -75,6 +75,7 @@ jobs:
           node --check web/app.js
           node --check web/compile.js
           node --check web/assets.js
+          node --check web/package.js
           node --check tools/web-aot/signalis.mjs
 
       - name: Publish the browser IL2CPP worker

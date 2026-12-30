@@ -7,7 +7,7 @@ typetrees versions named by `ux0:radical-data/signalis/stage.request` under the 
 """
 
 import argparse
-import os
+import importlib.util
 import shutil
 import subprocess
 import sys
@@ -24,19 +24,15 @@ STAGE_REQUEST = "ux0:radical-data/signalis/stage.request"
 LOCK_NAME = "stage-signalis"
 
 
-def find_bash():
-    if os.name == "nt":
-        git = shutil.which("git")
-        if git:
-            git_dir = Path(git).resolve().parent
-            for rel in (Path("../bin/bash.exe"), Path("../usr/bin/bash.exe")):
-                cand = (git_dir / rel).resolve()
-                if cand.is_file():
-                    return str(cand)
-        for p in (Path(os.environ.get("ProgramFiles", "")) / "Git/bin/bash.exe",):
-            if p.is_file():
-                return str(p)
-    return "bash"
+def find_bash(radical=None):
+    if radical is not None:
+        helper = Path(radical) / "tools" / "find_bash.py"
+        if helper.is_file():
+            spec = importlib.util.spec_from_file_location("radical_find_bash", helper)
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            return mod.find_bash() or "bash"
+    return shutil.which("bash") or "bash"
 
 
 def own_envs(rest):
@@ -56,7 +52,7 @@ def main(argv=None):
     a, rest = ap.parse_known_args(argv)
     radical = locate.radical(needs=("pipeline", "vita_target"), exe=False)
     cmd = [
-        find_bash(),
+        find_bash(radical),
         str(radical / "tools" / "recovered" / "vita_emu.sh"),
         "--vpk",
         str(Path(a.vpk).resolve()),
