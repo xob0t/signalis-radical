@@ -5822,8 +5822,12 @@ static class BootFixes
         TypeDefinition textElemTd = module.GetType("TMPro.TMP_TextElement");
         TypeDefinition glyphTd = module.GetType("TMPro.TMP_Glyph");
         TypeDefinition textInfoTd = module.GetType("TMPro.TMP_TextInfo");
+        TypeDefinition tmpAssetTd = module.GetType("TMPro.TMP_Asset");
+        TypeDefinition tmpSettingsTd = module.GetType("TMPro.TMP_Settings");
+        TypeDefinition shaderUtilsTd = module.GetType("TMPro.ShaderUtilities");
         if (tmpText == null || tmpUgui == null || tmp3d == null || fontAssetTd == null ||
-            faceInfoTd == null || textElemTd == null || glyphTd == null || textInfoTd == null)
+            faceInfoTd == null || textElemTd == null || glyphTd == null || textInfoTd == null ||
+            tmpAssetTd == null || tmpSettingsTd == null || shaderUtilsTd == null)
             return 0;
 
         FieldDefinition fText = tmpText.Fields.FirstOrDefault(f => f.Name == "m_text");
@@ -5832,6 +5836,7 @@ static class BootFixes
         int upperCase = (int)styles.Single(f => f.Name == "UpperCase").Constant;
         int lowerCase = (int)styles.Single(f => f.Name == "LowerCase").Constant;
         FieldDefinition fFontAsset = tmpText.Fields.FirstOrDefault(f => f.Name == "m_fontAsset");
+        FieldDefinition fSharedMat = tmpText.Fields.Single(f => f.Name == "m_sharedMaterial");
         FieldDefinition fFontSize = tmpText.Fields.FirstOrDefault(f => f.Name == "m_fontSize");
         FieldDefinition fFontColor = tmpText.Fields.FirstOrDefault(f => f.Name == "m_fontColor");
         FieldDefinition fAlign = tmpText.Fields.FirstOrDefault(f => f.Name == "m_textAlignment");
@@ -5840,6 +5845,9 @@ static class BootFixes
         var fWordSpace = tmpText.Fields.Single(f => f.Name == "m_wordSpacing");
         var fiTab = faceInfoTd.Fields.Single(f => f.Name == "TabWidth");
         var tabSize = fontAssetTd.Fields.Single(f => f.Name == "tabSize");
+        FieldDefinition fFallbackFonts = fontAssetTd.Fields.Single(f => f.Name == "fallbackFontAssets");
+        FieldDefinition fAssetMat = tmpAssetTd.Fields.Single(f => f.Name == "material");
+        FieldDefinition fIdMainTex = shaderUtilsTd.Fields.Single(f => f.Name == "ID_MainTex");
         FieldDefinition fWrap = tmpText.Fields.FirstOrDefault(f => f.Name == "m_enableWordWrapping");
         FieldDefinition fMargin = tmpText.Fields.FirstOrDefault(f => f.Name == "m_margin");
         FieldDefinition fMesh = tmpText.Fields.FirstOrDefault(f => f.Name == "m_mesh");
@@ -5849,10 +5857,15 @@ static class BootFixes
         var maxChars = tmpText.Fields.Single(f => f.Name == "m_maxVisibleCharacters");
         MethodDefinition getRectTrans = tmpText.Methods.FirstOrDefault(m => m.Name == "get_rectTransform");
         MethodDefinition getCanvasRen = tmpUgui.Methods.FirstOrDefault(m => m.Name == "get_canvasRenderer");
+        MethodDefinition getMatForRen = tmpUgui.Methods.Single(m => m.Name == "get_materialForRendering");
         MethodDefinition getMeshFilter = tmp3d.Methods.FirstOrDefault(m => m.Name == "get_meshFilter");
+        MethodDefinition getRenderer = tmp3d.Methods.Single(m => m.Name == "get_renderer");
         MethodDefinition getCharDict = fontAssetTd.Methods.FirstOrDefault(m => m.Name == "get_characterDictionary");
         MethodDefinition getFaceInfo = fontAssetTd.Methods.FirstOrDefault(m => m.Name == "get_fontInfo");
         FieldDefinition fFontAssetType = fontAssetTd.Fields.FirstOrDefault(f => f.Name == "fontAssetType");
+        MethodDefinition settingsGetInst = tmpSettingsTd.Methods.Single(m => m.Name == "get_instance");
+        MethodDefinition settingsGetPath = tmpSettingsTd.Methods.Single(m => m.Name == "get_defaultFontAssetPath");
+        MethodDefinition settingsGetFallbacks = tmpSettingsTd.Methods.Single(m => m.Name == "get_fallbackFontAssets");
 
         if (fText == null || fFontAsset == null || fFontSize == null || fFontColor == null ||
             fAlign == null || fMargin == null || fMesh == null || fHaveChanged == null ||
@@ -5906,6 +5919,26 @@ static class BootFixes
         meshSetCols.Parameters.Add(new ParameterDefinition(new ArrayType(col32Type)));
         var meshSetTris = new MethodReference("set_triangles", module.TypeSystem.Void, meshType) { HasThis = true };
         meshSetTris.Parameters.Add(new ParameterDefinition(new ArrayType(module.TypeSystem.Int32)));
+        var meshSetSubMeshCount = new MethodReference("set_subMeshCount", module.TypeSystem.Void, meshType) { HasThis = true };
+        meshSetSubMeshCount.Parameters.Add(new ParameterDefinition(module.TypeSystem.Int32));
+        var meshSetTrisSub = new MethodReference("SetTriangles", module.TypeSystem.Void, meshType) { HasThis = true };
+        meshSetTrisSub.Parameters.Add(new ParameterDefinition(new ArrayType(module.TypeSystem.Int32)));
+        meshSetTrisSub.Parameters.Add(new ParameterDefinition(module.TypeSystem.Int32));
+
+        var matType = fSharedMat.FieldType;
+        var matArrayType = new ArrayType(matType);
+        var texType = new TypeReference("UnityEngine", "Texture", module, coreScope);
+        var matGetTex = new MethodReference("GetTexture", texType, matType) { HasThis = true };
+        matGetTex.Parameters.Add(new ParameterDefinition(module.TypeSystem.Int32));
+
+        var sysTypeRef = new TypeReference("System", "Type", module, module.TypeSystem.CoreLibrary);
+        var rthRef = new TypeReference("System", "RuntimeTypeHandle", module, module.TypeSystem.CoreLibrary) { IsValueType = true };
+        var getTypeFromHandle = new MethodReference("GetTypeFromHandle", sysTypeRef, sysTypeRef) { HasThis = false };
+        getTypeFromHandle.Parameters.Add(new ParameterDefinition(rthRef));
+        var resourcesType = new TypeReference("UnityEngine", "Resources", module, coreScope);
+        var resourcesLoad = new MethodReference("Load", uObjType, resourcesType) { HasThis = false };
+        resourcesLoad.Parameters.Add(new ParameterDefinition(module.TypeSystem.String));
+        resourcesLoad.Parameters.Add(new ParameterDefinition(sysTypeRef));
 
         var rectType = new TypeReference("UnityEngine", "Rect", module, coreScope) { IsValueType = true };
         var rtGetRect = new MethodReference("get_rect", rectType, getRectTrans.ReturnType) { HasThis = true };
@@ -5916,10 +5949,22 @@ static class BootFixes
 
         var crSetMesh = new MethodReference("SetMesh", module.TypeSystem.Void, getCanvasRen.ReturnType) { HasThis = true };
         crSetMesh.Parameters.Add(new ParameterDefinition(meshType));
+        var crSetMatCount = new MethodReference("set_materialCount", module.TypeSystem.Void, getCanvasRen.ReturnType) { HasThis = true };
+        crSetMatCount.Parameters.Add(new ParameterDefinition(module.TypeSystem.Int32));
+        var crSetMatIdx = new MethodReference("SetMaterial", module.TypeSystem.Void, getCanvasRen.ReturnType) { HasThis = true };
+        crSetMatIdx.Parameters.Add(new ParameterDefinition(matType));
+        crSetMatIdx.Parameters.Add(new ParameterDefinition(module.TypeSystem.Int32));
+        var crSetMatTex = new MethodReference("SetMaterial", module.TypeSystem.Void, getCanvasRen.ReturnType) { HasThis = true };
+        crSetMatTex.Parameters.Add(new ParameterDefinition(matType));
+        crSetMatTex.Parameters.Add(new ParameterDefinition(texType));
+        var crSetTex = new MethodReference("SetTexture", module.TypeSystem.Void, getCanvasRen.ReturnType) { HasThis = true };
+        crSetTex.Parameters.Add(new ParameterDefinition(texType));
         var mfSetMesh = new MethodReference("set_sharedMesh", module.TypeSystem.Void, getMeshFilter.ReturnType) { HasThis = true };
         mfSetMesh.Parameters.Add(new ParameterDefinition(meshType));
+        var renSetSharedMats = new MethodReference("set_sharedMaterials", module.TypeSystem.Void, getRenderer.ReturnType) { HasThis = true };
+        renSetSharedMats.Parameters.Add(new ParameterDefinition(matArrayType));
 
-        // Dictionary<int, TMP_Glyph>.TryGetValue
+        // Dictionary<int, TMP_Glyph>.TryGetValue and Dictionary<string, TMP_FontAsset>
         var dictGit = (GenericInstanceType)getCharDict.ReturnType;
         while (dictGit.ElementType.GenericParameters.Count < 2)
             dictGit.ElementType.GenericParameters.Add(new GenericParameter("T" + dictGit.ElementType.GenericParameters.Count, dictGit.ElementType));
@@ -5927,9 +5972,61 @@ static class BootFixes
         dictTryGet.Parameters.Add(new ParameterDefinition(dictGit.ElementType.GenericParameters[0]));
         dictTryGet.Parameters.Add(new ParameterDefinition(new ByReferenceType(dictGit.ElementType.GenericParameters[1])));
 
+        var fontCacheGit = new GenericInstanceType(dictGit.ElementType);
+        fontCacheGit.GenericArguments.Add(module.TypeSystem.String);
+        fontCacheGit.GenericArguments.Add(fontAssetTd);
+        var fontCacheCtor = new MethodReference(".ctor", module.TypeSystem.Void, fontCacheGit) { HasThis = true };
+        var fontCacheTryGet = new MethodReference("TryGetValue", module.TypeSystem.Boolean, fontCacheGit) { HasThis = true };
+        fontCacheTryGet.Parameters.Add(new ParameterDefinition(dictGit.ElementType.GenericParameters[0]));
+        fontCacheTryGet.Parameters.Add(new ParameterDefinition(new ByReferenceType(dictGit.ElementType.GenericParameters[1])));
+        var fontCacheSetItem = new MethodReference("set_Item", module.TypeSystem.Void, fontCacheGit) { HasThis = true };
+        fontCacheSetItem.Parameters.Add(new ParameterDefinition(dictGit.ElementType.GenericParameters[0]));
+        fontCacheSetItem.Parameters.Add(new ParameterDefinition(dictGit.ElementType.GenericParameters[1]));
+
+        var fbListGit = (GenericInstanceType)fFallbackFonts.FieldType;
+        while (fbListGit.ElementType.GenericParameters.Count < 1)
+            fbListGit.ElementType.GenericParameters.Add(new GenericParameter("T", fbListGit.ElementType));
+        var fbListCtor = new MethodReference(".ctor", module.TypeSystem.Void, fbListGit) { HasThis = true };
+        var fbListCount = new MethodReference("get_Count", module.TypeSystem.Int32, fbListGit) { HasThis = true };
+        var fbListItem = new MethodReference("get_Item", fbListGit.ElementType.GenericParameters[0], fbListGit) { HasThis = true };
+        fbListItem.Parameters.Add(new ParameterDefinition(module.TypeSystem.Int32));
+        var fbListAdd = new MethodReference("Add", module.TypeSystem.Void, fbListGit) { HasThis = true };
+        fbListAdd.Parameters.Add(new ParameterDefinition(fbListGit.ElementType.GenericParameters[0]));
+
+        // UGUI stencil masking hooks (real Assembly-CSharp-firstpass has TMP_MaterialManager + MaskableGraphic.m_MaskMaterial).
+        TypeDefinition tmpMatMgr = module.GetType("TMPro.TMP_MaterialManager");
+        MethodDefinition mmGetMatForRen = tmpMatMgr != null
+            ? tmpMatMgr.Methods.FirstOrDefault(m => m.Name == "GetMaterialForRendering" && m.Parameters.Count == 2)
+            : null;
+        MethodDefinition mmReleaseStencil = tmpMatMgr != null
+            ? tmpMatMgr.Methods.FirstOrDefault(m => m.Name == "ReleaseStencilMaterial" && m.Parameters.Count == 1)
+            : null;
+        MethodDefinition getModMat = tmpUgui.Methods.FirstOrDefault(m => m.Name == "GetModifiedMaterial" && m.Parameters.Count == 1);
+        FieldReference fMaskMat = tmpUgui.Fields.FirstOrDefault(f => f.Name == "m_MaskMaterial")
+            ?? tmpText.Fields.FirstOrDefault(f => f.Name == "m_MaskMaterial");
+        if (fMaskMat == null && getModMat != null && getModMat.HasBody)
+        {
+            foreach (Instruction ins in getModMat.Body.Instructions)
+            {
+                var fr = ins.Operand as FieldReference;
+                if (fr != null && fr.Name == "m_MaskMaterial")
+                {
+                    fMaskMat = fr;
+                    break;
+                }
+            }
+        }
+        bool hasStencilOwnership = fMaskMat != null && mmReleaseStencil != null;
+
         var strGetLen = new MethodReference("get_Length", module.TypeSystem.Int32, module.TypeSystem.String) { HasThis = true };
         var strGetChars = new MethodReference("get_Chars", module.TypeSystem.Char, module.TypeSystem.String) { HasThis = true };
         strGetChars.Parameters.Add(new ParameterDefinition(module.TypeSystem.Int32));
+        var strIsNullOrEmpty = new MethodReference("IsNullOrEmpty", module.TypeSystem.Boolean, module.TypeSystem.String) { HasThis = false };
+        strIsNullOrEmpty.Parameters.Add(new ParameterDefinition(module.TypeSystem.String));
+        var strToLowerInv = new MethodReference("ToLowerInvariant", module.TypeSystem.String, module.TypeSystem.String) { HasThis = true };
+        var strConcat2 = new MethodReference("Concat", module.TypeSystem.String, module.TypeSystem.String) { HasThis = false };
+        strConcat2.Parameters.Add(new ParameterDefinition(module.TypeSystem.String));
+        strConcat2.Parameters.Add(new ParameterDefinition(module.TypeSystem.String));
 
         // FaceInfo and TMP_TextElement fields
         FieldDefinition fiPointSize = faceInfoTd.Fields.First(f => f.Name == "PointSize");
@@ -5999,10 +6096,976 @@ static class BootFixes
         var nextTab = new MethodReference("NextTab", module.TypeSystem.Single, markup);
         nextTab.Parameters.Add(new ParameterDefinition(module.TypeSystem.Single));
         nextTab.Parameters.Add(new ParameterDefinition(module.TypeSystem.Single));
+        var fontAt = new MethodReference("FontAt", module.TypeSystem.String, markup) { HasThis = true };
+        fontAt.Parameters.Add(new ParameterDefinition(module.TypeSystem.Int32));
+        var isInvisible = new MethodReference("IsInvisibleGlyph", module.TypeSystem.Boolean, markup);
+        isInvisible.Parameters.Add(new ParameterDefinition(module.TypeSystem.Int32));
+        var isCjkBreak = new MethodReference("IsCjkBreak", module.TypeSystem.Boolean, markup);
+        isCjkBreak.Parameters.Add(new ParameterDefinition(module.TypeSystem.Int32));
+        var objArray = new ArrayType(module.TypeSystem.Object);
+        var intJagged = new ArrayType(ints);
+        var buildSubmeshes = new MethodReference("BuildSubmeshTriangles", module.TypeSystem.Int32, markup);
+        buildSubmeshes.Parameters.Add(new ParameterDefinition(objArray));
+        buildSubmeshes.Parameters.Add(new ParameterDefinition(module.TypeSystem.Int32));
+        buildSubmeshes.Parameters.Add(new ParameterDefinition(module.TypeSystem.Object));
+        buildSubmeshes.Parameters.Add(new ParameterDefinition(new ByReferenceType(objArray)));
+        buildSubmeshes.Parameters.Add(new ParameterDefinition(new ByReferenceType(intJagged)));
+
+        // Private state on TMP_Text for cached <font=...> loads and multi-submesh materials.
+        var fFontCache = new FieldDefinition("__radicalFontCache",
+            FieldAttributes.Private | FieldAttributes.Static, fontCacheGit);
+        var fSubMats = new FieldDefinition("__radicalSubMaterials",
+            FieldAttributes.Private, matArrayType);
+        var fMaskMats = new FieldDefinition("__radicalMaskMaterials",
+            FieldAttributes.Private, matArrayType);
+        var fCustomMats = new FieldDefinition("__radicalCustomMats",
+            FieldAttributes.Assembly, module.TypeSystem.Boolean);
+        tmpText.Fields.Add(fFontCache);
+        tmpText.Fields.Add(fSubMats);
+        tmpText.Fields.Add(fMaskMats);
+        tmpText.Fields.Add(fCustomMats);
+
+        // Helper 1: TMP_Text::__RadicalFontScale(TMP_FontAsset font, float fontSize, bool isUGUI)
+        var mFontScale = new MethodDefinition("__RadicalFontScale",
+            MethodAttributes.Private | MethodAttributes.Static | MethodAttributes.HideBySig,
+            module.TypeSystem.Single);
+        mFontScale.Parameters.Add(new ParameterDefinition("font", ParameterAttributes.None, fontAssetTd));
+        mFontScale.Parameters.Add(new ParameterDefinition("fontSize", ParameterAttributes.None, module.TypeSystem.Single));
+        mFontScale.Parameters.Add(new ParameterDefinition("isUGUI", ParameterAttributes.None, module.TypeSystem.Boolean));
+        tmpText.Methods.Add(mFontScale);
+        mFontScale.Body = new MethodBody(mFontScale) { InitLocals = true };
+        {
+            var vSFi = new VariableDefinition(faceInfoTd);
+            var vSVal = new VariableDefinition(module.TypeSystem.Single);
+            mFontScale.Body.Variables.Add(vSFi);
+            mFontScale.Body.Variables.Add(vSVal);
+            var sil = mFontScale.Body.GetILProcessor();
+            var sUseDefault = sil.Create(OpCodes.Ldc_R4, 1f);
+            var sCheckUgui = sil.Create(OpCodes.Ldarg_2);
+            var sRet = sil.Create(OpCodes.Ldloc, vSVal);
+            sil.Emit(OpCodes.Ldarg_0);
+            sil.Emit(OpCodes.Callvirt, getFaceInfo);
+            sil.Emit(OpCodes.Stloc, vSFi);
+            sil.Emit(OpCodes.Ldloc, vSFi);
+            sil.Emit(OpCodes.Brfalse, sUseDefault);
+            sil.Emit(OpCodes.Ldloc, vSFi);
+            sil.Emit(OpCodes.Ldfld, fiPointSize);
+            sil.Emit(OpCodes.Ldc_R4, 0.1f);
+            sil.Emit(OpCodes.Ble_Un, sUseDefault);
+            sil.Emit(OpCodes.Ldarg_1);
+            sil.Emit(OpCodes.Ldloc, vSFi);
+            sil.Emit(OpCodes.Ldfld, fiPointSize);
+            sil.Emit(OpCodes.Div);
+            sil.Emit(OpCodes.Stloc, vSVal);
+            sil.Emit(OpCodes.Br, sCheckUgui);
+            sil.Append(sUseDefault);
+            sil.Emit(OpCodes.Stloc, vSVal);
+            sil.Append(sCheckUgui);
+            sil.Emit(OpCodes.Brtrue, sRet);
+            sil.Emit(OpCodes.Ldloc, vSVal);
+            sil.Emit(OpCodes.Ldc_R4, 0.1f);
+            sil.Emit(OpCodes.Mul);
+            sil.Emit(OpCodes.Stloc, vSVal);
+            sil.Append(sRet);
+            sil.Emit(OpCodes.Ret);
+        }
+        changed.Add(mFontScale);
+
+        // Helper 2: TMP_Text::__RadicalTryFontGlyph(TMP_FontAsset font, int ch)
+        var mTryFontGlyph = new MethodDefinition("__RadicalTryFontGlyph",
+            MethodAttributes.Private | MethodAttributes.Static | MethodAttributes.HideBySig,
+            glyphTd);
+        mTryFontGlyph.Parameters.Add(new ParameterDefinition("font", ParameterAttributes.None, fontAssetTd));
+        mTryFontGlyph.Parameters.Add(new ParameterDefinition("ch", ParameterAttributes.None, module.TypeSystem.Int32));
+        tmpText.Methods.Add(mTryFontGlyph);
+        mTryFontGlyph.Body = new MethodBody(mTryFontGlyph) { InitLocals = true };
+        {
+            var vTDict = new VariableDefinition(dictGit);
+            var vTGlyph = new VariableDefinition(glyphTd);
+            mTryFontGlyph.Body.Variables.Add(vTDict);
+            mTryFontGlyph.Body.Variables.Add(vTGlyph);
+            var til = mTryFontGlyph.Body.GetILProcessor();
+            var tNull = til.Create(OpCodes.Ldnull);
+            til.Emit(OpCodes.Ldarg_0);
+            til.Emit(OpCodes.Ldnull);
+            til.Emit(OpCodes.Call, uObjEq);
+            til.Emit(OpCodes.Brtrue, tNull);
+            til.Emit(OpCodes.Ldarg_0);
+            til.Emit(OpCodes.Callvirt, getCharDict);
+            til.Emit(OpCodes.Stloc, vTDict);
+            til.Emit(OpCodes.Ldloc, vTDict);
+            til.Emit(OpCodes.Brfalse, tNull);
+            til.Emit(OpCodes.Ldloc, vTDict);
+            til.Emit(OpCodes.Ldarg_1);
+            til.Emit(OpCodes.Ldloca, vTGlyph);
+            til.Emit(OpCodes.Callvirt, dictTryGet);
+            til.Emit(OpCodes.Brfalse, tNull);
+            til.Emit(OpCodes.Ldloc, vTGlyph);
+            til.Emit(OpCodes.Ret);
+            til.Append(tNull);
+            til.Emit(OpCodes.Ret);
+        }
+        changed.Add(mTryFontGlyph);
+
+        // Helper 3: TMP_Text::__RadicalLoadFont(string name)
+        var mLoadFont = new MethodDefinition("__RadicalLoadFont",
+            MethodAttributes.Private | MethodAttributes.Static | MethodAttributes.HideBySig,
+            fontAssetTd);
+        mLoadFont.Parameters.Add(new ParameterDefinition("name", ParameterAttributes.None, module.TypeSystem.String));
+        tmpText.Methods.Add(mLoadFont);
+        mLoadFont.Body = new MethodBody(mLoadFont) { InitLocals = true };
+        {
+            var vKey = new VariableDefinition(module.TypeSystem.String);
+            var vCached = new VariableDefinition(fontAssetTd);
+            var vPrefix = new VariableDefinition(module.TypeSystem.String);
+            var vLoaded = new VariableDefinition(fontAssetTd);
+            var vType = new VariableDefinition(sysTypeRef);
+            mLoadFont.Body.Variables.Add(vKey);
+            mLoadFont.Body.Variables.Add(vCached);
+            mLoadFont.Body.Variables.Add(vPrefix);
+            mLoadFont.Body.Variables.Add(vLoaded);
+            mLoadFont.Body.Variables.Add(vType);
+            var lil = mLoadFont.Body.GetILProcessor();
+            var lNull = lil.Create(OpCodes.Ldnull);
+            var lHaveCache = lil.Create(OpCodes.Ldsfld, fFontCache);
+            var lLoad = lil.Create(OpCodes.Ldtoken, fontAssetTd);
+            var lTryDirect = lil.Create(OpCodes.Ldloc, vLoaded);
+            var lStore = lil.Create(OpCodes.Ldsfld, fFontCache);
+
+            lil.Emit(OpCodes.Ldarg_0);
+            lil.Emit(OpCodes.Call, strIsNullOrEmpty);
+            lil.Emit(OpCodes.Brtrue, lNull);
+            lil.Emit(OpCodes.Ldarg_0);
+            lil.Emit(OpCodes.Callvirt, strToLowerInv);
+            lil.Emit(OpCodes.Stloc, vKey);
+
+            lil.Emit(OpCodes.Ldsfld, fFontCache);
+            lil.Emit(OpCodes.Brtrue, lHaveCache);
+            lil.Emit(OpCodes.Newobj, fontCacheCtor);
+            lil.Emit(OpCodes.Stsfld, fFontCache);
+
+            lil.Append(lHaveCache);
+            lil.Emit(OpCodes.Ldloc, vKey);
+            lil.Emit(OpCodes.Ldloca, vCached);
+            lil.Emit(OpCodes.Callvirt, fontCacheTryGet);
+            lil.Emit(OpCodes.Brfalse, lLoad);
+            // Live Unity object hit
+            var lCheckMiss = lil.Create(OpCodes.Ldloc, vCached);
+            lil.Emit(OpCodes.Ldloc, vCached);
+            lil.Emit(OpCodes.Ldnull);
+            lil.Emit(OpCodes.Call, uObjNeq);
+            lil.Emit(OpCodes.Brfalse, lCheckMiss);
+            lil.Emit(OpCodes.Ldloc, vCached);
+            lil.Emit(OpCodes.Ret);
+            // Cached null miss vs unloaded native asset (non-null CLR ref with dead Unity ptr reloads)
+            lil.Append(lCheckMiss);
+            lil.Emit(OpCodes.Brtrue, lLoad);
+            lil.Emit(OpCodes.Ldnull);
+            lil.Emit(OpCodes.Ret);
+
+            lil.Append(lLoad);
+            lil.Emit(OpCodes.Call, getTypeFromHandle);
+            lil.Emit(OpCodes.Stloc, vType);
+            lil.Emit(OpCodes.Call, settingsGetInst);
+            lil.Emit(OpCodes.Ldnull);
+            lil.Emit(OpCodes.Call, uObjEq);
+            lil.Emit(OpCodes.Brtrue, lTryDirect);
+            lil.Emit(OpCodes.Call, settingsGetPath);
+            lil.Emit(OpCodes.Stloc, vPrefix);
+            lil.Emit(OpCodes.Ldloc, vPrefix);
+            lil.Emit(OpCodes.Call, strIsNullOrEmpty);
+            lil.Emit(OpCodes.Brtrue, lTryDirect);
+            lil.Emit(OpCodes.Ldloc, vPrefix);
+            lil.Emit(OpCodes.Ldarg_0);
+            lil.Emit(OpCodes.Call, strConcat2);
+            lil.Emit(OpCodes.Ldloc, vType);
+            lil.Emit(OpCodes.Call, resourcesLoad);
+            lil.Emit(OpCodes.Isinst, fontAssetTd);
+            lil.Emit(OpCodes.Stloc, vLoaded);
+
+            lil.Append(lTryDirect);
+            lil.Emit(OpCodes.Ldnull);
+            lil.Emit(OpCodes.Call, uObjNeq);
+            lil.Emit(OpCodes.Brtrue, lStore);
+            lil.Emit(OpCodes.Ldarg_0);
+            lil.Emit(OpCodes.Ldloc, vType);
+            lil.Emit(OpCodes.Call, resourcesLoad);
+            lil.Emit(OpCodes.Isinst, fontAssetTd);
+            lil.Emit(OpCodes.Stloc, vLoaded);
+
+            lil.Append(lStore);
+            lil.Emit(OpCodes.Ldloc, vKey);
+            lil.Emit(OpCodes.Ldloc, vLoaded);
+            lil.Emit(OpCodes.Callvirt, fontCacheSetItem);
+            lil.Emit(OpCodes.Ldloc, vLoaded);
+            lil.Emit(OpCodes.Ret);
+
+            lil.Append(lNull);
+            lil.Emit(OpCodes.Ret);
+        }
+        changed.Add(mLoadFont);
+
+        // Helper 4: TMP_Text::__RadicalSearchFallbacks(List<TMP_FontAsset> list, int ch, out TMP_FontAsset resolved)
+        // Strict FIFO breadth-first search with visited tracking and no arbitrary depth cutoff.
+        var mSearchFallbacks = new MethodDefinition("__RadicalSearchFallbacks",
+            MethodAttributes.Private | MethodAttributes.Static | MethodAttributes.HideBySig,
+            glyphTd);
+        mSearchFallbacks.Parameters.Add(new ParameterDefinition("list", ParameterAttributes.None, fbListGit));
+        mSearchFallbacks.Parameters.Add(new ParameterDefinition("ch", ParameterAttributes.None, module.TypeSystem.Int32));
+        mSearchFallbacks.Parameters.Add(new ParameterDefinition("resolved", ParameterAttributes.Out, new ByReferenceType(fontAssetTd)));
+        tmpText.Methods.Add(mSearchFallbacks);
+        mSearchFallbacks.Body = new MethodBody(mSearchFallbacks) { InitLocals = true };
+        {
+            var vCnt = new VariableDefinition(module.TypeSystem.Int32);
+            var vIdx = new VariableDefinition(module.TypeSystem.Int32);
+            var vFb = new VariableDefinition(fontAssetTd);
+            var vG = new VariableDefinition(glyphTd);
+            var vQueue = new VariableDefinition(fbListGit);
+            var vHead = new VariableDefinition(module.TypeSystem.Int32);
+            var vCur = new VariableDefinition(fontAssetTd);
+            var vChildren = new VariableDefinition(fbListGit);
+            var vChildCnt = new VariableDefinition(module.TypeSystem.Int32);
+            var vQCnt = new VariableDefinition(module.TypeSystem.Int32);
+            var vK = new VariableDefinition(module.TypeSystem.Int32);
+            foreach (var v in new VariableDefinition[] { vCnt, vIdx, vFb, vG, vQueue, vHead, vCur, vChildren, vChildCnt, vQCnt, vK })
+                mSearchFallbacks.Body.Variables.Add(v);
+            var fil = mSearchFallbacks.Body.GetILProcessor();
+            var fNull = fil.Create(OpCodes.Ldnull);
+
+            // resolved = null;
+            fil.Emit(OpCodes.Ldarg_2);
+            fil.Emit(OpCodes.Ldnull);
+            fil.Emit(OpCodes.Stind_Ref);
+            fil.Emit(OpCodes.Ldarg_0);
+            fil.Emit(OpCodes.Brfalse, fNull);
+            fil.Emit(OpCodes.Ldarg_0);
+            fil.Emit(OpCodes.Callvirt, fbListCount);
+            fil.Emit(OpCodes.Stloc, vCnt);
+            fil.Emit(OpCodes.Ldloc, vCnt);
+            fil.Emit(OpCodes.Ldc_I4_0);
+            fil.Emit(OpCodes.Ble, fNull);
+
+            // Pass A: direct entries (level 1) in priority order without allocating a queue.
+            fil.Emit(OpCodes.Ldc_I4_0);
+            fil.Emit(OpCodes.Stloc, vIdx);
+            var aCond = fil.Create(OpCodes.Ldloc, vIdx);
+            var aBody = fil.Create(OpCodes.Ldarg_0);
+            var aNext = fil.Create(OpCodes.Ldloc, vIdx);
+            fil.Emit(OpCodes.Br, aCond);
+            fil.Append(aBody);
+            fil.Emit(OpCodes.Ldloc, vIdx);
+            fil.Emit(OpCodes.Callvirt, fbListItem);
+            fil.Emit(OpCodes.Stloc, vFb);
+            fil.Emit(OpCodes.Ldloc, vFb);
+            fil.Emit(OpCodes.Ldarg_1);
+            fil.Emit(OpCodes.Call, mTryFontGlyph);
+            fil.Emit(OpCodes.Stloc, vG);
+            fil.Emit(OpCodes.Ldloc, vG);
+            fil.Emit(OpCodes.Brfalse, aNext);
+            fil.Emit(OpCodes.Ldarg_2);
+            fil.Emit(OpCodes.Ldloc, vFb);
+            fil.Emit(OpCodes.Stind_Ref);
+            fil.Emit(OpCodes.Ldloc, vG);
+            fil.Emit(OpCodes.Ret);
+            fil.Append(aNext);
+            fil.Emit(OpCodes.Ldc_I4_1);
+            fil.Emit(OpCodes.Add);
+            fil.Emit(OpCodes.Stloc, vIdx);
+            fil.Append(aCond);
+            fil.Emit(OpCodes.Ldloc, vCnt);
+            fil.Emit(OpCodes.Blt, aBody);
+
+            // Pass B: true FIFO queue (append-only List<TMP_FontAsset> also acts as visited set).
+            fil.Emit(OpCodes.Newobj, fbListCtor);
+            fil.Emit(OpCodes.Stloc, vQueue);
+
+            // Seed queue with unique live root entries so their children expand in strict FIFO order.
+            fil.Emit(OpCodes.Ldc_I4_0);
+            fil.Emit(OpCodes.Stloc, vIdx);
+            var sCond = fil.Create(OpCodes.Ldloc, vIdx);
+            var sBody = fil.Create(OpCodes.Ldarg_0);
+            var sNext = fil.Create(OpCodes.Ldloc, vIdx);
+            fil.Emit(OpCodes.Br, sCond);
+            fil.Append(sBody);
+            fil.Emit(OpCodes.Ldloc, vIdx);
+            fil.Emit(OpCodes.Callvirt, fbListItem);
+            fil.Emit(OpCodes.Stloc, vFb);
+            fil.Emit(OpCodes.Ldloc, vFb);
+            fil.Emit(OpCodes.Ldnull);
+            fil.Emit(OpCodes.Call, uObjEq);
+            fil.Emit(OpCodes.Brtrue, sNext);
+            fil.Emit(OpCodes.Ldloc, vQueue);
+            fil.Emit(OpCodes.Callvirt, fbListCount);
+            fil.Emit(OpCodes.Stloc, vQCnt);
+            fil.Emit(OpCodes.Ldc_I4_0);
+            fil.Emit(OpCodes.Stloc, vK);
+            var sDupCond = fil.Create(OpCodes.Ldloc, vK);
+            var sDupBody = fil.Create(OpCodes.Ldloc, vQueue);
+            fil.Emit(OpCodes.Br, sDupCond);
+            fil.Append(sDupBody);
+            fil.Emit(OpCodes.Ldloc, vK);
+            fil.Emit(OpCodes.Callvirt, fbListItem);
+            fil.Emit(OpCodes.Ldloc, vFb);
+            fil.Emit(OpCodes.Call, uObjEq);
+            fil.Emit(OpCodes.Brtrue, sNext);
+            fil.Emit(OpCodes.Ldloc, vK);
+            fil.Emit(OpCodes.Ldc_I4_1);
+            fil.Emit(OpCodes.Add);
+            fil.Emit(OpCodes.Stloc, vK);
+            fil.Append(sDupCond);
+            fil.Emit(OpCodes.Ldloc, vQCnt);
+            fil.Emit(OpCodes.Blt, sDupBody);
+            fil.Emit(OpCodes.Ldloc, vQueue);
+            fil.Emit(OpCodes.Ldloc, vFb);
+            fil.Emit(OpCodes.Callvirt, fbListAdd);
+            fil.Append(sNext);
+            fil.Emit(OpCodes.Ldc_I4_1);
+            fil.Emit(OpCodes.Add);
+            fil.Emit(OpCodes.Stloc, vIdx);
+            fil.Append(sCond);
+            fil.Emit(OpCodes.Ldloc, vCnt);
+            fil.Emit(OpCodes.Blt, sBody);
+
+            // Expand FIFO queue level-by-level until exhausted.
+            fil.Emit(OpCodes.Ldc_I4_0);
+            fil.Emit(OpCodes.Stloc, vHead);
+            var qCond = fil.Create(OpCodes.Ldloc, vHead);
+            var qBody = fil.Create(OpCodes.Ldloc, vQueue);
+            var qNext = fil.Create(OpCodes.Ldloc, vHead);
+            fil.Emit(OpCodes.Br, qCond);
+            fil.Append(qBody);
+            fil.Emit(OpCodes.Ldloc, vHead);
+            fil.Emit(OpCodes.Callvirt, fbListItem);
+            fil.Emit(OpCodes.Stloc, vCur);
+            fil.Emit(OpCodes.Ldloc, vCur);
+            fil.Emit(OpCodes.Ldfld, fFallbackFonts);
+            fil.Emit(OpCodes.Stloc, vChildren);
+            fil.Emit(OpCodes.Ldloc, vChildren);
+            fil.Emit(OpCodes.Brfalse, qNext);
+            fil.Emit(OpCodes.Ldloc, vChildren);
+            fil.Emit(OpCodes.Callvirt, fbListCount);
+            fil.Emit(OpCodes.Stloc, vChildCnt);
+            fil.Emit(OpCodes.Ldc_I4_0);
+            fil.Emit(OpCodes.Stloc, vIdx);
+            var cCond = fil.Create(OpCodes.Ldloc, vIdx);
+            var cBody = fil.Create(OpCodes.Ldloc, vChildren);
+            var cNext = fil.Create(OpCodes.Ldloc, vIdx);
+            fil.Emit(OpCodes.Br, cCond);
+            fil.Append(cBody);
+            fil.Emit(OpCodes.Ldloc, vIdx);
+            fil.Emit(OpCodes.Callvirt, fbListItem);
+            fil.Emit(OpCodes.Stloc, vFb);
+            fil.Emit(OpCodes.Ldloc, vFb);
+            fil.Emit(OpCodes.Ldnull);
+            fil.Emit(OpCodes.Call, uObjEq);
+            fil.Emit(OpCodes.Brtrue, cNext);
+            fil.Emit(OpCodes.Ldloc, vQueue);
+            fil.Emit(OpCodes.Callvirt, fbListCount);
+            fil.Emit(OpCodes.Stloc, vQCnt);
+            fil.Emit(OpCodes.Ldc_I4_0);
+            fil.Emit(OpCodes.Stloc, vK);
+            var cDupCond = fil.Create(OpCodes.Ldloc, vK);
+            var cDupBody = fil.Create(OpCodes.Ldloc, vQueue);
+            fil.Emit(OpCodes.Br, cDupCond);
+            fil.Append(cDupBody);
+            fil.Emit(OpCodes.Ldloc, vK);
+            fil.Emit(OpCodes.Callvirt, fbListItem);
+            fil.Emit(OpCodes.Ldloc, vFb);
+            fil.Emit(OpCodes.Call, uObjEq);
+            fil.Emit(OpCodes.Brtrue, cNext);
+            fil.Emit(OpCodes.Ldloc, vK);
+            fil.Emit(OpCodes.Ldc_I4_1);
+            fil.Emit(OpCodes.Add);
+            fil.Emit(OpCodes.Stloc, vK);
+            fil.Append(cDupCond);
+            fil.Emit(OpCodes.Ldloc, vQCnt);
+            fil.Emit(OpCodes.Blt, cDupBody);
+            fil.Emit(OpCodes.Ldloc, vQueue);
+            fil.Emit(OpCodes.Ldloc, vFb);
+            fil.Emit(OpCodes.Callvirt, fbListAdd);
+            fil.Emit(OpCodes.Ldloc, vFb);
+            fil.Emit(OpCodes.Ldarg_1);
+            fil.Emit(OpCodes.Call, mTryFontGlyph);
+            fil.Emit(OpCodes.Stloc, vG);
+            fil.Emit(OpCodes.Ldloc, vG);
+            fil.Emit(OpCodes.Brfalse, cNext);
+            fil.Emit(OpCodes.Ldarg_2);
+            fil.Emit(OpCodes.Ldloc, vFb);
+            fil.Emit(OpCodes.Stind_Ref);
+            fil.Emit(OpCodes.Ldloc, vG);
+            fil.Emit(OpCodes.Ret);
+            fil.Append(cNext);
+            fil.Emit(OpCodes.Ldc_I4_1);
+            fil.Emit(OpCodes.Add);
+            fil.Emit(OpCodes.Stloc, vIdx);
+            fil.Append(cCond);
+            fil.Emit(OpCodes.Ldloc, vChildCnt);
+            fil.Emit(OpCodes.Blt, cBody);
+            fil.Append(qNext);
+            fil.Emit(OpCodes.Ldc_I4_1);
+            fil.Emit(OpCodes.Add);
+            fil.Emit(OpCodes.Stloc, vHead);
+            fil.Append(qCond);
+            fil.Emit(OpCodes.Ldloc, vQueue);
+            fil.Emit(OpCodes.Callvirt, fbListCount);
+            fil.Emit(OpCodes.Blt, qBody);
+
+            fil.Append(fNull);
+            fil.Emit(OpCodes.Ret);
+        }
+        changed.Add(mSearchFallbacks);
+
+        // Helper 5: TMP_Text::__RadicalResolveGlyph(TMP_FontAsset primary, string fontName, int ch, out TMP_FontAsset resolved)
+        var mResolveGlyph = new MethodDefinition("__RadicalResolveGlyph",
+            MethodAttributes.Private | MethodAttributes.Static | MethodAttributes.HideBySig,
+            glyphTd);
+        mResolveGlyph.Parameters.Add(new ParameterDefinition("primary", ParameterAttributes.None, fontAssetTd));
+        mResolveGlyph.Parameters.Add(new ParameterDefinition("fontName", ParameterAttributes.None, module.TypeSystem.String));
+        mResolveGlyph.Parameters.Add(new ParameterDefinition("ch", ParameterAttributes.None, module.TypeSystem.Int32));
+        mResolveGlyph.Parameters.Add(new ParameterDefinition("resolved", ParameterAttributes.Out, new ByReferenceType(fontAssetTd)));
+        tmpText.Methods.Add(mResolveGlyph);
+        mResolveGlyph.Body = new MethodBody(mResolveGlyph) { InitLocals = true };
+        {
+            var vOv = new VariableDefinition(fontAssetTd);
+            var vRg = new VariableDefinition(glyphTd);
+            mResolveGlyph.Body.Variables.Add(vOv);
+            mResolveGlyph.Body.Variables.Add(vRg);
+            var ril = mResolveGlyph.Body.GetILProcessor();
+            var rPrimary = ril.Create(OpCodes.Ldarg_0);
+            var rPrimFb = ril.Create(OpCodes.Ldarg_0);
+            var rGlobal = ril.Create(OpCodes.Call, settingsGetInst);
+            var rNull = ril.Create(OpCodes.Ldnull);
+
+            ril.Emit(OpCodes.Ldarg_3);
+            ril.Emit(OpCodes.Ldnull);
+            ril.Emit(OpCodes.Stind_Ref);
+
+            // 1. Explicit <font=name> override font (e.g. <font=illegible>).
+            ril.Emit(OpCodes.Ldarg_1);
+            ril.Emit(OpCodes.Call, strIsNullOrEmpty);
+            ril.Emit(OpCodes.Brtrue, rPrimary);
+            ril.Emit(OpCodes.Ldarg_1);
+            ril.Emit(OpCodes.Call, mLoadFont);
+            ril.Emit(OpCodes.Stloc, vOv);
+            ril.Emit(OpCodes.Ldloc, vOv);
+            ril.Emit(OpCodes.Ldnull);
+            ril.Emit(OpCodes.Call, uObjEq);
+            ril.Emit(OpCodes.Brtrue, rPrimary);
+            ril.Emit(OpCodes.Ldloc, vOv);
+            ril.Emit(OpCodes.Ldarg_2);
+            ril.Emit(OpCodes.Call, mTryFontGlyph);
+            ril.Emit(OpCodes.Stloc, vRg);
+            var rOvFb = ril.Create(OpCodes.Ldloc, vOv);
+            ril.Emit(OpCodes.Ldloc, vRg);
+            ril.Emit(OpCodes.Brfalse, rOvFb);
+            ril.Emit(OpCodes.Ldarg_3);
+            ril.Emit(OpCodes.Ldloc, vOv);
+            ril.Emit(OpCodes.Stind_Ref);
+            ril.Emit(OpCodes.Ldloc, vRg);
+            ril.Emit(OpCodes.Ret);
+            ril.Append(rOvFb);
+            ril.Emit(OpCodes.Ldfld, fFallbackFonts);
+            ril.Emit(OpCodes.Ldarg_2);
+            ril.Emit(OpCodes.Ldarg_3);
+            ril.Emit(OpCodes.Call, mSearchFallbacks);
+            ril.Emit(OpCodes.Stloc, vRg);
+            ril.Emit(OpCodes.Ldloc, vRg);
+            ril.Emit(OpCodes.Brfalse, rPrimary);
+            ril.Emit(OpCodes.Ldloc, vRg);
+            ril.Emit(OpCodes.Ret);
+
+            // 2. Component primary font.
+            ril.Append(rPrimary);
+            ril.Emit(OpCodes.Ldarg_2);
+            ril.Emit(OpCodes.Call, mTryFontGlyph);
+            ril.Emit(OpCodes.Stloc, vRg);
+            ril.Emit(OpCodes.Ldloc, vRg);
+            ril.Emit(OpCodes.Brfalse, rPrimFb);
+            ril.Emit(OpCodes.Ldarg_3);
+            ril.Emit(OpCodes.Ldarg_0);
+            ril.Emit(OpCodes.Stind_Ref);
+            ril.Emit(OpCodes.Ldloc, vRg);
+            ril.Emit(OpCodes.Ret);
+
+            // 3. Primary font fallback chain.
+            ril.Append(rPrimFb);
+            ril.Emit(OpCodes.Ldfld, fFallbackFonts);
+            ril.Emit(OpCodes.Ldarg_2);
+            ril.Emit(OpCodes.Ldarg_3);
+            ril.Emit(OpCodes.Call, mSearchFallbacks);
+            ril.Emit(OpCodes.Stloc, vRg);
+            ril.Emit(OpCodes.Ldloc, vRg);
+            ril.Emit(OpCodes.Brfalse, rGlobal);
+            ril.Emit(OpCodes.Ldloc, vRg);
+            ril.Emit(OpCodes.Ret);
+
+            // 4. Global TMP_Settings fallback chain.
+            ril.Append(rGlobal);
+            ril.Emit(OpCodes.Ldnull);
+            ril.Emit(OpCodes.Call, uObjEq);
+            ril.Emit(OpCodes.Brtrue, rNull);
+            ril.Emit(OpCodes.Call, settingsGetFallbacks);
+            ril.Emit(OpCodes.Ldarg_2);
+            ril.Emit(OpCodes.Ldarg_3);
+            ril.Emit(OpCodes.Call, mSearchFallbacks);
+            ril.Emit(OpCodes.Ret);
+
+            ril.Append(rNull);
+            ril.Emit(OpCodes.Ret);
+        }
+        changed.Add(mResolveGlyph);
+
+        // Helpers 5b/5c: release owned multi-submesh UGUI stencil materials without leaking.
+        MethodDefinition mReleaseMaskArray = null;
+        MethodDefinition mReleaseMaskMats = null;
+        if (hasStencilOwnership)
+        {
+            mReleaseMaskArray = new MethodDefinition("__RadicalReleaseMaskArray",
+                MethodAttributes.Private | MethodAttributes.Static | MethodAttributes.HideBySig,
+                module.TypeSystem.Void);
+            mReleaseMaskArray.Parameters.Add(new ParameterDefinition("mats", ParameterAttributes.None, matArrayType));
+            tmpText.Methods.Add(mReleaseMaskArray);
+            mReleaseMaskArray.Body = new MethodBody(mReleaseMaskArray) { InitLocals = true };
+            {
+                var vRi = new VariableDefinition(module.TypeSystem.Int32);
+                var vRm = new VariableDefinition(matType);
+                mReleaseMaskArray.Body.Variables.Add(vRi);
+                mReleaseMaskArray.Body.Variables.Add(vRm);
+                var ril = mReleaseMaskArray.Body.GetILProcessor();
+                var rRet = ril.Create(OpCodes.Ret);
+                ril.Emit(OpCodes.Ldarg_0);
+                ril.Emit(OpCodes.Brfalse, rRet);
+                ril.Emit(OpCodes.Ldc_I4_0);
+                ril.Emit(OpCodes.Stloc, vRi);
+                var rCond = ril.Create(OpCodes.Ldloc, vRi);
+                var rBody = ril.Create(OpCodes.Ldarg_0);
+                var rNext = ril.Create(OpCodes.Ldloc, vRi);
+                ril.Emit(OpCodes.Br, rCond);
+                ril.Append(rBody);
+                ril.Emit(OpCodes.Ldloc, vRi);
+                ril.Emit(OpCodes.Ldelem_Ref);
+                ril.Emit(OpCodes.Stloc, vRm);
+                ril.Emit(OpCodes.Ldloc, vRm);
+                ril.Emit(OpCodes.Ldnull);
+                ril.Emit(OpCodes.Call, uObjEq);
+                ril.Emit(OpCodes.Brtrue, rNext);
+                ril.Emit(OpCodes.Ldloc, vRm);
+                ril.Emit(OpCodes.Call, mmReleaseStencil);
+                ril.Append(rNext);
+                ril.Emit(OpCodes.Ldc_I4_1);
+                ril.Emit(OpCodes.Add);
+                ril.Emit(OpCodes.Stloc, vRi);
+                ril.Append(rCond);
+                ril.Emit(OpCodes.Ldarg_0);
+                ril.Emit(OpCodes.Ldlen);
+                ril.Emit(OpCodes.Conv_I4);
+                ril.Emit(OpCodes.Blt, rBody);
+                ril.Append(rRet);
+            }
+            changed.Add(mReleaseMaskArray);
+
+            mReleaseMaskMats = new MethodDefinition("__RadicalReleaseMaskMaterials",
+                MethodAttributes.Assembly | MethodAttributes.Static | MethodAttributes.HideBySig,
+                module.TypeSystem.Void);
+            mReleaseMaskMats.Parameters.Add(new ParameterDefinition("self", ParameterAttributes.None, tmpText));
+            tmpText.Methods.Add(mReleaseMaskMats);
+            mReleaseMaskMats.Body = new MethodBody(mReleaseMaskMats) { InitLocals = true };
+            {
+                var vArr = new VariableDefinition(matArrayType);
+                mReleaseMaskMats.Body.Variables.Add(vArr);
+                var ril = mReleaseMaskMats.Body.GetILProcessor();
+                var rRet = ril.Create(OpCodes.Ret);
+                ril.Emit(OpCodes.Ldarg_0);
+                ril.Emit(OpCodes.Ldfld, fMaskMats);
+                ril.Emit(OpCodes.Stloc, vArr);
+                ril.Emit(OpCodes.Ldloc, vArr);
+                ril.Emit(OpCodes.Brfalse, rRet);
+                ril.Emit(OpCodes.Ldarg_0);
+                ril.Emit(OpCodes.Ldnull);
+                ril.Emit(OpCodes.Stfld, fMaskMats);
+                ril.Emit(OpCodes.Ldloc, vArr);
+                ril.Emit(OpCodes.Call, mReleaseMaskArray);
+                ril.Append(rRet);
+            }
+            changed.Add(mReleaseMaskMats);
+        }
+
+        // Helper 6: TMP_Text::__RadicalApplyMaterials(TMP_Text self, bool isUGUI)
+        var mApplyMats = new MethodDefinition("__RadicalApplyMaterials",
+            MethodAttributes.Assembly | MethodAttributes.Static | MethodAttributes.HideBySig,
+            module.TypeSystem.Void);
+        mApplyMats.Parameters.Add(new ParameterDefinition("self", ParameterAttributes.None, tmpText));
+        mApplyMats.Parameters.Add(new ParameterDefinition("isUGUI", ParameterAttributes.None, module.TypeSystem.Boolean));
+        tmpText.Methods.Add(mApplyMats);
+        mApplyMats.Body = new MethodBody(mApplyMats) { InitLocals = true };
+        {
+            var vMats = new VariableDefinition(matArrayType);
+            var vUgui = new VariableDefinition(tmpUgui);
+            var vACr = new VariableDefinition(getCanvasRen.ReturnType);
+            var vSm = new VariableDefinition(matType);
+            var vPrimRen = new VariableDefinition(matType);
+            var vMi = new VariableDefinition(module.TypeSystem.Int32);
+            var vCurM = new VariableDefinition(matType);
+            var vModM = new VariableDefinition(matType);
+            var vOldOwned = new VariableDefinition(matArrayType);
+            var vNewOwned = new VariableDefinition(matArrayType);
+            var vSavedMask = new VariableDefinition(matType);
+            var vAcqMask = new VariableDefinition(matType);
+            var vHasOwned = new VariableDefinition(module.TypeSystem.Boolean);
+            var vT3d = new VariableDefinition(tmp3d);
+            var vRen = new VariableDefinition(getRenderer.ReturnType);
+            var vSingle = new VariableDefinition(matArrayType);
+            foreach (var v in new VariableDefinition[] { vMats, vUgui, vACr, vSm, vPrimRen, vMi, vCurM, vModM, vOldOwned, vNewOwned, vSavedMask, vAcqMask, vHasOwned, vT3d, vRen, vSingle })
+                mApplyMats.Body.Variables.Add(v);
+            var ail = mApplyMats.Body.GetILProcessor();
+            var aRet = ail.Create(OpCodes.Ret);
+            var a3d = ail.Create(OpCodes.Ldarg_0);
+
+            ail.Emit(OpCodes.Ldarg_0);
+            ail.Emit(OpCodes.Ldfld, fSubMats);
+            ail.Emit(OpCodes.Stloc, vMats);
+            ail.Emit(OpCodes.Ldarg_1);
+            ail.Emit(OpCodes.Brfalse, a3d);
+
+            // UGUI CanvasRenderer path
+            ail.Emit(OpCodes.Ldarg_0);
+            ail.Emit(OpCodes.Isinst, tmpUgui);
+            ail.Emit(OpCodes.Stloc, vUgui);
+            ail.Emit(OpCodes.Ldloc, vUgui);
+            ail.Emit(OpCodes.Brfalse, aRet);
+            ail.Emit(OpCodes.Ldloc, vUgui);
+            ail.Emit(OpCodes.Callvirt, getCanvasRen);
+            ail.Emit(OpCodes.Stloc, vACr);
+            ail.Emit(OpCodes.Ldloc, vACr);
+            ail.Emit(OpCodes.Ldnull);
+            ail.Emit(OpCodes.Call, uObjEq);
+            ail.Emit(OpCodes.Brtrue, aRet);
+
+            var uRestore = ail.Create(OpCodes.Ldarg_0);
+            ail.Emit(OpCodes.Ldloc, vMats);
+            ail.Emit(OpCodes.Brfalse, uRestore);
+            ail.Emit(OpCodes.Ldloc, vMats);
+            ail.Emit(OpCodes.Ldlen);
+            ail.Emit(OpCodes.Conv_I4);
+            ail.Emit(OpCodes.Ldc_I4_0);
+            ail.Emit(OpCodes.Ble, uRestore);
+
+            // Multi-material / non-primary UGUI binding: clear bound _MainTex override so each submesh reads its own material's atlas,
+            // and apply UGUI masking (GetMaterialForRendering / GetModifiedMaterial) to EVERY submesh without leaking stencil materials.
+            ail.Emit(OpCodes.Ldarg_0);
+            ail.Emit(OpCodes.Ldc_I4_1);
+            ail.Emit(OpCodes.Stfld, fCustomMats);
+            if (hasStencilOwnership)
+            {
+                ail.Emit(OpCodes.Ldarg_0);
+                ail.Emit(OpCodes.Ldfld, fMaskMats);
+                ail.Emit(OpCodes.Stloc, vOldOwned);
+                ail.Emit(OpCodes.Ldarg_0);
+                ail.Emit(OpCodes.Ldnull);
+                ail.Emit(OpCodes.Stfld, fMaskMats);
+                ail.Emit(OpCodes.Ldloc, vMats);
+                ail.Emit(OpCodes.Ldlen);
+                ail.Emit(OpCodes.Conv_I4);
+                ail.Emit(OpCodes.Newarr, matType);
+                ail.Emit(OpCodes.Stloc, vNewOwned);
+                ail.Emit(OpCodes.Ldloc, vUgui);
+                ail.Emit(OpCodes.Ldfld, fMaskMat);
+                ail.Emit(OpCodes.Stloc, vSavedMask);
+                ail.Emit(OpCodes.Ldloc, vUgui);
+                ail.Emit(OpCodes.Ldnull);
+                ail.Emit(OpCodes.Stfld, fMaskMat);
+                ail.Emit(OpCodes.Ldc_I4_0);
+                ail.Emit(OpCodes.Stloc, vHasOwned);
+            }
+            else if (mmGetMatForRen == null && getModMat == null)
+            {
+                ail.Emit(OpCodes.Ldarg_0);
+                ail.Emit(OpCodes.Ldfld, fSharedMat);
+                ail.Emit(OpCodes.Stloc, vSm);
+                var uAfterPrim = ail.Create(OpCodes.Nop);
+                ail.Emit(OpCodes.Ldloc, vSm);
+                ail.Emit(OpCodes.Ldnull);
+                ail.Emit(OpCodes.Call, uObjEq);
+                ail.Emit(OpCodes.Brtrue, uAfterPrim);
+                ail.Emit(OpCodes.Ldloc, vUgui);
+                ail.Emit(OpCodes.Callvirt, getMatForRen);
+                ail.Emit(OpCodes.Stloc, vPrimRen);
+                ail.Append(uAfterPrim);
+            }
+            ail.Emit(OpCodes.Ldloc, vACr);
+            ail.Emit(OpCodes.Ldnull);
+            ail.Emit(OpCodes.Callvirt, crSetTex);
+            ail.Emit(OpCodes.Ldloc, vACr);
+            ail.Emit(OpCodes.Ldloc, vMats);
+            ail.Emit(OpCodes.Ldlen);
+            ail.Emit(OpCodes.Conv_I4);
+            ail.Emit(OpCodes.Callvirt, crSetMatCount);
+            ail.Emit(OpCodes.Ldc_I4_0);
+            ail.Emit(OpCodes.Stloc, vMi);
+            var uCond = ail.Create(OpCodes.Ldloc, vMi);
+            var uBody = ail.Create(OpCodes.Ldloc, vMats);
+            ail.Emit(OpCodes.Br, uCond);
+            ail.Append(uBody);
+            ail.Emit(OpCodes.Ldloc, vMi);
+            ail.Emit(OpCodes.Ldelem_Ref);
+            ail.Emit(OpCodes.Stloc, vCurM);
+            var uSetM = ail.Create(OpCodes.Ldloc, vACr);
+            ail.Emit(OpCodes.Ldloc, vCurM);
+            ail.Emit(OpCodes.Ldnull);
+            ail.Emit(OpCodes.Call, uObjEq);
+            ail.Emit(OpCodes.Brtrue, uSetM);
+            if (mmGetMatForRen != null || getModMat != null)
+            {
+                if (hasStencilOwnership)
+                {
+                    ail.Emit(OpCodes.Ldloc, vUgui);
+                    ail.Emit(OpCodes.Ldnull);
+                    ail.Emit(OpCodes.Stfld, fMaskMat);
+                }
+                ail.Emit(OpCodes.Ldloc, vUgui);
+                ail.Emit(OpCodes.Ldloc, vCurM);
+                if (mmGetMatForRen != null)
+                    ail.Emit(OpCodes.Call, mmGetMatForRen);
+                else
+                    ail.Emit(OpCodes.Callvirt, getModMat);
+                ail.Emit(OpCodes.Stloc, vModM);
+                if (hasStencilOwnership)
+                {
+                    ail.Emit(OpCodes.Ldloc, vUgui);
+                    ail.Emit(OpCodes.Ldfld, fMaskMat);
+                    ail.Emit(OpCodes.Stloc, vAcqMask);
+                    ail.Emit(OpCodes.Ldloc, vUgui);
+                    ail.Emit(OpCodes.Ldnull);
+                    ail.Emit(OpCodes.Stfld, fMaskMat);
+                    ail.Emit(OpCodes.Ldloc, vNewOwned);
+                    ail.Emit(OpCodes.Ldloc, vMi);
+                    ail.Emit(OpCodes.Ldloc, vAcqMask);
+                    ail.Emit(OpCodes.Stelem_Ref);
+                    var uNoAcq = ail.Create(OpCodes.Nop);
+                    ail.Emit(OpCodes.Ldloc, vAcqMask);
+                    ail.Emit(OpCodes.Ldnull);
+                    ail.Emit(OpCodes.Call, uObjEq);
+                    ail.Emit(OpCodes.Brtrue, uNoAcq);
+                    ail.Emit(OpCodes.Ldc_I4_1);
+                    ail.Emit(OpCodes.Stloc, vHasOwned);
+                    ail.Append(uNoAcq);
+                }
+                ail.Emit(OpCodes.Ldloc, vModM);
+                ail.Emit(OpCodes.Ldnull);
+                ail.Emit(OpCodes.Call, uObjEq);
+                ail.Emit(OpCodes.Brtrue, uSetM);
+                ail.Emit(OpCodes.Ldloc, vModM);
+                ail.Emit(OpCodes.Stloc, vCurM);
+            }
+            else
+            {
+                ail.Emit(OpCodes.Ldloc, vPrimRen);
+                ail.Emit(OpCodes.Ldnull);
+                ail.Emit(OpCodes.Call, uObjEq);
+                ail.Emit(OpCodes.Brtrue, uSetM);
+                ail.Emit(OpCodes.Ldloc, vCurM);
+                ail.Emit(OpCodes.Ldloc, vSm);
+                ail.Emit(OpCodes.Call, uObjEq);
+                ail.Emit(OpCodes.Brfalse, uSetM);
+                ail.Emit(OpCodes.Ldloc, vPrimRen);
+                ail.Emit(OpCodes.Stloc, vCurM);
+            }
+            ail.Append(uSetM);
+            ail.Emit(OpCodes.Ldloc, vCurM);
+            ail.Emit(OpCodes.Ldloc, vMi);
+            ail.Emit(OpCodes.Callvirt, crSetMatIdx);
+            ail.Emit(OpCodes.Ldloc, vMi);
+            ail.Emit(OpCodes.Ldc_I4_1);
+            ail.Emit(OpCodes.Add);
+            ail.Emit(OpCodes.Stloc, vMi);
+            ail.Append(uCond);
+            ail.Emit(OpCodes.Ldloc, vMats);
+            ail.Emit(OpCodes.Ldlen);
+            ail.Emit(OpCodes.Conv_I4);
+            ail.Emit(OpCodes.Blt, uBody);
+            if (hasStencilOwnership)
+            {
+                var uAfterStoreOwned = ail.Create(OpCodes.Nop);
+                ail.Emit(OpCodes.Ldloc, vHasOwned);
+                ail.Emit(OpCodes.Brfalse, uAfterStoreOwned);
+                ail.Emit(OpCodes.Ldarg_0);
+                ail.Emit(OpCodes.Ldloc, vNewOwned);
+                ail.Emit(OpCodes.Stfld, fMaskMats);
+                ail.Append(uAfterStoreOwned);
+                var uAfterRelSaved = ail.Create(OpCodes.Nop);
+                ail.Emit(OpCodes.Ldloc, vSavedMask);
+                ail.Emit(OpCodes.Ldnull);
+                ail.Emit(OpCodes.Call, uObjEq);
+                ail.Emit(OpCodes.Brtrue, uAfterRelSaved);
+                ail.Emit(OpCodes.Ldloc, vSavedMask);
+                ail.Emit(OpCodes.Call, mmReleaseStencil);
+                ail.Append(uAfterRelSaved);
+                ail.Emit(OpCodes.Ldloc, vOldOwned);
+                ail.Emit(OpCodes.Call, mReleaseMaskArray);
+            }
+            ail.Emit(OpCodes.Ret);
+
+            // Restore single primary material on UGUI when transitioning back from custom/multi-submesh.
+            // Mirrors the 3D path's m_fontAsset.material fallback and clears __radicalCustomMats ONLY after restoration succeeds.
+            ail.Append(uRestore);
+            ail.Emit(OpCodes.Ldfld, fCustomMats);
+            ail.Emit(OpCodes.Brfalse, aRet);
+            ail.Emit(OpCodes.Ldarg_0);
+            ail.Emit(OpCodes.Ldfld, fSharedMat);
+            ail.Emit(OpCodes.Stloc, vSm);
+            var uHaveSm = ail.Create(OpCodes.Ldloc, vSm);
+            ail.Emit(OpCodes.Ldloc, vSm);
+            ail.Emit(OpCodes.Ldnull);
+            ail.Emit(OpCodes.Call, uObjNeq);
+            ail.Emit(OpCodes.Brtrue, uHaveSm);
+            ail.Emit(OpCodes.Ldarg_0);
+            ail.Emit(OpCodes.Ldfld, fFontAsset);
+            ail.Emit(OpCodes.Ldnull);
+            ail.Emit(OpCodes.Call, uObjEq);
+            ail.Emit(OpCodes.Brtrue, aRet);
+            ail.Emit(OpCodes.Ldarg_0);
+            ail.Emit(OpCodes.Ldfld, fFontAsset);
+            ail.Emit(OpCodes.Ldfld, fAssetMat);
+            ail.Emit(OpCodes.Stloc, vSm);
+            ail.Append(uHaveSm);
+            ail.Emit(OpCodes.Ldnull);
+            ail.Emit(OpCodes.Call, uObjEq);
+            ail.Emit(OpCodes.Brtrue, aRet);
+            ail.Emit(OpCodes.Ldnull);
+            ail.Emit(OpCodes.Stloc, vPrimRen);
+            if (mmGetMatForRen != null)
+            {
+                ail.Emit(OpCodes.Ldloc, vUgui);
+                ail.Emit(OpCodes.Ldloc, vSm);
+                ail.Emit(OpCodes.Call, mmGetMatForRen);
+                ail.Emit(OpCodes.Stloc, vPrimRen);
+            }
+            else if (getModMat != null)
+            {
+                ail.Emit(OpCodes.Ldloc, vUgui);
+                ail.Emit(OpCodes.Ldloc, vSm);
+                ail.Emit(OpCodes.Callvirt, getModMat);
+                ail.Emit(OpCodes.Stloc, vPrimRen);
+            }
+            else
+            {
+                var uSkipRenProp = ail.Create(OpCodes.Nop);
+                ail.Emit(OpCodes.Ldarg_0);
+                ail.Emit(OpCodes.Ldfld, fSharedMat);
+                ail.Emit(OpCodes.Ldnull);
+                ail.Emit(OpCodes.Call, uObjEq);
+                ail.Emit(OpCodes.Brtrue, uSkipRenProp);
+                ail.Emit(OpCodes.Ldloc, vUgui);
+                ail.Emit(OpCodes.Callvirt, getMatForRen);
+                ail.Emit(OpCodes.Stloc, vPrimRen);
+                ail.Append(uSkipRenProp);
+            }
+            var uHavePrimRen = ail.Create(OpCodes.Nop);
+            ail.Emit(OpCodes.Ldloc, vPrimRen);
+            ail.Emit(OpCodes.Ldnull);
+            ail.Emit(OpCodes.Call, uObjNeq);
+            ail.Emit(OpCodes.Brtrue, uHavePrimRen);
+            ail.Emit(OpCodes.Ldloc, vSm);
+            ail.Emit(OpCodes.Stloc, vPrimRen);
+            ail.Append(uHavePrimRen);
+            if (hasStencilOwnership)
+            {
+                ail.Emit(OpCodes.Ldarg_0);
+                ail.Emit(OpCodes.Call, mReleaseMaskMats);
+            }
+            ail.Emit(OpCodes.Ldloc, vACr);
+            ail.Emit(OpCodes.Ldc_I4_1);
+            ail.Emit(OpCodes.Callvirt, crSetMatCount);
+            ail.Emit(OpCodes.Ldloc, vACr);
+            ail.Emit(OpCodes.Ldloc, vPrimRen);
+            ail.Emit(OpCodes.Ldloc, vSm);
+            ail.Emit(OpCodes.Ldsfld, fIdMainTex);
+            ail.Emit(OpCodes.Callvirt, matGetTex);
+            ail.Emit(OpCodes.Callvirt, crSetMatTex);
+            // Persist resolved fallback into m_sharedMaterial so subsequent OnDisable/OnEnable
+            // UpdateMaterial() and RecalculateMasking() calls never bail out on a null/destroyed material.
+            ail.Emit(OpCodes.Ldarg_0);
+            ail.Emit(OpCodes.Ldloc, vSm);
+            ail.Emit(OpCodes.Stfld, fSharedMat);
+            ail.Emit(OpCodes.Ldarg_0);
+            ail.Emit(OpCodes.Ldc_I4_0);
+            ail.Emit(OpCodes.Stfld, fCustomMats);
+            ail.Emit(OpCodes.Ret);
+
+            // 3D MeshRenderer path
+            ail.Append(a3d);
+            ail.Emit(OpCodes.Isinst, tmp3d);
+            ail.Emit(OpCodes.Stloc, vT3d);
+            ail.Emit(OpCodes.Ldloc, vT3d);
+            ail.Emit(OpCodes.Brfalse, aRet);
+            ail.Emit(OpCodes.Ldloc, vT3d);
+            ail.Emit(OpCodes.Callvirt, getRenderer);
+            ail.Emit(OpCodes.Stloc, vRen);
+            ail.Emit(OpCodes.Ldloc, vRen);
+            ail.Emit(OpCodes.Ldnull);
+            ail.Emit(OpCodes.Call, uObjEq);
+            ail.Emit(OpCodes.Brtrue, aRet);
+
+            var rRestore = ail.Create(OpCodes.Ldarg_0);
+            ail.Emit(OpCodes.Ldloc, vMats);
+            ail.Emit(OpCodes.Brfalse, rRestore);
+            ail.Emit(OpCodes.Ldloc, vMats);
+            ail.Emit(OpCodes.Ldlen);
+            ail.Emit(OpCodes.Conv_I4);
+            ail.Emit(OpCodes.Ldc_I4_0);
+            ail.Emit(OpCodes.Ble, rRestore);
+            ail.Emit(OpCodes.Ldarg_0);
+            ail.Emit(OpCodes.Ldc_I4_1);
+            ail.Emit(OpCodes.Stfld, fCustomMats);
+            ail.Emit(OpCodes.Ldloc, vRen);
+            ail.Emit(OpCodes.Ldloc, vMats);
+            ail.Emit(OpCodes.Callvirt, renSetSharedMats);
+            ail.Emit(OpCodes.Ret);
+
+            ail.Append(rRestore);
+            ail.Emit(OpCodes.Ldfld, fCustomMats);
+            ail.Emit(OpCodes.Brfalse, aRet);
+            ail.Emit(OpCodes.Ldarg_0);
+            ail.Emit(OpCodes.Ldfld, fSharedMat);
+            ail.Emit(OpCodes.Stloc, vSm);
+            var rHaveSm = ail.Create(OpCodes.Ldloc, vSm);
+            ail.Emit(OpCodes.Ldloc, vSm);
+            ail.Emit(OpCodes.Ldnull);
+            ail.Emit(OpCodes.Call, uObjNeq);
+            ail.Emit(OpCodes.Brtrue, rHaveSm);
+            ail.Emit(OpCodes.Ldarg_0);
+            ail.Emit(OpCodes.Ldfld, fFontAsset);
+            ail.Emit(OpCodes.Ldnull);
+            ail.Emit(OpCodes.Call, uObjEq);
+            ail.Emit(OpCodes.Brtrue, aRet);
+            ail.Emit(OpCodes.Ldarg_0);
+            ail.Emit(OpCodes.Ldfld, fFontAsset);
+            ail.Emit(OpCodes.Ldfld, fAssetMat);
+            ail.Emit(OpCodes.Stloc, vSm);
+            ail.Append(rHaveSm);
+            ail.Emit(OpCodes.Ldnull);
+            ail.Emit(OpCodes.Call, uObjEq);
+            ail.Emit(OpCodes.Brtrue, aRet);
+            ail.Emit(OpCodes.Ldc_I4_1);
+            ail.Emit(OpCodes.Newarr, matType);
+            ail.Emit(OpCodes.Stloc, vSingle);
+            ail.Emit(OpCodes.Ldloc, vSingle);
+            ail.Emit(OpCodes.Ldc_I4_0);
+            ail.Emit(OpCodes.Ldloc, vSm);
+            ail.Emit(OpCodes.Stelem_Ref);
+            ail.Emit(OpCodes.Ldloc, vRen);
+            ail.Emit(OpCodes.Ldloc, vSingle);
+            ail.Emit(OpCodes.Callvirt, renSetSharedMats);
+            ail.Emit(OpCodes.Ldarg_0);
+            ail.Emit(OpCodes.Ldc_I4_0);
+            ail.Emit(OpCodes.Stfld, fCustomMats);
+            ail.Append(aRet);
+        }
+        changed.Add(mApplyMats);
 
         // Create static helper TMP_Text::__RadicalGenerateMesh(TMP_Text self, bool isUGUI)
         var helper = new MethodDefinition("__RadicalGenerateMesh",
-            MethodAttributes.Private | MethodAttributes.Static | MethodAttributes.HideBySig,
+            MethodAttributes.Assembly | MethodAttributes.Static | MethodAttributes.HideBySig,
             module.TypeSystem.Void);
         helper.Parameters.Add(new ParameterDefinition("self", ParameterAttributes.None, tmpText));
         helper.Parameters.Add(new ParameterDefinition("isUGUI", ParameterAttributes.None, module.TypeSystem.Boolean));
@@ -6050,6 +7113,15 @@ static class BootFixes
         var vPosition = new VariableDefinition(module.TypeSystem.Single);
         var vCell = new VariableDefinition(module.TypeSystem.Single);
         var vGlyph = new VariableDefinition(glyphTd);
+        var vGlyphs = new VariableDefinition(new ArrayType(glyphTd));
+        var vCharFonts = new VariableDefinition(new ArrayType(fontAssetTd));
+        var vCharFont = new VariableDefinition(fontAssetTd);
+        var vCharFi = new VariableDefinition(faceInfoTd);
+        var vFontName = new VariableDefinition(module.TypeSystem.String);
+        var vCharScale = new VariableDefinition(module.TypeSystem.Single);
+        var vCharAtlasW = new VariableDefinition(module.TypeSystem.Single);
+        var vCharAtlasH = new VariableDefinition(module.TypeSystem.Single);
+        var vCharPad = new VariableDefinition(module.TypeSystem.Single);
         var vCurW = new VariableDefinition(module.TypeSystem.Single);
         var vMaxW = new VariableDefinition(module.TypeSystem.Single);
         var vAdv = new VariableDefinition(module.TypeSystem.Single);
@@ -6063,7 +7135,12 @@ static class BootFixes
         var vUv0 = new VariableDefinition(new ArrayType(vec2Type));
         var vUv2 = new VariableDefinition(new ArrayType(vec2Type));
         var vCols = new VariableDefinition(new ArrayType(col32Type));
-        var vTris = new VariableDefinition(new ArrayType(module.TypeSystem.Int32));
+        var vQuadFonts = new VariableDefinition(objArray);
+        var vUsedFonts = new VariableDefinition(objArray);
+        var vSubTris = new VariableDefinition(intJagged);
+        var vSubCnt = new VariableDefinition(module.TypeSystem.Int32);
+        var vSubMats = new VariableDefinition(matArrayType);
+        var vSubMat = new VariableDefinition(matType);
         var vQi = new VariableDefinition(module.TypeSystem.Int32);
         var vLineIdx = new VariableDefinition(module.TypeSystem.Int32);
         var vPenX = new VariableDefinition(module.TypeSystem.Single);
@@ -6077,7 +7154,6 @@ static class BootFixes
         var vV0 = new VariableDefinition(module.TypeSystem.Single);
         var vV1 = new VariableDefinition(module.TypeSystem.Single);
         var vVi = new VariableDefinition(module.TypeSystem.Int32);
-        var vTi = new VariableDefinition(module.TypeSystem.Int32);
         var vUv2Val = new VariableDefinition(vec2Type);
         var vCr = new VariableDefinition(getCanvasRen.ReturnType);
         var vMf = new VariableDefinition(getMeshFilter.ReturnType);
@@ -6087,10 +7163,12 @@ static class BootFixes
             vRect, vXMin, vXMax, vYMin, vYMax, vCol32, vAlign, vHAlign, vVAlign,
             vChars, vCharCnt, vLineStart, vLineEnd, vLineWidth, vLineCnt,
             vI, vCh, vTagStart, vMarkup, vStyleHash, vStyle, vWordGap, vTab, vOrigin, vPosition, vCell,
-            vGlyph, vCurW, vMaxW, vAdv, vQuadCnt, vGap, vPendingGap,
+            vGlyph, vGlyphs, vCharFonts, vCharFont, vCharFi, vFontName, vCharScale, vCharAtlasW, vCharAtlasH, vCharPad,
+            vCurW, vMaxW, vAdv, vQuadCnt, vGap, vPendingGap,
             vBreakAt, vBreakWidth, vBreakQuads,
-            vVerts, vUv0, vUv2, vCols, vTris, vQi, vLineIdx, vPenX, vPenY,
-            vX0, vX1, vY0, vY1, vU0, vU1, vV0, vV1, vVi, vTi, vUv2Val, vCr, vMf, vPageCount, vDrawable, vLineAlign })
+            vVerts, vUv0, vUv2, vCols, vQuadFonts, vUsedFonts, vSubTris, vSubCnt, vSubMats, vSubMat,
+            vQi, vLineIdx, vPenX, vPenY,
+            vX0, vX1, vY0, vY1, vU0, vU1, vV0, vV1, vVi, vUv2Val, vCr, vMf, vPageCount, vDrawable, vLineAlign })
             helper.Body.Variables.Add(v);
 
         ILProcessor il = helper.Body.GetILProcessor();
@@ -6477,6 +7555,12 @@ static class BootFixes
         il.Emit(OpCodes.Add);
         il.Emit(OpCodes.Newarr, module.TypeSystem.Single);
         il.Emit(OpCodes.Stloc, vLineWidth);
+        il.Emit(OpCodes.Ldloc, vCharCnt);
+        il.Emit(OpCodes.Newarr, glyphTd);
+        il.Emit(OpCodes.Stloc, vGlyphs);
+        il.Emit(OpCodes.Ldloc, vCharCnt);
+        il.Emit(OpCodes.Newarr, fontAssetTd);
+        il.Emit(OpCodes.Stloc, vCharFonts);
 
         il.Emit(OpCodes.Ldloc, vLineStart);
         il.Emit(OpCodes.Ldc_I4_0);
@@ -6573,7 +7657,7 @@ static class BootFixes
         applyLayout(false);
 
         // Advance to a tab stop without requiring a tab glyph in the atlas.
-        Instruction measureGlyph = il.Create(OpCodes.Ldloc, vDict);
+        Instruction measureGlyph = il.Create(OpCodes.Nop);
         il.Emit(OpCodes.Ldloc, vCh);
         il.Emit(OpCodes.Ldc_I4, (int)'\t');
         il.Emit(OpCodes.Bne_Un, measureGlyph);
@@ -6588,12 +7672,48 @@ static class BootFixes
         il.Emit(OpCodes.Br, p2Next);
 
         il.Append(measureGlyph);
+        il.Emit(OpCodes.Ldnull);
+        il.Emit(OpCodes.Stloc, vFontName);
+        Instruction haveFontName = il.Create(OpCodes.Ldloc, vFont);
+        il.Emit(OpCodes.Ldloc, vMarkup);
+        il.Emit(OpCodes.Brfalse, haveFontName);
+        il.Emit(OpCodes.Ldloc, vMarkup);
+        il.Emit(OpCodes.Ldloc, vI);
+        il.Emit(OpCodes.Callvirt, fontAt);
+        il.Emit(OpCodes.Stloc, vFontName);
+        il.Append(haveFontName);
+        il.Emit(OpCodes.Ldloc, vFontName);
         il.Emit(OpCodes.Ldloc, vCh);
-        il.Emit(OpCodes.Ldloca, vGlyph);
-        il.Emit(OpCodes.Callvirt, dictTryGet);
-        il.Emit(OpCodes.Brfalse, p2Next);
+        il.Emit(OpCodes.Ldloca, vCharFont);
+        il.Emit(OpCodes.Call, mResolveGlyph);
+        il.Emit(OpCodes.Stloc, vGlyph);
         il.Emit(OpCodes.Ldloc, vGlyph);
         il.Emit(OpCodes.Brfalse, p2Next);
+        il.Emit(OpCodes.Ldloc, vGlyphs);
+        il.Emit(OpCodes.Ldloc, vI);
+        il.Emit(OpCodes.Ldloc, vGlyph);
+        il.Emit(OpCodes.Stelem_Ref);
+        il.Emit(OpCodes.Ldloc, vCharFonts);
+        il.Emit(OpCodes.Ldloc, vI);
+        il.Emit(OpCodes.Ldloc, vCharFont);
+        il.Emit(OpCodes.Stelem_Ref);
+
+        // Compute scale for the resolved font (fast path when it is the primary font).
+        Instruction p2ScaleOther = il.Create(OpCodes.Ldloc, vCharFont);
+        Instruction p2HaveScale = il.Create(OpCodes.Nop);
+        il.Emit(OpCodes.Ldloc, vCharFont);
+        il.Emit(OpCodes.Ldloc, vFont);
+        il.Emit(OpCodes.Bne_Un, p2ScaleOther);
+        il.Emit(OpCodes.Ldloc, vScale);
+        il.Emit(OpCodes.Stloc, vCharScale);
+        il.Emit(OpCodes.Br, p2HaveScale);
+        il.Append(p2ScaleOther);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldfld, fFontSize);
+        il.Emit(OpCodes.Ldarg_1);
+        il.Emit(OpCodes.Call, mFontScale);
+        il.Emit(OpCodes.Stloc, vCharScale);
+        il.Append(p2HaveScale);
 
         // A nonzero monospace cell replaces the usual advance in both passes.
         Instruction measureNormal = il.Create(OpCodes.Ldloc, vGlyph);
@@ -6605,7 +7725,7 @@ static class BootFixes
         il.Emit(OpCodes.Br, storeAdvance);
         il.Append(measureNormal);
         il.Emit(OpCodes.Ldfld, gXAdv);
-        il.Emit(OpCodes.Ldloc, vScale);
+        il.Emit(OpCodes.Ldloc, vCharScale);
         il.Emit(OpCodes.Mul);
         il.Append(storeAdvance);
         Action<VariableDefinition> addWordGap = pen =>
@@ -6658,8 +7778,11 @@ static class BootFixes
             il.Emit(OpCodes.Ble_Un, p2AfterWrap);
 
             // Re-measure the word on its own line. A stale delimiter from an
-            // earlier line or an overlong word falls back to a glyph break.
+            // earlier line, a CJK ideograph/kana, or an overlong word falls back to a glyph break.
             Instruction breakGlyph = il.Create(OpCodes.Ldloc, vLineEnd);
+            il.Emit(OpCodes.Ldloc, vCh);
+            il.Emit(OpCodes.Call, isCjkBreak);
+            il.Emit(OpCodes.Brtrue, breakGlyph);
             il.Emit(OpCodes.Ldloc, vBreakAt);
             il.Emit(OpCodes.Ldloc, vLineStart);
             il.Emit(OpCodes.Ldloc, vLineCnt);
@@ -6718,8 +7841,8 @@ static class BootFixes
         il.Emit(OpCodes.Ldfld, maxChars);
         il.Emit(OpCodes.Bge, p2Next);
         il.Append(testInk);
-        il.Emit(OpCodes.Ldc_I4, 32);
-        il.Emit(OpCodes.Ble, p2Next);
+        il.Emit(OpCodes.Call, isInvisible);
+        il.Emit(OpCodes.Brtrue, p2Next);
         il.Emit(OpCodes.Ldloc, vGlyph);
         il.Emit(OpCodes.Ldfld, gW);
         il.Emit(OpCodes.Ldc_R4, 0f);
@@ -6812,16 +7935,8 @@ static class BootFixes
         il.Emit(OpCodes.Stloc, vCols);
 
         il.Emit(OpCodes.Ldloc, vQuadCnt);
-        il.Emit(OpCodes.Ldc_I4_6);
-        il.Emit(OpCodes.Mul);
-        il.Emit(OpCodes.Newarr, module.TypeSystem.Int32);
-        il.Emit(OpCodes.Stloc, vTris);
-
-        // uv2Val = new Vector2(0.5f, scale)
-        il.Emit(OpCodes.Ldc_R4, 0.5f);
-        il.Emit(OpCodes.Ldloc, vScale);
-        il.Emit(OpCodes.Newobj, vec2Ctor);
-        il.Emit(OpCodes.Stloc, vUv2Val);
+        il.Emit(OpCodes.Newarr, module.TypeSystem.Object);
+        il.Emit(OpCodes.Stloc, vQuadFonts);
 
         // Compute initial baseline penY from vVAlign:
         // Top (256): yMax - fi.Ascender * scale
@@ -6961,7 +8076,7 @@ static class BootFixes
         il.Emit(OpCodes.Ldloc, vI);
         il.Emit(OpCodes.Ldelem_I4);
         il.Emit(OpCodes.Stloc, vCh);
-        Instruction placeGlyph = il.Create(OpCodes.Ldloc, vDict);
+        Instruction placeGlyph = il.Create(OpCodes.Nop);
         applyLayout(true);
         il.Emit(OpCodes.Ldloc, vCh);
         il.Emit(OpCodes.Ldc_I4, (int)'\t');
@@ -6976,17 +8091,82 @@ static class BootFixes
         il.Emit(OpCodes.Stloc, vPenX);
         il.Emit(OpCodes.Br, charNext);
         il.Append(placeGlyph);
-        il.Emit(OpCodes.Ldloc, vCh);
-        il.Emit(OpCodes.Ldloca, vGlyph);
-        il.Emit(OpCodes.Callvirt, dictTryGet);
-        il.Emit(OpCodes.Brfalse, charNext);
+        il.Emit(OpCodes.Ldloc, vGlyphs);
+        il.Emit(OpCodes.Ldloc, vI);
+        il.Emit(OpCodes.Ldelem_Ref);
+        il.Emit(OpCodes.Stloc, vGlyph);
         il.Emit(OpCodes.Ldloc, vGlyph);
         il.Emit(OpCodes.Brfalse, charNext);
+        il.Emit(OpCodes.Ldloc, vCharFonts);
+        il.Emit(OpCodes.Ldloc, vI);
+        il.Emit(OpCodes.Ldelem_Ref);
+        il.Emit(OpCodes.Stloc, vCharFont);
+        il.Emit(OpCodes.Ldloc, vCharFont);
+        il.Emit(OpCodes.Brfalse, charNext);
+
+        // Select font-specific metrics (scale, atlas size, padding).
+        Instruction p3OtherFont = il.Create(OpCodes.Ldloc, vCharFont);
+        Instruction p3HaveMetrics = il.Create(OpCodes.Nop);
+        il.Emit(OpCodes.Ldloc, vCharFont);
+        il.Emit(OpCodes.Ldloc, vFont);
+        il.Emit(OpCodes.Bne_Un, p3OtherFont);
+        il.Emit(OpCodes.Ldloc, vScale);
+        il.Emit(OpCodes.Stloc, vCharScale);
+        il.Emit(OpCodes.Ldloc, vAtlasW);
+        il.Emit(OpCodes.Stloc, vCharAtlasW);
+        il.Emit(OpCodes.Ldloc, vAtlasH);
+        il.Emit(OpCodes.Stloc, vCharAtlasH);
+        il.Emit(OpCodes.Ldloc, vPad);
+        il.Emit(OpCodes.Stloc, vCharPad);
+        il.Emit(OpCodes.Br, p3HaveMetrics);
+
+        il.Append(p3OtherFont);
+        il.Emit(OpCodes.Callvirt, getFaceInfo);
+        il.Emit(OpCodes.Stloc, vCharFi);
+        il.Emit(OpCodes.Ldloc, vCharFi);
+        il.Emit(OpCodes.Brfalse, charNext);
+        il.Emit(OpCodes.Ldloc, vCharFont);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldfld, fFontSize);
+        il.Emit(OpCodes.Ldarg_1);
+        il.Emit(OpCodes.Call, mFontScale);
+        il.Emit(OpCodes.Stloc, vCharScale);
+        il.Emit(OpCodes.Ldloc, vCharFi);
+        il.Emit(OpCodes.Ldfld, fiAtlasW);
+        il.Emit(OpCodes.Stloc, vCharAtlasW);
+        Instruction cAwOk = il.Create(OpCodes.Ldloc, vCharFi);
+        il.Emit(OpCodes.Ldloc, vCharAtlasW);
+        il.Emit(OpCodes.Ldc_R4, 1f);
+        il.Emit(OpCodes.Bge, cAwOk);
+        il.Emit(OpCodes.Ldc_R4, 512f);
+        il.Emit(OpCodes.Stloc, vCharAtlasW);
+        il.Append(cAwOk);
+        il.Emit(OpCodes.Ldfld, fiAtlasH);
+        il.Emit(OpCodes.Stloc, vCharAtlasH);
+        Instruction cAhOk = il.Create(OpCodes.Ldloc, vCharFi);
+        il.Emit(OpCodes.Ldloc, vCharAtlasH);
+        il.Emit(OpCodes.Ldc_R4, 1f);
+        il.Emit(OpCodes.Bge, cAhOk);
+        il.Emit(OpCodes.Ldc_R4, 512f);
+        il.Emit(OpCodes.Stloc, vCharAtlasH);
+        il.Append(cAhOk);
+        il.Emit(OpCodes.Ldfld, fiPad);
+        il.Emit(OpCodes.Stloc, vCharPad);
+        if (fFontAssetType != null)
+        {
+            il.Emit(OpCodes.Ldloc, vCharFont);
+            il.Emit(OpCodes.Ldfld, fFontAssetType);
+            il.Emit(OpCodes.Ldc_I4_2);
+            il.Emit(OpCodes.Beq, p3HaveMetrics);
+            il.Emit(OpCodes.Ldc_R4, 0f);
+            il.Emit(OpCodes.Stloc, vCharPad);
+        }
+        il.Append(p3HaveMetrics);
 
         // If non-whitespace && glyph.width > 0 && glyph.height > 0 && vQi < vQuadCnt: emit quad
         il.Emit(OpCodes.Ldloc, vCh);
-        il.Emit(OpCodes.Ldc_I4, 32);
-        il.Emit(OpCodes.Ble, charAdv);
+        il.Emit(OpCodes.Call, isInvisible);
+        il.Emit(OpCodes.Brtrue, charAdv);
         il.Emit(OpCodes.Ldloc, vGlyph);
         il.Emit(OpCodes.Ldfld, gW);
         il.Emit(OpCodes.Ldc_R4, 0f);
@@ -7011,23 +8191,23 @@ static class BootFixes
         il.Emit(OpCodes.Ldloc, vCell);
         il.Emit(OpCodes.Ldloc, vGlyph);
         il.Emit(OpCodes.Ldfld, gW);
-        il.Emit(OpCodes.Ldloc, vScale);
+        il.Emit(OpCodes.Ldloc, vCharScale);
         il.Emit(OpCodes.Mul);
         il.Emit(OpCodes.Sub);
         il.Emit(OpCodes.Ldc_R4, 0.5f);
         il.Emit(OpCodes.Mul);
         il.Emit(OpCodes.Add);
-        il.Emit(OpCodes.Ldloc, vPad);
-        il.Emit(OpCodes.Ldloc, vScale);
+        il.Emit(OpCodes.Ldloc, vCharPad);
+        il.Emit(OpCodes.Ldloc, vCharScale);
         il.Emit(OpCodes.Mul);
         il.Emit(OpCodes.Sub);
         il.Emit(OpCodes.Br, storeLeft);
         il.Append(normalBearing);
         il.Emit(OpCodes.Ldloc, vGlyph);
         il.Emit(OpCodes.Ldfld, gXOff);
-        il.Emit(OpCodes.Ldloc, vPad);
+        il.Emit(OpCodes.Ldloc, vCharPad);
         il.Emit(OpCodes.Sub);
-        il.Emit(OpCodes.Ldloc, vScale);
+        il.Emit(OpCodes.Ldloc, vCharScale);
         il.Emit(OpCodes.Mul);
         il.Emit(OpCodes.Add);
         il.Append(storeLeft);
@@ -7035,11 +8215,11 @@ static class BootFixes
         il.Emit(OpCodes.Ldloc, vX0);
         il.Emit(OpCodes.Ldloc, vGlyph);
         il.Emit(OpCodes.Ldfld, gW);
-        il.Emit(OpCodes.Ldloc, vPad);
+        il.Emit(OpCodes.Ldloc, vCharPad);
         il.Emit(OpCodes.Ldc_R4, 2f);
         il.Emit(OpCodes.Mul);
         il.Emit(OpCodes.Add);
-        il.Emit(OpCodes.Ldloc, vScale);
+        il.Emit(OpCodes.Ldloc, vCharScale);
         il.Emit(OpCodes.Mul);
         il.Emit(OpCodes.Add);
         il.Emit(OpCodes.Stloc, vX1);
@@ -7047,9 +8227,9 @@ static class BootFixes
         il.Emit(OpCodes.Ldloc, vPenY);
         il.Emit(OpCodes.Ldloc, vGlyph);
         il.Emit(OpCodes.Ldfld, gYOff);
-        il.Emit(OpCodes.Ldloc, vPad);
+        il.Emit(OpCodes.Ldloc, vCharPad);
         il.Emit(OpCodes.Add);
-        il.Emit(OpCodes.Ldloc, vScale);
+        il.Emit(OpCodes.Ldloc, vCharScale);
         il.Emit(OpCodes.Mul);
         il.Emit(OpCodes.Add);
         il.Emit(OpCodes.Stloc, vY1);
@@ -7057,11 +8237,11 @@ static class BootFixes
         il.Emit(OpCodes.Ldloc, vY1);
         il.Emit(OpCodes.Ldloc, vGlyph);
         il.Emit(OpCodes.Ldfld, gH);
-        il.Emit(OpCodes.Ldloc, vPad);
+        il.Emit(OpCodes.Ldloc, vCharPad);
         il.Emit(OpCodes.Ldc_R4, 2f);
         il.Emit(OpCodes.Mul);
         il.Emit(OpCodes.Add);
-        il.Emit(OpCodes.Ldloc, vScale);
+        il.Emit(OpCodes.Ldloc, vCharScale);
         il.Emit(OpCodes.Mul);
         il.Emit(OpCodes.Sub);
         il.Emit(OpCodes.Stloc, vY0);
@@ -7071,9 +8251,9 @@ static class BootFixes
         // v1 (top) = 1f - (g.y - pad)/atlasH; v0 (bottom) = 1f - (g.y + g.height + pad)/atlasH;
         il.Emit(OpCodes.Ldloc, vGlyph);
         il.Emit(OpCodes.Ldfld, gX);
-        il.Emit(OpCodes.Ldloc, vPad);
+        il.Emit(OpCodes.Ldloc, vCharPad);
         il.Emit(OpCodes.Sub);
-        il.Emit(OpCodes.Ldloc, vAtlasW);
+        il.Emit(OpCodes.Ldloc, vCharAtlasW);
         il.Emit(OpCodes.Div);
         il.Emit(OpCodes.Stloc, vU0);
 
@@ -7082,9 +8262,9 @@ static class BootFixes
         il.Emit(OpCodes.Ldloc, vGlyph);
         il.Emit(OpCodes.Ldfld, gW);
         il.Emit(OpCodes.Add);
-        il.Emit(OpCodes.Ldloc, vPad);
+        il.Emit(OpCodes.Ldloc, vCharPad);
         il.Emit(OpCodes.Add);
-        il.Emit(OpCodes.Ldloc, vAtlasW);
+        il.Emit(OpCodes.Ldloc, vCharAtlasW);
         il.Emit(OpCodes.Div);
         il.Emit(OpCodes.Stloc, vU1);
 
@@ -7094,9 +8274,9 @@ static class BootFixes
         il.Emit(OpCodes.Ldloc, vGlyph);
         il.Emit(OpCodes.Ldfld, gH);
         il.Emit(OpCodes.Add);
-        il.Emit(OpCodes.Ldloc, vPad);
+        il.Emit(OpCodes.Ldloc, vCharPad);
         il.Emit(OpCodes.Add);
-        il.Emit(OpCodes.Ldloc, vAtlasH);
+        il.Emit(OpCodes.Ldloc, vCharAtlasH);
         il.Emit(OpCodes.Div);
         il.Emit(OpCodes.Sub);
         il.Emit(OpCodes.Stloc, vV0);
@@ -7104,22 +8284,22 @@ static class BootFixes
         il.Emit(OpCodes.Ldc_R4, 1f);
         il.Emit(OpCodes.Ldloc, vGlyph);
         il.Emit(OpCodes.Ldfld, gY);
-        il.Emit(OpCodes.Ldloc, vPad);
+        il.Emit(OpCodes.Ldloc, vCharPad);
         il.Emit(OpCodes.Sub);
-        il.Emit(OpCodes.Ldloc, vAtlasH);
+        il.Emit(OpCodes.Ldloc, vCharAtlasH);
         il.Emit(OpCodes.Div);
         il.Emit(OpCodes.Sub);
         il.Emit(OpCodes.Stloc, vV1);
 
-        // vi = qi * 4; ti = qi * 6
+        // uv2Val = new Vector2(0.5f, charScale); vi = qi * 4
+        il.Emit(OpCodes.Ldc_R4, 0.5f);
+        il.Emit(OpCodes.Ldloc, vCharScale);
+        il.Emit(OpCodes.Newobj, vec2Ctor);
+        il.Emit(OpCodes.Stloc, vUv2Val);
         il.Emit(OpCodes.Ldloc, vQi);
         il.Emit(OpCodes.Ldc_I4_4);
         il.Emit(OpCodes.Mul);
         il.Emit(OpCodes.Stloc, vVi);
-        il.Emit(OpCodes.Ldloc, vQi);
-        il.Emit(OpCodes.Ldc_I4_6);
-        il.Emit(OpCodes.Mul);
-        il.Emit(OpCodes.Stloc, vTi);
 
         Instruction plain = il.Create(OpCodes.Nop);
         il.Emit(OpCodes.Ldloc, vMarkup);
@@ -7168,17 +8348,11 @@ static class BootFixes
         emitVert(2, vX1, vY1, vU1, vV1); // TR
         emitVert(3, vX1, vY0, vU1, vV0); // BR
 
-        // 6 indices: vi+0, vi+1, vi+2, vi+2, vi+3, vi+0
-        int[] triOffs = new[] { 0, 1, 2, 2, 3, 0 };
-        for (int t = 0; t < 6; t++)
-        {
-            il.Emit(OpCodes.Ldloc, vTris);
-            il.Emit(OpCodes.Ldloc, vTi);
-            if (t > 0) { il.Emit(OpCodes.Ldc_I4, t); il.Emit(OpCodes.Add); }
-            il.Emit(OpCodes.Ldloc, vVi);
-            if (triOffs[t] > 0) { il.Emit(OpCodes.Ldc_I4, triOffs[t]); il.Emit(OpCodes.Add); }
-            il.Emit(OpCodes.Stelem_I4);
-        }
+        // Record resolved font for submesh triangle grouping.
+        il.Emit(OpCodes.Ldloc, vQuadFonts);
+        il.Emit(OpCodes.Ldloc, vQi);
+        il.Emit(OpCodes.Ldloc, vCharFont);
+        il.Emit(OpCodes.Stelem_Ref);
 
         il.Emit(OpCodes.Ldloc, vQi);
         il.Emit(OpCodes.Ldc_I4_1);
@@ -7196,7 +8370,7 @@ static class BootFixes
         il.Emit(OpCodes.Br, addGap);
         il.Append(advanceNormal);
         il.Emit(OpCodes.Ldfld, gXAdv);
-        il.Emit(OpCodes.Ldloc, vScale);
+        il.Emit(OpCodes.Ldloc, vCharScale);
         il.Emit(OpCodes.Mul);
         il.Append(addGap);
         il.Emit(OpCodes.Add);
@@ -7229,7 +8403,19 @@ static class BootFixes
         il.Emit(OpCodes.Ldloc, vLineCnt);
         il.Emit(OpCodes.Blt, lineBody);
 
-        // Upload mesh
+        // Group emitted quads into compact non-empty submeshes by resolved font.
+        il.Emit(OpCodes.Ldloc, vQuadFonts);
+        il.Emit(OpCodes.Ldloc, vQi);
+        il.Emit(OpCodes.Ldloc, vFont);
+        il.Emit(OpCodes.Ldloca, vUsedFonts);
+        il.Emit(OpCodes.Ldloca, vSubTris);
+        il.Emit(OpCodes.Call, buildSubmeshes);
+        il.Emit(OpCodes.Stloc, vSubCnt);
+        il.Emit(OpCodes.Ldloc, vSubCnt);
+        il.Emit(OpCodes.Ldc_I4_0);
+        il.Emit(OpCodes.Ble, clearAndReturn);
+
+        // Upload mesh (single-submesh fast path or multi-submesh).
         il.Emit(OpCodes.Ldloc, vMesh);
         il.Emit(OpCodes.Callvirt, meshClear);
         il.Emit(OpCodes.Ldloc, vMesh);
@@ -7244,16 +8430,131 @@ static class BootFixes
         il.Emit(OpCodes.Ldloc, vMesh);
         il.Emit(OpCodes.Ldloc, vCols);
         il.Emit(OpCodes.Callvirt, meshSetCols);
+
+        Instruction multiSubUpload = il.Create(OpCodes.Ldloc, vMesh);
+        Instruction afterTrisUpload = il.Create(OpCodes.Ldloc, vMesh);
+        il.Emit(OpCodes.Ldloc, vSubCnt);
+        il.Emit(OpCodes.Ldc_I4_1);
+        il.Emit(OpCodes.Bne_Un, multiSubUpload);
         il.Emit(OpCodes.Ldloc, vMesh);
-        il.Emit(OpCodes.Ldloc, vTris);
+        il.Emit(OpCodes.Ldloc, vSubTris);
+        il.Emit(OpCodes.Ldc_I4_0);
+        il.Emit(OpCodes.Ldelem_Ref);
         il.Emit(OpCodes.Callvirt, meshSetTris);
-        il.Emit(OpCodes.Ldloc, vMesh);
+        il.Emit(OpCodes.Br, afterTrisUpload);
+
+        il.Append(multiSubUpload);
+        il.Emit(OpCodes.Ldloc, vSubCnt);
+        il.Emit(OpCodes.Callvirt, meshSetSubMeshCount);
+        il.Emit(OpCodes.Ldc_I4_0);
+        il.Emit(OpCodes.Stloc, vI);
+        Instruction subTriCond = il.Create(OpCodes.Ldloc, vI);
+        Instruction subTriBody = il.Create(OpCodes.Ldloc, vMesh);
+        il.Emit(OpCodes.Br, subTriCond);
+        il.Append(subTriBody);
+        il.Emit(OpCodes.Ldloc, vSubTris);
+        il.Emit(OpCodes.Ldloc, vI);
+        il.Emit(OpCodes.Ldelem_Ref);
+        il.Emit(OpCodes.Ldloc, vI);
+        il.Emit(OpCodes.Callvirt, meshSetTrisSub);
+        il.Emit(OpCodes.Ldloc, vI);
+        il.Emit(OpCodes.Ldc_I4_1);
+        il.Emit(OpCodes.Add);
+        il.Emit(OpCodes.Stloc, vI);
+        il.Append(subTriCond);
+        il.Emit(OpCodes.Ldloc, vSubCnt);
+        il.Emit(OpCodes.Blt, subTriBody);
+
+        il.Append(afterTrisUpload);
         il.Emit(OpCodes.Callvirt, meshRecalc);
+
+        // Bind submesh materials (null when only primary font is used so normal single-material path runs).
+        Instruction buildSubMats = il.Create(OpCodes.Ldloc, vSubCnt);
+        Instruction applySubMats = il.Create(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldloc, vSubCnt);
+        il.Emit(OpCodes.Ldc_I4_1);
+        il.Emit(OpCodes.Bne_Un, buildSubMats);
+        il.Emit(OpCodes.Ldloc, vUsedFonts);
+        il.Emit(OpCodes.Ldc_I4_0);
+        il.Emit(OpCodes.Ldelem_Ref);
+        il.Emit(OpCodes.Ldloc, vFont);
+        il.Emit(OpCodes.Bne_Un, buildSubMats);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldnull);
+        il.Emit(OpCodes.Stfld, fSubMats);
+        il.Emit(OpCodes.Br, applySubMats);
+
+        il.Append(buildSubMats);
+        il.Emit(OpCodes.Newarr, matType);
+        il.Emit(OpCodes.Stloc, vSubMats);
+        il.Emit(OpCodes.Ldc_I4_0);
+        il.Emit(OpCodes.Stloc, vI);
+        Instruction smCond = il.Create(OpCodes.Ldloc, vI);
+        Instruction smBody = il.Create(OpCodes.Ldloc, vUsedFonts);
+        il.Emit(OpCodes.Br, smCond);
+        il.Append(smBody);
+        il.Emit(OpCodes.Ldloc, vI);
+        il.Emit(OpCodes.Ldelem_Ref);
+        il.Emit(OpCodes.Isinst, fontAssetTd);
+        il.Emit(OpCodes.Stloc, vCharFont);
+        il.Emit(OpCodes.Ldnull);
+        il.Emit(OpCodes.Stloc, vSubMat);
+        Instruction smNotPrim = il.Create(OpCodes.Ldloc, vSubMat);
+        il.Emit(OpCodes.Ldloc, vCharFont);
+        il.Emit(OpCodes.Ldloc, vFont);
+        il.Emit(OpCodes.Bne_Un, smNotPrim);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldfld, fSharedMat);
+        il.Emit(OpCodes.Stloc, vSubMat);
+        il.Append(smNotPrim);
+        Instruction smCheckFallback = il.Create(OpCodes.Ldloc, vSubMat);
+        il.Emit(OpCodes.Ldnull);
+        il.Emit(OpCodes.Call, uObjNeq);
+        il.Emit(OpCodes.Brtrue, smCheckFallback);
+        il.Emit(OpCodes.Ldloc, vCharFont);
+        il.Emit(OpCodes.Ldnull);
+        il.Emit(OpCodes.Call, uObjEq);
+        il.Emit(OpCodes.Brtrue, smCheckFallback);
+        il.Emit(OpCodes.Ldloc, vCharFont);
+        il.Emit(OpCodes.Ldfld, fAssetMat);
+        il.Emit(OpCodes.Stloc, vSubMat);
+        il.Append(smCheckFallback);
+        Instruction smStore = il.Create(OpCodes.Ldloc, vSubMats);
+        il.Emit(OpCodes.Ldnull);
+        il.Emit(OpCodes.Call, uObjNeq);
+        il.Emit(OpCodes.Brtrue, smStore);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldfld, fSharedMat);
+        il.Emit(OpCodes.Stloc, vSubMat);
+        il.Append(smStore);
+        il.Emit(OpCodes.Ldloc, vI);
+        il.Emit(OpCodes.Ldloc, vSubMat);
+        il.Emit(OpCodes.Stelem_Ref);
+        il.Emit(OpCodes.Ldloc, vI);
+        il.Emit(OpCodes.Ldc_I4_1);
+        il.Emit(OpCodes.Add);
+        il.Emit(OpCodes.Stloc, vI);
+        il.Append(smCond);
+        il.Emit(OpCodes.Ldloc, vSubCnt);
+        il.Emit(OpCodes.Blt, smBody);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldloc, vSubMats);
+        il.Emit(OpCodes.Stfld, fSubMats);
+
+        il.Append(applySubMats);
+        il.Emit(OpCodes.Ldarg_1);
+        il.Emit(OpCodes.Call, mApplyMats);
         il.Emit(OpCodes.Br, assignTarget);
 
-        // Empty / invalid font: clear mesh
+        // Empty / invalid font: clear mesh and reset custom/fallback material state
         il.Append(clearAndReturn);
         il.Emit(OpCodes.Callvirt, meshClear);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldnull);
+        il.Emit(OpCodes.Stfld, fSubMats);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldarg_1);
+        il.Emit(OpCodes.Call, mApplyMats);
 
         // The typewriter reads total counts even when it starts fully hidden.
         // InitLocals supplies zero counts on the empty-text path.
@@ -7351,7 +8652,48 @@ static class BootFixes
             n++;
         }
 
-        log.Add(Tag + " replaced TMPro.TextMeshPro{,UGUI}::GenerateTextMesh() with clean glyph mesh builder");
+        // Guard UpdateMaterial on both renderers so Rebuild() / SetMaterialDirty()
+        // preserves multi-submesh / fallback / <font=...> material bindings.
+        Action<TypeDefinition, bool> hookUpdateMat = (td, isUgui) =>
+        {
+            MethodDefinition um = td.Methods.FirstOrDefault(m => m.Name == "UpdateMaterial" && m.HasBody && !m.HasParameters);
+            if (um == null || um.Body.Instructions.Count == 0) return;
+            Repairs.Cleanup.LongBranches(um.Body);
+            Instruction first = um.Body.Instructions[0];
+            ILProcessor uil = um.Body.GetILProcessor();
+            uil.InsertBefore(first, uil.Create(OpCodes.Ldarg_0));
+            uil.InsertBefore(first, uil.Create(OpCodes.Ldfld, fCustomMats));
+            uil.InsertBefore(first, uil.Create(OpCodes.Brfalse, first));
+            uil.InsertBefore(first, uil.Create(OpCodes.Ldarg_0));
+            uil.InsertBefore(first, uil.Create(isUgui ? OpCodes.Ldc_I4_1 : OpCodes.Ldc_I4_0));
+            uil.InsertBefore(first, uil.Create(OpCodes.Call, mApplyMats));
+            uil.InsertBefore(first, uil.Create(OpCodes.Ret));
+            changed.Add(um);
+            n++;
+        };
+        hookUpdateMat(tmpUgui, true);
+        hookUpdateMat(tmp3d, false);
+
+        if (hasStencilOwnership)
+        {
+            Action<string> hookReleaseMask = methodName =>
+            {
+                MethodDefinition lm = tmpUgui.Methods.FirstOrDefault(
+                    m => m.Name == methodName && m.HasBody && !m.HasParameters);
+                if (lm == null || lm.Body.Instructions.Count == 0) return;
+                Repairs.Cleanup.LongBranches(lm.Body);
+                Instruction first = lm.Body.Instructions[0];
+                ILProcessor lil = lm.Body.GetILProcessor();
+                lil.InsertBefore(first, lil.Create(OpCodes.Ldarg_0));
+                lil.InsertBefore(first, lil.Create(OpCodes.Call, mReleaseMaskMats));
+                changed.Add(lm);
+                n++;
+            };
+            hookReleaseMask("OnDisable");
+            hookReleaseMask("OnDestroy");
+        }
+
+        log.Add(Tag + " replaced TMPro.TextMeshPro{,UGUI}::GenerateTextMesh() with multi-font glyph mesh builder");
         return n;
     }
 
