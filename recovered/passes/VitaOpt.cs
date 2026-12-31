@@ -95,6 +95,10 @@ static class VitaOpt
             n += GuardOnRenderImagePassthroughOnVita(module, "postVHSPro", changed, log, errors);
             n += GuardOnRenderImagePassthroughOnVita(module, "GlitchEffect", changed, log, errors);
             n += GuardOnRenderImagePassthroughOnVita(module, "VolumetricFogAndMist.VolumetricFogPreT", changed, log, errors);
+            n += GuardOnRenderImagePassthroughOnVita(module, "VolumetricFogAndMist.VolumetricFogPosT", changed, log, errors);
+            n += GuardVoidOnVita(module, "VolumetricFogAndMist.VolumetricFog", "OnEnable", 0, changed, log, errors);
+            n += GuardVoidOnVita(module, "VolumetricFogAndMist.VolumetricFog", "Start", 0, changed, log, errors);
+            n += GuardVoidOnVita(module, "VolumetricFogAndMist.VolumetricFog", "Update", 0, changed, log, errors);
             n += GuardPeriodicOnVita(module, "OobChecker", "Update", 0, 6, changed, log, errors);
             n += GuardPeriodicOnVita(module, "ElsterFinder", "Update", 0, 4, changed, log, errors);
             n += OptimizeHotUpdates(module, changed, log, errors);
@@ -114,6 +118,8 @@ static class VitaOpt
             n += OptimizeFixAtZeroUpdate(module, changed, log, errors);
             n += OptimizeThirdPersonCharacter(module, changed, log, errors);
             n += HookFaderSyncOverlay(module, changed, log, errors);
+            n += HookDirectScreenOverlayWriters(module, changed, log, errors);
+            n += HookAirlockSnowEmit(module, changed, log, errors);
             n += HookLightFlicker(module, changed, log, errors);
         }
         else if (asm == "FMODUnity")
@@ -4190,6 +4196,126 @@ static class VitaOpt
         if (hits != 2)
             errors.Add(Tag + ": expected 2 fader ScreenOverlay hooks, patched " + hits);
         return hits;
+    }
+
+    // Re-sync ScreenOverlay.enabled on Vita after direct intensity field writes in cutscenes/events
+    // (PEN_Airlock lift whiteout, EventOnlyRoom door fades, BookScreen open/close, PEN_HoleSnowblind).
+    static int HookDirectScreenOverlayWriters(
+        ModuleDefinition module, ISet<MethodDefinition> changed, List<string> log, List<string> errors)
+    {
+        var coreRef = module.AssemblyReferences.FirstOrDefault(a => a.Name == "UnityEngine.CoreModule");
+        if (coreRef == null) return 0;
+
+        MethodReference isVita = MakeIsVitaRef(module);
+        TypeReference behaviourRef = new TypeReference("UnityEngine", "Behaviour", module, coreRef);
+        var syncMethod = new MethodReference("SyncOverlayEnabled", module.TypeSystem.Void, isVita.DeclaringType);
+        syncMethod.Parameters.Add(new ParameterDefinition(behaviourRef));
+        syncMethod.Parameters.Add(new ParameterDefinition(module.TypeSystem.Single));
+
+        var targets = new List<MethodDefinition>();
+        AddMethodIfFound(targets, module.GetType("PEN_Airlock"), "Update", 0);
+        AddMethodIfFound(targets, module.GetType("EventOnlyRoom"), "TraversedDoor", 1);
+        AddNestedMoveNextIfFound(targets, module.GetType("BookScreen"), "<Open>");
+        AddNestedMoveNextIfFound(targets, module.GetType("BookScreen"), "<Close>");
+        AddNestedMoveNextIfFound(targets, module.GetType("PEN_HoleSnowblind"), "<Event>");
+
+        int patchedSites = 0;
+        for (int ti = 0; ti < targets.Count; ti++)
+        {
+            MethodDefinition m = targets[ti];
+            var stflds = m.Body.Instructions.Where(ins =>
+                ins.OpCode == OpCodes.Stfld &&
+                ins.Operand is FieldReference &&
+                ((FieldReference)ins.Operand).Name == "intensity" &&
+                ((FieldReference)ins.Operand).DeclaringType.Name == "ScreenOverlay").ToList();
+            if (stflds.Count == 0) continue;
+
+            TypeReference overlayType = ((FieldReference)stflds[0].Operand).DeclaringType;
+            var soLocal = new VariableDefinition(overlayType);
+            var valLocal = new VariableDefinition(module.TypeSystem.Single);
+            m.Body.InitLocals = true;
+            m.Body.Variables.Add(soLocal);
+            m.Body.Variables.Add(valLocal);
+            Repairs.Cleanup.LongBranches(m.Body);
+            ILProcessor il = m.Body.GetILProcessor();
+
+            for (int si = 0; si < stflds.Count; si++)
+            {
+                Instruction st = stflds[si];
+                Instruction next = st.Next;
+                if (next == null) continue;
+                // Before stfld (stack: [overlay, float]): stash both into locals and restore stack.
+                il.InsertBefore(st, il.Create(OpCodes.Stloc, valLocal));
+                il.InsertBefore(st, il.Create(OpCodes.Stloc, soLocal));
+                il.InsertBefore(st, il.Create(OpCodes.Ldloc, soLocal));
+                il.InsertBefore(st, il.Create(OpCodes.Ldloc, valLocal));
+                // After stfld: if (IsVita()) VitaRuntime.SyncOverlayEnabled(soLocal, valLocal);
+                il.InsertBefore(next, il.Create(OpCodes.Call, isVita));
+                il.InsertBefore(next, il.Create(OpCodes.Brfalse, next));
+                il.InsertBefore(next, il.Create(OpCodes.Ldloc, soLocal));
+                il.InsertBefore(next, il.Create(OpCodes.Ldloc, valLocal));
+                il.InsertBefore(next, il.Create(OpCodes.Call, syncMethod));
+                patchedSites++;
+            }
+            changed.Add(m);
+            log.Add(Tag + " hooked " + m.DeclaringType.FullName + "::" + m.Name + " (" + stflds.Count + " ScreenOverlay.intensity write(s))");
+        }
+
+        if (patchedSites != 6)
+            errors.Add(Tag + ": expected 6 direct ScreenOverlay.intensity hooks, patched " + patchedSites);
+        return patchedSites;
+    }
+
+    static void AddMethodIfFound(List<MethodDefinition> list, TypeDefinition td, string name, int paramCount)
+    {
+        if (td == null) return;
+        MethodDefinition m = td.Methods.FirstOrDefault(x => x.Name == name && x.Parameters.Count == paramCount && x.HasBody);
+        if (m != null) list.Add(m);
+    }
+
+    static void AddNestedMoveNextIfFound(List<MethodDefinition> list, TypeDefinition td, string nestedPrefix)
+    {
+        if (td == null) return;
+        TypeDefinition nt = td.NestedTypes.FirstOrDefault(x => x.Name.StartsWith(nestedPrefix, StringComparison.Ordinal));
+        if (nt == null) return;
+        MethodDefinition m = nt.Methods.FirstOrDefault(x => x.Name == "MoveNext" && x.Parameters.Count == 0 && x.HasBody);
+        if (m != null) list.Add(m);
+    }
+
+    // Redirect PEN_Airlock::Update()'s Snow.Emit(400) to VitaRuntime.EmitAirlockSnow so Vita scales
+    // per-frame snow bursts smoothly into the capped particle pool without stalling.
+    static int HookAirlockSnowEmit(
+        ModuleDefinition module, ISet<MethodDefinition> changed, List<string> log, List<string> errors)
+    {
+        TypeDefinition td = module.GetType("PEN_Airlock");
+        MethodDefinition upd = td == null ? null : td.Methods.FirstOrDefault(
+            m => m.Name == "Update" && m.Parameters.Count == 0 && m.HasBody);
+        if (upd == null)
+        {
+            errors.Add(Tag + ": missing PEN_Airlock::Update for snow emit hook");
+            return 0;
+        }
+        Instruction emitCall = upd.Body.Instructions.FirstOrDefault(ins =>
+            (ins.OpCode == OpCodes.Callvirt || ins.OpCode == OpCodes.Call) &&
+            ins.Operand is MethodReference &&
+            ((MethodReference)ins.Operand).Name == "Emit" &&
+            ((MethodReference)ins.Operand).DeclaringType.FullName == "UnityEngine.ParticleSystem" &&
+            ((MethodReference)ins.Operand).Parameters.Count == 1 &&
+            ((MethodReference)ins.Operand).Parameters[0].ParameterType.MetadataType == MetadataType.Int32);
+        if (emitCall == null)
+        {
+            errors.Add(Tag + ": missing ParticleSystem.Emit(int) in PEN_Airlock::Update");
+            return 0;
+        }
+        var origMethod = (MethodReference)emitCall.Operand;
+        var hook = new MethodReference("EmitAirlockSnow", module.TypeSystem.Void, MakeVitaRuntimeRef(module));
+        hook.Parameters.Add(new ParameterDefinition(origMethod.DeclaringType));
+        hook.Parameters.Add(new ParameterDefinition(module.TypeSystem.Int32));
+        emitCall.OpCode = OpCodes.Call;
+        emitCall.Operand = hook;
+        changed.Add(upd);
+        log.Add(Tag + " hooked PEN_Airlock::Update -> VitaRuntime.EmitAirlockSnow");
+        return 1;
     }
 
     // Keep Start (including initial rounding, rotation and IK reset), then

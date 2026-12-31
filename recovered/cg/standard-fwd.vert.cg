@@ -200,11 +200,11 @@ void main(float3 position : POSITION, float3 normal : NORMAL,
 
     float fog = 1.0;
 #if defined(FOG_LINEAR) && defined(HAS_unity_FogParams)
-    fog = saturate(c.z * u_PerCamera.unity_FogParams.z + u_PerCamera.unity_FogParams.w);
+    fog = saturate(c.w * u_PerCamera.unity_FogParams.z + u_PerCamera.unity_FogParams.w);
 #elif defined(FOG_EXP) && defined(HAS_unity_FogParams)
-    fog = saturate(exp2(-max(0.0, c.z * u_PerCamera.unity_FogParams.y)));
+    fog = saturate(exp2(-max(0.0, c.w * u_PerCamera.unity_FogParams.y)));
 #elif defined(FOG_EXP2) && defined(HAS_unity_FogParams)
-    float fz = max(0.0, c.z * u_PerCamera.unity_FogParams.x);
+    float fz = max(0.0, c.w * u_PerCamera.unity_FogParams.x);
     fog = saturate(exp2(-(fz * fz)));
 #endif
 
@@ -212,7 +212,7 @@ void main(float3 position : POSITION, float3 normal : NORMAL,
     o_hv_fog = float4(hv, fog);
 
 #ifdef LIGHTMAP_ON
-    o_vlit = float4(0.0, 0.0, 0.0, 0.0);
+    o_vlit = float4(0.0, 0.0, 0.0, c.w);
 #else
     float3 indirect = float3(0.0, 0.0, 0.0);
 #if defined(HAS_unity_SHAr) || defined(HAS_unity_SHBr) || defined(HAS_unity_SHC)
@@ -243,6 +243,6 @@ void main(float3 position : POSITION, float3 normal : NORMAL,
     indirect += unity_LightColor[0].rgb * diff.x + unity_LightColor[1].rgb * diff.y +
                 unity_LightColor[2].rgb * diff.z + unity_LightColor[3].rgb * diff.w;
 #endif
-    o_vlit = float4(_LightColor0.rgb * ndl + indirect, 0.0);
+    o_vlit = float4(_LightColor0.rgb * ndl + indirect, c.w);
 #endif
 }

@@ -38,6 +38,9 @@ uniform float4 _MainTexture_ST;
 #ifdef HAS__TextureSample0_ST
 uniform float4 _TextureSample0_ST;
 #endif
+#ifdef HAS__FrostTex_ST
+uniform float4 _FrostTex_ST;
+#endif
 #ifdef HAS__Color
 uniform float4 _Color;
 #endif
@@ -98,6 +101,8 @@ void main(float3 position : POSITION, float4 color : COLOR, float2 texcoord : TE
     o_uv = texcoord * _MainTexture_ST.xy + _MainTexture_ST.zw;
 #elif defined(HAS__TextureSample0_ST)
     o_uv = texcoord * _TextureSample0_ST.xy + _TextureSample0_ST.zw;
+#elif defined(HAS__FrostTex_ST)
+    o_uv = texcoord * _FrostTex_ST.xy + _FrostTex_ST.zw;
 #else
     o_uv = texcoord;
 #endif

@@ -23,6 +23,8 @@ static class UnityApiRestore
             return RestoreCoreModule(module, log, errors);
         if (asm == "UnityEngine.AudioModule")
             return RestoreAudioModule(module, log, errors);
+        if (asm == "UnityEngine.ParticleSystemModule")
+            return RestoreParticleSystemModule(module, log, errors);
         return 0;
     }
 
@@ -434,6 +436,61 @@ static class UnityApiRestore
         }
         if (wantGet && prop.GetMethod == null) prop.GetMethod = getter;
         if (wantSet && prop.SetMethod == null) prop.SetMethod = setter;
+        return added;
+    }
+
+    static int RestoreParticleSystemModule(ModuleDefinition mod, List<string> log, List<string> errors)
+    {
+        int n = 0;
+        TypeDefinition ps = mod.GetType("UnityEngine.ParticleSystem");
+        if (ps == null) return 0;
+        TypeDefinition mmc = ps.NestedTypes.FirstOrDefault(t => t.Name == "MinMaxCurve");
+        if (mmc != null)
+        {
+            n += EnsureFieldGetter(mmc, "constantMax", "m_ConstantMax");
+            n += EnsureFieldGetter(mmc, "constantMin", "m_ConstantMin");
+            n += EnsureFieldGetter(mmc, "constant", "m_ConstantMax");
+            n += EnsureFieldGetter(mmc, "curveMultiplier", "m_CurveMultiplier");
+            n += EnsureFieldGetter(mmc, "mode", "m_Mode");
+        }
+        TypeDefinition em = ps.NestedTypes.FirstOrDefault(t => t.Name == "EmissionModule");
+        if (em != null)
+            n += EnsureInstanceProperty(em, "enabled", mod.TypeSystem.Boolean, true, false);
+
+        if (n > 0) log.Add(Tag + " restored " + n + " stripped UnityEngine.ParticleSystemModule member(s)");
+        return n;
+    }
+
+    static int EnsureFieldGetter(TypeDefinition owner, string propName, string fieldName)
+    {
+        FieldDefinition field = owner.Fields.FirstOrDefault(f => f.Name == fieldName && !f.IsStatic);
+        if (field == null) return 0;
+        string getterName = "get_" + propName;
+        MethodDefinition getter = owner.Methods.FirstOrDefault(
+            m => m.Name == getterName && !m.IsStatic && m.Parameters.Count == 0);
+        int added = 0;
+        if (getter == null)
+        {
+            getter = new MethodDefinition(
+                getterName,
+                MethodAttributes.Public | MethodAttributes.HideBySig | MethodAttributes.SpecialName,
+                field.FieldType);
+            getter.HasThis = true;
+            getter.Body = new MethodBody(getter);
+            ILProcessor il = getter.Body.GetILProcessor();
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Ldfld, field);
+            il.Emit(OpCodes.Ret);
+            owner.Methods.Add(getter);
+            added++;
+        }
+        PropertyDefinition prop = owner.Properties.FirstOrDefault(p => p.Name == propName);
+        if (prop == null)
+        {
+            prop = new PropertyDefinition(propName, PropertyAttributes.None, field.FieldType);
+            owner.Properties.Add(prop);
+        }
+        if (prop.GetMethod == null) prop.GetMethod = getter;
         return added;
     }
 }

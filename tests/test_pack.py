@@ -413,9 +413,10 @@ class PackTests(unittest.TestCase):
         self.assertIn("lvec * rsqrt(max(dot(lvec, lvec), 1e-12))", fa)
         self.assertIn("(half)min(dot(lcoord.xyz, lcoord.xyz), 1.0)", fa)
 
-        # Finding #4: Unconditional vertex fog factor (vertex/fragment HAS_unity_FogParams are independent).
-        self.assertNotIn("defined(HAS_unity_FogParams)", fa)
-        self.assertIn("ndl * atten * wnormal.w", fa)
+        # Finding #4: Fragment fog uses fragment unity_FogParams when declared on FS,
+        # falling back unconditionally to vertex fog in wnormal.w otherwise.
+        self.assertIn("half fog = wnormal.w;", fa)
+        self.assertIn("ndl * atten * fog", fa)
 
         # Finding #5: Substitute safe denominator only for non-positive w (zero distortion for w > 0)
         # + inclusive positive-cone boundary.
@@ -554,7 +555,7 @@ class PackTests(unittest.TestCase):
         self.assertIn("uniform float4 unity_FogParams;", water_add_src)
         self.assertIn("float4 wpos : TEXCOORD3,", water_add_src)
         self.assertIn("ndl * atten * fog", water_add_src)
-        self.assertIn("o_wpos = float4(w.xyz, c.z);", (cg / "forward-add.vert.cg").read_text())
+        self.assertIn("o_wpos = float4(w.xyz, c.w);", (cg / "forward-add.vert.cg").read_text())
         trans_add_src = (cg / "transparent-diffuse-add.frag.cg").read_text()
         self.assertNotIn(": COLOR0", trans_add_src)
         self.assertNotIn("color.rgb", trans_add_src)
@@ -564,6 +565,7 @@ class PackTests(unittest.TestCase):
         cpp = shutil.which("cpp")
         water_variants = [
             ("stylized-water-add.frag.cg", "SPOT _LIGHTING_ON HAS__WaterColor HAS__WaterShallowColor HAS__LightColor0"),
+            ("stylized-water-add.frag.cg", "DIRECTIONAL_COOKIE _LIGHTING_ON HAS__WaterColor HAS__WaterShallowColor HAS__LightColor0"),
             ("stylized-water-add.frag.cg", "SPOT _LIGHTING_ON _MACRO_WAVES_ON _SECONDARY_WAVES_ON FOG_EXP2 HAS__WaterColor HAS__WaterShallowColor HAS__LightColor0 HAS_unity_FogParams"),
             ("stylized-water-add.frag.cg", "POINT _LIGHTING_ON FOG_EXP HAS__WaterColor HAS__WaterShallowColor HAS__LightColor0 HAS_unity_FogParams"),
             ("stylized-water-add.frag.cg", "DIRECTIONAL FOG_LINEAR HAS__LightColor0 HAS_unity_FogParams"),
@@ -572,6 +574,7 @@ class PackTests(unittest.TestCase):
             ("transparent-diffuse-fwd.frag.cg", "DIRECTIONAL LIGHTMAP_ON FOG_LINEAR HAS__Color HAS__LightColor0 HAS_unity_Lightmap_HDR HAS_unity_FogColor"),
             ("transparent-diffuse-fwd.frag.cg", "DIRECTIONAL"),
             ("transparent-diffuse-add.frag.cg", "SPOT HAS__Color HAS__LightColor0"),
+            ("transparent-diffuse-add.frag.cg", "DIRECTIONAL_COOKIE HAS__Color HAS__LightColor0"),
             ("transparent-diffuse-add.frag.cg", "POINT HAS__Color HAS__LightColor0"),
             ("transparent-diffuse-add.frag.cg", "DIRECTIONAL"),
         ]
@@ -596,7 +599,7 @@ class PackTests(unittest.TestCase):
                     uniforms = {p for p, kind, *_ in params if kind & 15 == 1}
                     if name == "stylized-water-add.frag.cg":
                         self.assertNotIn(b"_MainTex", samplers)
-                        expected_samplers = {b"_LightTexture0"} if "SPOT" in flags.split() else set()
+                        expected_samplers = {b"_LightTexture0"} if ("SPOT" in flags.split() or "DIRECTIONAL_COOKIE" in flags.split()) else set()
                         self.assertEqual(samplers, expected_samplers, flags)
                         self.assertEqual(b"_WaterColor" in uniforms, "HAS__WaterColor" in flags and "HAS__LightColor0" in flags)
                         self.assertEqual(b"_WaterShallowColor" in uniforms, "HAS__WaterShallowColor" in flags and "HAS__LightColor0" in flags)
@@ -606,7 +609,7 @@ class PackTests(unittest.TestCase):
                         expected_samplers = {b"_MainTex", b"unity_Lightmap"} if "LIGHTMAP_ON" in flags.split() else {b"_MainTex"}
                         self.assertEqual(samplers, expected_samplers, flags)
                     elif name == "transparent-diffuse-add.frag.cg":
-                        expected_samplers = {b"_MainTex", b"_LightTexture0"} if "SPOT" in flags.split() else {b"_MainTex"}
+                        expected_samplers = {b"_MainTex", b"_LightTexture0"} if ("SPOT" in flags.split() or "DIRECTIONAL_COOKIE" in flags.split()) else {b"_MainTex"}
                         self.assertEqual(samplers, expected_samplers, flags)
 
     def test_lower_deck_fog_uses_tint_opacity_in_both_light_passes(self):
@@ -809,6 +812,195 @@ class PackTests(unittest.TestCase):
                     self.assertIn("main(", result.stdout)
                     for left, right in ("()", "{}", "[]"):
                         self.assertEqual(result.stdout.count(left), result.stdout.count(right), name)
+
+    def test_eva_and_blizzard_shader_passes(self):
+        cg = ROOT / "recovered/cg"
+        rows = [line.split("\t") for line in (cg / "cg-programs.txt").read_text().splitlines()
+                if line.startswith("program\t")]
+        by_key = {(r[1], r[2]): r[3:] for r in rows}
+
+        # Sprite Color Blend passes must bind pass 1 (not dead GrabPass pass 0) + pass 2.
+        self.assertNotIn(("Sprites/Sprite Color FX/Sprite Color Blend Additive", "0"), by_key)
+        self.assertEqual(
+            by_key["Sprites/Sprite Color FX/Sprite Color Blend Additive", "1"],
+            ["-", "unlit-tex-vcolor.vert.cg", "unlit-tex-vcolor.frag.cg",
+             "blend=SrcAlpha:One blend_alpha=Zero:One"],
+        )
+        self.assertEqual(
+            by_key["Sprites/Sprite Color FX/Sprite Color Blend Additive", "2"],
+            ["-", "pos-only.vert.cg", "transparent-zero.frag.cg"],
+        )
+        self.assertNotIn(("Sprites/Sprite Color FX/Sprite Color Blend PinLight", "0"), by_key)
+        self.assertEqual(
+            by_key["Sprites/Sprite Color FX/Sprite Color Blend PinLight", "1"],
+            ["-", "unlit-tex-vcolor.vert.cg", "sprite-pinlight.frag.cg",
+             "blend=One:OneMinusSrcColor blend_alpha=Zero:One"],
+        )
+        self.assertEqual(
+            by_key["Sprites/Sprite Color FX/Sprite Color Blend PinLight", "2"],
+            ["-", "pos-only.vert.cg", "transparent-zero.frag.cg"],
+        )
+        self.assertNotIn(("Sprites/Sprite Color FX/Sprite Color Blend Dodge", "0"), by_key)
+        self.assertEqual(
+            by_key["Sprites/Sprite Color FX/Sprite Color Blend Dodge", "1"],
+            ["-", "unlit-tex-vcolor.vert.cg", "sprites-dodge.frag.cg",
+             "blend=One:OneMinusSrcColor blend_alpha=Zero:One"],
+        )
+        self.assertEqual(
+            by_key["Sprites/Sprite Color FX/Sprite Color Blend Dodge", "2"],
+            ["-", "pos-only.vert.cg", "transparent-zero.frag.cg"],
+        )
+        self.assertEqual(
+            by_key["Sprites/Sprite Color FX/Sprite Color Shift Radial", "0"],
+            ["-", "unlit-tex-vcolor.vert.cg", "sprite-shift-radial.frag.cg"],
+        )
+        self.assertEqual(
+            by_key["Sprites/Sprite Color FX/Sprite Color Shift Radial", "1"],
+            ["-", "pos-only.vert.cg", "transparent-zero.frag.cg"],
+        )
+        self.assertEqual(
+            by_key["Particles/Priority Alpha Blended", "0"],
+            ["-", "unlit-tex-vcolor.vert.cg", "particles-alpha-blended.frag.cg"],
+        )
+        self.assertEqual(
+            by_key["Particles/Priority Additive (Soft)", "0"],
+            ["-", "unlit-tex-vcolor.vert.cg", "sprites-dodge.frag.cg"],
+        )
+        self.assertEqual(
+            by_key["Sprites/DodgeTest", "0"],
+            ["-", "unlit-tex-vcolor.vert.cg", "sprites-dodge.frag.cg"],
+        )
+
+        # Toon/Cutoff* ForwardAdd (pass 1) must use dedicated toon-add.frag.cg (not Standard forward-add).
+        for toon_shader in ("Toon/Cutoff", "Toon/Cutoff with Emission", "Toon/Cutoff with Emission Backface"):
+            self.assertEqual(
+                by_key[toon_shader, "1"],
+                ["-", "forward-add.vert.cg", "toon-add.frag.cg"],
+                toon_shader,
+            )
+
+        # Toon/Cutoff*, toon-add.frag.cg: DXBC-matched wrapped NdotL ramp, _ShadowColor.a, 0.20 scale, no clamp >= 1.0.
+        for name in ("toon-fwd.frag.cg", "toon-emit-fwd.frag.cg", "toon-add.frag.cg"):
+            src = (cg / name).read_text()
+            self.assertNotIn("clamp((half)_ShadowSharpness, half(1.0)", src)
+            self.assertIn("max((half)_ShadowSharpness, half(0.0))", src)
+            self.assertIn("abs(s) * (half)_ShadowColor.a", src)
+            self.assertIn("half(0.20)", src)
+            self.assertIn("HAS_unity_FogParams", src)
+        self.assertIn("(half3)_Color.rgb", (cg / "toon-emit-fwd.frag.cg").read_text())
+
+        toon_add = (cg / "toon-add.frag.cg").read_text()
+        self.assertIn("#ifdef HAS__Cutoff\n    clip(tex.a - (half)_Cutoff);", toon_add)
+        self.assertLess(toon_add.index("tex2D(_LightTexture0, lcoord.xy).a"), toon_add.index("clip(tex.a - (half)_Cutoff)"))
+        self.assertLess(toon_add.index("tex2Dproj(_LightTexture0, safe_cookie_proj).a"), toon_add.index("clip(tex.a - (half)_Cutoff)"))
+        self.assertIn("dot(wnormal.xyz, (half3)ldir) * half(0.5) + half(0.5)", toon_add)
+        self.assertNotIn("color.rgb", toon_add)
+
+        # StylizedWater/Desktop base pass must support fragment-stage FOG_* via wpos.w (c.w) + unity_FogParams.
+        sw_base = (cg / "stylized-water.frag.cg").read_text()
+        self.assertIn("float4 wpos : TEXCOORD3,", sw_base)
+        self.assertIn("HAS_unity_FogParams", sw_base)
+        self.assertIn("HAS_unity_FogColor", sw_base)
+
+        # Sprite Color Shift Radial DXBC parity: premultiply RGB by averaged channel alpha (no extra color.a).
+        shift_src = (cg / "sprite-shift-radial.frag.cg").read_text()
+        self.assertIn("* half(0.333)", shift_src)
+        self.assertIn(") * alpha;", shift_src)
+        self.assertNotIn("* color.a", shift_src)
+
+        # FrostedGlass must not clamp RGB24 dirt textures to opaque alpha=1.0.
+        frost_src = (cg / "frosted-glass.frag.cg").read_text()
+        self.assertNotIn("_FrostIntensity * 1.5 * frost.a + 0.18", frost_src)
+
+        # Reversed-Z linear eye-space depth (c.w, not c.z) across lit/toon vertex shaders.
+        for vs_name in ("standard-fwd.vert.cg", "forward-add.vert.cg", "forward-lit.vert.cg", "toon-fwd.vert.cg"):
+            vs_src = (cg / vs_name).read_text()
+            self.assertNotIn("c.z * u_PerCamera.unity_FogParams", vs_src, vs_name)
+            self.assertIn("c.w * u_PerCamera.unity_FogParams", vs_src, vs_name)
+
+        # Premultiplied alpha on Sprites/DodgeTest & Priority Additive (Soft).
+        self.assertIn("c.rgb *= c.a;", (cg / "sprites-dodge.frag.cg").read_text())
+        self.assertIn("half(2.0)", (cg / "particles-alpha-blended.frag.cg").read_text())
+
+        compiler = os.environ.get("RADICAL_PSP2CGC") or shutil.which("psp2cgc")
+        cpp = shutil.which("cpp")
+        extra_variants = [
+            ("forward-add.vert.cg", "DIRECTIONAL_COOKIE HAS_unity_MatrixVP HAS_unity_WorldToLight"),
+            ("forward-add.vert.cg", "RADICAL_RIGID_VS DIRECTIONAL_COOKIE HAS_unity_MatrixVP HAS_unity_WorldToLight"),
+            ("forward-add.frag.cg", "DIRECTIONAL_COOKIE HAS__LightColor0 HAS__Color"),
+            ("forward-add.frag.cg", "DIRECTIONAL_COOKIE _ALPHATEST_ON FOG_EXP2 HAS__Cutoff HAS__LightColor0 HAS__Color HAS_unity_FogParams"),
+            ("toon-add.frag.cg", "POINT HAS__Cutoff HAS__Color HAS__ShadowThreshold HAS__ShadowColor HAS__ShadowSharpness HAS__LightColor0"),
+            ("toon-add.frag.cg", "SPOT HAS__Cutoff HAS__Color HAS__ShadowThreshold HAS__ShadowColor HAS__ShadowSharpness HAS__LightColor0"),
+            ("toon-add.frag.cg", "DIRECTIONAL HAS__Cutoff HAS__Color HAS__ShadowThreshold HAS__ShadowColor HAS__ShadowSharpness HAS__LightColor0"),
+            ("toon-add.frag.cg", "DIRECTIONAL_COOKIE FOG_EXP2 HAS__Cutoff HAS__Color HAS__ShadowThreshold HAS__ShadowColor HAS__ShadowSharpness HAS__LightColor0"),
+            ("toon-add.frag.cg", "DIRECTIONAL_COOKIE FOG_EXP2 HAS__Cutoff HAS__Color HAS__ShadowThreshold HAS__ShadowColor HAS__ShadowSharpness HAS__LightColor0 HAS_unity_FogParams"),
+            ("forward-lit.vert.cg", "DIRECTIONAL LIGHTPROBE_SH FOG_EXP2 HAS_unity_MatrixVP"),
+            ("stylized-water.frag.cg", "DIRECTIONAL _LIGHTING_ON _SECONDARY_WAVES_ON FOG_EXP2 HAS__WaterColor HAS__WaterShallowColor HAS__LightColor0 HAS__WorldSpaceLightPos0 HAS_unity_FogColor HAS_unity_FogParams"),
+            ("stylized-water.frag.cg", "DIRECTIONAL FOG_LINEAR HAS__WaterColor HAS__LightColor0 HAS_unity_FogColor HAS_unity_FogParams"),
+            ("stylized-water.frag.cg", "DIRECTIONAL HAS__WaterColor HAS__LightColor0"),
+            ("standard-fwd.vert.cg", "DIRECTIONAL FOG_EXP2 HAS_unity_MatrixVP HAS_unity_FogParams"),
+            ("standard-fwd.frag.cg", "DIRECTIONAL FOG_EXP2 HAS__Color HAS__LightColor0 HAS_unity_FogParams HAS_unity_FogColor"),
+            ("standard-fwd.frag.cg", "DIRECTIONAL LIGHTMAP_ON FOG_EXP2 HAS__Color HAS__LightColor0 HAS_unity_FogParams HAS_unity_FogColor HAS_unity_Lightmap_HDR"),
+            ("toon-fwd.vert.cg", "DIRECTIONAL FOG_EXP2 HAS_unity_MatrixVP HAS_unity_FogParams"),
+            ("toon-fwd.frag.cg", "DIRECTIONAL FOG_EXP2 HAS__Color HAS__LightColor0 HAS__ShadowColor HAS__ShadowThreshold HAS__ShadowSharpness HAS_unity_FogParams HAS_unity_FogColor"),
+            ("toon-emit-fwd.frag.cg", "DIRECTIONAL FOG_EXP2 HAS__Color HAS__LightColor0 HAS__ShadowColor HAS__ShadowThreshold HAS__ShadowSharpness HAS__Emission HAS_unity_FogParams HAS_unity_FogColor"),
+            ("frosted-glass.frag.cg", "HAS__FrostColor HAS__FrostIntensity"),
+            ("sprites-dodge.frag.cg", "HAS__Strength"),
+            ("sprites-dodge.frag.cg", "ETC1_EXTERNAL_ALPHA"),
+            ("particles-alpha-blended.frag.cg", "HAS__TintColor"),
+            ("particles-alpha-blended.frag.cg", ""),
+            ("sprite-pinlight.frag.cg", "HAS__Strength"),
+            ("sprite-shift-radial.frag.cg", "HAS__Strength HAS__NoiseAmount HAS__NoiseSpeed HAS__Time"),
+            ("unlit-tex-vcolor.vert.cg", "HAS_unity_MatrixVP HAS__FrostTex_ST"),
+        ]
+        work = ROOT / "work"
+        work.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=work) as tmp:
+            for name, flags in extra_variants:
+                arguments = ["-D" + flag for flag in flags.split()]
+                if compiler:
+                    profile = "sce_vp_psp2" if ".vert." in name else "sce_fp_psp2"
+                    cmd = [compiler, "-W1", "-profile", profile, *arguments,
+                           "-o", str(Path(tmp) / "out.gxp"), str(cg / name)]
+                elif cpp:
+                    cmd = [cpp, "-P", *arguments, str(cg / name)]
+                else:
+                    continue
+                result = subprocess.run(cmd, capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, name + " " + flags + result.stderr)
+                if compiler:
+                    self.assertNotRegex(result.stdout + result.stderr, r"(?i)\bwarning\b|D5202", name + " " + flags)
+                    blob = (Path(tmp) / "out.gxp").read_bytes()
+                    params = list(self.gxp_parameters(blob))
+                    samplers = {p for p, kind, *_ in params if kind & 15 == 2}
+                    uniforms = {p for p, kind, *_ in params if kind & 15 == 1}
+                    if name == "forward-add.vert.cg" and "DIRECTIONAL_COOKIE" in flags:
+                        self.assertIn(b"unity_WorldToLight", uniforms)
+                    elif name == "forward-add.frag.cg" and "DIRECTIONAL_COOKIE" in flags:
+                        self.assertIn(b"_LightTexture0", samplers)
+                    elif name == "toon-add.frag.cg":
+                        expected_samplers = {b"_MainTex", b"_LightTexture0"} if ("SPOT" in flags.split() or "DIRECTIONAL_COOKIE" in flags.split()) else {b"_MainTex"}
+                        self.assertEqual(samplers, expected_samplers, flags)
+                        for u in (b"_Cutoff", b"_Color", b"_ShadowThreshold", b"_ShadowColor", b"_ShadowSharpness", b"_LightColor0"):
+                            self.assertIn(u, uniforms, flags)
+                        self.assertEqual(b"unity_FogParams" in uniforms, "HAS_unity_FogParams" in flags.split(), flags)
+                    elif name == "stylized-water.frag.cg":
+                        has_fog_mode = any(k in flags.split() for k in ("FOG_LINEAR", "FOG_EXP", "FOG_EXP2"))
+                        self.assertEqual(b"unity_FogColor" in uniforms, has_fog_mode and "HAS_unity_FogColor" in flags.split(), flags)
+                        self.assertEqual(b"unity_FogParams" in uniforms, has_fog_mode and "HAS_unity_FogParams" in flags.split() and "HAS_unity_FogColor" in flags.split(), flags)
+                    elif name == "standard-fwd.frag.cg" and "HAS_unity_FogParams" in flags:
+                        self.assertIn(b"unity_FogParams", uniforms)
+                        self.assertIn(b"unity_FogColor", uniforms)
+                    elif name == "toon-fwd.frag.cg":
+                        for u in (b"_ShadowColor", b"_ShadowThreshold", b"_ShadowSharpness", b"unity_FogParams", b"unity_FogColor"):
+                            self.assertIn(u, uniforms)
+                    elif name == "particles-alpha-blended.frag.cg":
+                        self.assertEqual(samplers, {b"_MainTex"})
+                        self.assertEqual(b"_TintColor" in uniforms, "HAS__TintColor" in flags)
+                    elif name == "sprite-shift-radial.frag.cg":
+                        self.assertEqual(samplers, {b"_MainTex"})
+                        for u in (b"_Strength", b"_NoiseAmount", b"_NoiseSpeed", b"_Time"):
+                            self.assertIn(u, uniforms)
 
     def test_pack_validates(self):
         radical = locate.radical(needs=("pipeline", "vita_target"), exe=False)

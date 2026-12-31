@@ -161,6 +161,31 @@ namespace Signalis
         const byte KindRVOSimulator = 10;
         const byte KindEnemyIk = 11;
         const byte KindLightFlicker = 12;
+        const byte KindEventScreen3DCam = 13;
+        const byte KindHeavyFpFog = 14;
+
+        // First-person outdoor atmospheric fog fallback (replaces disabled FogVolume/VolumetricFog/Kino.Fog
+        // on Vita using standard hardware FOG_EXP2 via Shader globals while an outdoor FP camera is active).
+        sealed class FpFogEntry
+        {
+            public Camera Cam;
+            public Color FogColor;
+            public float FogDensity;
+        }
+
+        static readonly System.Collections.Generic.List<FpFogEntry> s_FpFogCams =
+            new System.Collections.Generic.List<FpFogEntry>();
+        static bool s_FpFogActive;
+        static Camera s_FpFogActiveCam;
+        static bool s_FpFogSaved;
+        static bool s_FpFogGlobalsDirty;
+        static int s_FpFogSceneHandle = int.MinValue;
+        static bool s_SavedFogEnabled;
+        static FogMode s_SavedFogMode;
+        static Color s_SavedFogColor;
+        static float s_SavedFogDensity;
+        static ParticleSystem s_AirlockSnowPs;
+        static float s_AirlockSnowAccum;
 
         static System.Collections.Generic.Dictionary<string, byte> s_BehaviourKindByName;
         static readonly System.Collections.Generic.Dictionary<Type, byte> s_BehaviourKindCache =
@@ -2003,6 +2028,7 @@ namespace Signalis
             {
                 s_Frame = -1;
                 s_NonRebindMenuOpen = false;
+                RestoreFpFog();
                 ResetLampFlicker();
                 RollbackSplitMutations();
                 ResetRenderCamPresentation();
@@ -2010,6 +2036,7 @@ namespace Signalis
             }
             void OnDestroy()
             {
+                RestoreFpFog();
                 ResetLampFlicker();
             }
             Camera[] _pcCams;
@@ -2161,6 +2188,7 @@ namespace Signalis
                 try
                 {
                     SyncAtmosphere();
+                    SyncFpFog();
                     inventory = InventoryCoversWorld();
                     s_NonRebindMenuOpen = _pause != null && _pause.IsAnyNonRebindMenuOpen();
                     // Exit split mode BEFORE PauseCover.CoversWorld() when Pause/Options/Inventory/Cutscene/
@@ -3522,7 +3550,12 @@ namespace Signalis
                 return;
             }
             if (mode == LoadSceneMode.Single)
+            {
+                OnSceneChangedFpFog();
+                s_AirlockSnowPs = null;
+                s_AirlockSnowAccum = 0f;
                 ResetLampFlicker();
+            }
             else
                 s_FlickerNeedsRefresh = true;
             Array.Clear(s_Sight, 0, s_Sight.Length);
@@ -4308,6 +4341,337 @@ namespace Signalis
             if (so.enabled != want) so.enabled = want;
         }
 
+        internal static float EstimateCurveUpperBound(ParticleSystem.MinMaxCurve c)
+        {
+            switch (c.mode)
+            {
+                case ParticleSystemCurveMode.TwoConstants:
+                    return Mathf.Max(c.constantMin, c.constantMax);
+                case ParticleSystemCurveMode.Curve:
+                case ParticleSystemCurveMode.TwoCurves:
+                    return Mathf.Max(c.curveMultiplier, c.constantMax);
+                default:
+                    return c.constantMax;
+            }
+        }
+
+        // Sustained-rate Vita budget for PEN_Airlock::Update()'s per-frame Snow.Emit(count) call.
+        // Keeps manual + automatic emission strictly under ~90% of (maxParticles / startLifetime)
+        // at both 30 FPS and 60 FPS while scaling proportionally with the game's variable count.
+        internal static int ComputeAirlockEmitBudget(
+            int requestedCount, float dt, int maxParticles, float startLifetime,
+            float autoRateOverTime, ref float accumulator)
+        {
+            if (requestedCount <= 0 || maxParticles <= 0) return 0;
+            if (dt <= 0f) return 0;
+            if (dt > 0.1f) dt = 0.1f;
+            float life = startLifetime > 0.05f ? startLifetime : 1f;
+            float autoRate = autoRateOverTime > 0f ? autoRateOverTime : 0f;
+            float manualBudgetPerSec = (0.90f * (float)maxParticles / life) - autoRate;
+            if (manualBudgetPerSec <= 0f) return 0;
+            float scale = requestedCount >= 400 ? 1f : ((float)requestedCount / 400f);
+            float want = manualBudgetPerSec * scale * dt;
+            float maxFrameStep = 0.15f * (float)maxParticles;
+            if (want > maxFrameStep) want = maxFrameStep;
+            accumulator += want;
+            int emit = (int)accumulator;
+            if (emit > 0) accumulator -= (float)emit;
+            if (emit > requestedCount) emit = requestedCount;
+            if (emit > maxParticles) emit = maxParticles;
+            return emit;
+        }
+
+        public static void EmitAirlockSnow(ParticleSystem ps, int count)
+        {
+            if (!IsVita())
+            {
+                if (ps != null) ps.Emit(count);
+                return;
+            }
+            if (ps == null || count <= 0) return;
+            if (ps != s_AirlockSnowPs)
+            {
+                s_AirlockSnowPs = ps;
+                s_AirlockSnowAccum = 0f;
+            }
+            var main = ps.main;
+            int maxP = main.maxParticles;
+            if (maxP <= 0) maxP = 1200;
+            float life = EstimateCurveUpperBound(main.startLifetime);
+            if (life <= 0.05f) life = 1f;
+            float autoRate = 0f;
+            var emission = ps.emission;
+            if (emission.enabled)
+                autoRate = EstimateCurveUpperBound(emission.rateOverTime);
+            int emit = ComputeAirlockEmitBudget(count, Time.deltaTime, maxP, life, autoRate, ref s_AirlockSnowAccum);
+            if (emit > 0) ps.Emit(emit);
+        }
+
+        // Weather-aware Vita particle caps and proportional rate scaling (prevents burst-and-stall).
+        internal static int ComputeVitaParticleCap(string name, int maxP)
+        {
+            if (maxP <= 0) return maxP;
+            int limit = 250;
+            if (!string.IsNullOrEmpty(name))
+            {
+                if (name.IndexOf("Snow", StringComparison.OrdinalIgnoreCase) >= 0)
+                    limit = 1200;
+                else if (name.IndexOf("Rolling Fog", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                         name.IndexOf("Fog", StringComparison.OrdinalIgnoreCase) >= 0)
+                    limit = 500;
+            }
+            if (maxP <= limit) return maxP;
+            if (limit > 250) return limit;
+            int capped = maxP / 5;
+            if (capped < 64) capped = 64;
+            if (capped > limit) capped = limit;
+            return capped;
+        }
+
+        internal static float ComputeScaledEmissionRate(int cappedMaxP, float rateOverTime, float startLifetime)
+        {
+            if (cappedMaxP <= 0 || rateOverTime <= 0f || startLifetime <= 0f) return rateOverTime;
+            float steadyState = rateOverTime * startLifetime;
+            if (steadyState <= (float)cappedMaxP) return rateOverTime;
+            float scaled = (0.95f * (float)cappedMaxP) / startLifetime;
+            return scaled > 0.1f ? scaled : 0.1f;
+        }
+
+        internal static bool ShouldDisableEmptyCamera(int cullingMask, bool enabled, bool hasScreenOverlay)
+        {
+            return cullingMask == 0 && enabled && !hasScreenOverlay;
+        }
+
+        internal static bool TrySelectFpFogConfig(
+            string sceneName, string rootName, bool orthographic, Color backgroundColor,
+            out Color fogColor, out float fogDensity)
+        {
+            fogColor = backgroundColor;
+            fogDensity = 0f;
+            if (orthographic) return false;
+            float lumaSum = backgroundColor.r + backgroundColor.g + backgroundColor.b;
+            bool knownOutdoor = rootName == "END_Gate" || rootName == "ROT_RadioStation" ||
+                                rootName == "EXC_Gestade";
+            if (!knownOutdoor && lumaSum <= 0.05f) return false;
+            if (lumaSum <= 0.05f)
+            {
+                if (sceneName == "PEN_Hole") fogColor = new Color(0.592f, 0.698f, 0.816f, 1f);
+                else if (rootName == "EXC_Gestade") fogColor = new Color(0.194f, 0.206f, 0.213f, 1f);
+                else fogColor = new Color(0.25f, 0.28f, 0.30f, 1f);
+            }
+            fogColor.a = 1f;
+            if (rootName == "END_Gate") fogDensity = 0.011f;
+            else if (rootName == "ROT_RadioStation") fogDensity = 0.0085f;
+            else if (rootName == "EXC_Gestade") fogDensity = 0.0075f;
+            else fogDensity = 0.009f;
+            return true;
+        }
+
+        internal static Vector4 ComputeUnityFogParams(float density)
+        {
+            // Unity's unity_FogParams: x = density / sqrt(ln 2), y = density / ln 2.
+            return new Vector4(density / 0.8325546f, density / 0.6931472f, 0f, 1f);
+        }
+
+        static Vector4 ComputeUnityFogParamsForRenderSettings()
+        {
+            float d = RenderSettings.fogDensity;
+            float start = RenderSettings.fogStartDistance;
+            float end = RenderSettings.fogEndDistance;
+            float span = end - start;
+            float z = span > 1e-4f ? (-1f / span) : 0f;
+            float w = span > 1e-4f ? (end / span) : 1f;
+            return new Vector4(d / 0.8325546f, d / 0.6931472f, z, w);
+        }
+
+        static string FindEventSubtreeName(Transform tr)
+        {
+            for (Transform cur = tr; cur != null; cur = cur.parent)
+            {
+                Transform par = cur.parent;
+                if (par != null && par.name == "Events")
+                    return cur.name;
+            }
+            return null;
+        }
+
+        static Transform FindEventSubtreeRoot(Transform tr)
+        {
+            for (Transform cur = tr; cur != null; cur = cur.parent)
+            {
+                Transform par = cur.parent;
+                if (par != null && par.name == "Events")
+                    return cur;
+            }
+            return null;
+        }
+
+        internal static bool IsOpaqueUberSimpleMaterial(Material mat)
+        {
+            if (mat == null) return false;
+            Shader sh = mat.shader;
+            if (sh == null || sh.name != "UBER - Metallic Setup/ Core - simple (no normalmap)")
+                return false;
+            if (mat.renderQueue >= 2450) return false;
+            if (mat.IsKeywordEnabled("_ALPHATEST_ON") ||
+                mat.IsKeywordEnabled("_ALPHABLEND_ON") ||
+                mat.IsKeywordEnabled("_ALPHAPREMULTIPLY_ON"))
+                return false;
+            if (mat.HasProperty("_Mode") && mat.GetFloat("_Mode") != 0f)
+                return false;
+            return true;
+        }
+
+        static int UpgradeOutdoorFpFogMaterials(Transform root)
+        {
+            if (root == null) return 0;
+            Shader stdShader = Shader.Find("Standard");
+            if (stdShader == null) return 0;
+            int swapped = 0;
+            MeshRenderer[] mrs = root.GetComponentsInChildren<MeshRenderer>(true);
+            for (int i = 0; i < mrs.Length; i++)
+            {
+                MeshRenderer mr = mrs[i];
+                if (mr == null) continue;
+                Material[] mats = mr.sharedMaterials;
+                if (mats == null) continue;
+                for (int mi = 0; mi < mats.Length; mi++)
+                {
+                    Material mat = mats[mi];
+                    // UBER Core - simple (no normalmap) (e.g. level9 END_Gate Snowground) stripped all FOG_*
+                    // variants in the Unity build, while already compiling to standard-fwd on Vita.
+                    // Restrict strictly to opaque materials so cutout/transparent materials are never altered.
+                    if (IsOpaqueUberSimpleMaterial(mat))
+                    {
+                        mat.shader = stdShader;
+                        swapped++;
+                    }
+                }
+            }
+            return swapped;
+        }
+
+        static void ApplyFpFog(Camera cam, Color fogColor, float fogDensity)
+        {
+            if (!s_FpFogSaved)
+            {
+                s_SavedFogEnabled = RenderSettings.fog;
+                s_SavedFogMode = RenderSettings.fogMode;
+                s_SavedFogColor = RenderSettings.fogColor;
+                s_SavedFogDensity = RenderSettings.fogDensity;
+                s_FpFogSceneHandle = SceneManager.GetActiveScene().handle;
+                s_FpFogSaved = true;
+            }
+            RenderSettings.fog = true;
+            RenderSettings.fogMode = FogMode.ExponentialSquared;
+            RenderSettings.fogColor = fogColor;
+            RenderSettings.fogDensity = fogDensity;
+            Shader.SetGlobalColor("unity_FogColor", fogColor);
+            Shader.SetGlobalVector("unity_FogParams", ComputeUnityFogParams(fogDensity));
+            Shader.DisableKeyword("FOG_LINEAR");
+            Shader.DisableKeyword("FOG_EXP");
+            Shader.EnableKeyword("FOG_EXP2");
+            s_FpFogGlobalsDirty = true;
+            s_FpFogActive = true;
+            s_FpFogActiveCam = cam;
+        }
+
+        static void SyncFogGlobalsToCurrentRenderSettings()
+        {
+            if (!s_FpFogGlobalsDirty) return;
+            Shader.DisableKeyword("FOG_LINEAR");
+            Shader.DisableKeyword("FOG_EXP");
+            Shader.DisableKeyword("FOG_EXP2");
+            if (!RenderSettings.fog)
+            {
+                Shader.SetGlobalVector("unity_FogParams", Vector4.zero);
+                Shader.SetGlobalColor("unity_FogColor", RenderSettings.fogColor);
+                s_FpFogGlobalsDirty = false;
+            }
+            else
+            {
+                FogMode mode = RenderSettings.fogMode;
+                if (mode == FogMode.Linear)
+                    Shader.EnableKeyword("FOG_LINEAR");
+                else if (mode == FogMode.Exponential)
+                    Shader.EnableKeyword("FOG_EXP");
+                else
+                    Shader.EnableKeyword("FOG_EXP2");
+                Shader.SetGlobalColor("unity_FogColor", RenderSettings.fogColor);
+                Shader.SetGlobalVector("unity_FogParams", ComputeUnityFogParamsForRenderSettings());
+                // Keep dirty=true while active fog globals/keywords remain installed so
+                // subsequent scene loads (e.g. FP -> authored fog -> disabled fog) clean up cleanly.
+                s_FpFogGlobalsDirty = true;
+            }
+        }
+
+        static void OnSceneChangedFpFog()
+        {
+            // Radical activates the incoming scene BEFORE delivering sceneLoaded, so RenderSettings.*
+            // already belongs to the newly loaded scene. Never overwrite it with the previous scene's state.
+            s_FpFogCams.Clear();
+            s_FpFogSaved = false;
+            s_FpFogActive = false;
+            s_FpFogActiveCam = null;
+            s_FpFogSceneHandle = int.MinValue;
+            SyncFogGlobalsToCurrentRenderSettings();
+        }
+
+        static void RestoreFpFog()
+        {
+            if (!s_FpFogActive && !s_FpFogSaved && !s_FpFogGlobalsDirty) return;
+            if (s_FpFogSaved && SceneManager.GetActiveScene().handle == s_FpFogSceneHandle)
+            {
+                RenderSettings.fog = s_SavedFogEnabled;
+                RenderSettings.fogMode = s_SavedFogMode;
+                RenderSettings.fogColor = s_SavedFogColor;
+                RenderSettings.fogDensity = s_SavedFogDensity;
+            }
+            s_FpFogSaved = false;
+            s_FpFogActive = false;
+            s_FpFogActiveCam = null;
+            s_FpFogSceneHandle = int.MinValue;
+            SyncFogGlobalsToCurrentRenderSettings();
+        }
+
+        static void SyncFpFog()
+        {
+            if (s_FpFogCams.Count == 0)
+            {
+                if (s_FpFogActive) RestoreFpFog();
+                return;
+            }
+            FpFogEntry active = null;
+            for (int i = 0; i < s_FpFogCams.Count; i++)
+            {
+                FpFogEntry e = s_FpFogCams[i];
+                if (e == null || e.Cam == null) continue;
+                GameObject go = e.Cam.gameObject;
+                if (e.Cam.enabled && go != null && go.activeInHierarchy)
+                {
+                    active = e;
+                    break;
+                }
+            }
+            if (active != null)
+            {
+                if (!s_FpFogActive && RenderSettings.fog) return;
+                if (!s_FpFogActive || s_FpFogActiveCam != active.Cam)
+                    ApplyFpFog(active.Cam, active.FogColor, active.FogDensity);
+            }
+            else if (s_FpFogActive)
+            {
+                RestoreFpFog();
+            }
+        }
+
+        internal static bool IsFpFogActiveForTest { get { return s_FpFogActive; } }
+        internal static int FpFogCamCountForTest { get { return s_FpFogCams.Count; } }
+        internal static void SyncFpFogForTest() { SyncFpFog(); }
+        internal static void OnSceneChangedFpFogForTest() { OnSceneChangedFpFog(); }
+        internal static void ResetFpFogForTest() { RestoreFpFog(); s_FpFogCams.Clear(); }
+        internal static void ResetAirlockSnowForTest() { s_AirlockSnowPs = null; s_AirlockSnowAccum = 0f; }
+
         static FieldInfo FindInstanceField(Type t, string name)
         {
             const BindingFlags instFlags = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.DeclaredOnly;
@@ -4389,6 +4753,12 @@ namespace Signalis
                     HeavyPostFxTypes.Length + 16, StringComparer.Ordinal);
                 for (int i = 0; i < HeavyPostFxTypes.Length; i++)
                     map[HeavyPostFxTypes[i]] = KindHeavyPostFx;
+                map["FogVolumeRenderer"] = KindHeavyFpFog;
+                map["VolumetricFogAndMist.VolumetricFog"] = KindHeavyFpFog;
+                map["VolumetricFogAndMist.VolumetricFogPosT"] = KindHeavyFpFog;
+                map["VolumetricFogAndMist.VolumetricFogPreT"] = KindHeavyFpFog;
+                map["Kino.Fog"] = KindHeavyFpFog;
+                map["EventScreen3DCam"] = KindEventScreen3DCam;
                 map["NonCriticalLight"] = KindNonCriticalLight;
                 map["StylizedWater.StylizedWater"] = KindStylizedWater;
                 map["UnityStandardAssets.ImageEffects.ScreenOverlay"] = KindScreenOverlay;
@@ -4447,12 +4817,17 @@ namespace Signalis
             MonoBehaviour[] monoBehaviours = null;
             System.Collections.Generic.List<MonoBehaviour> ikSolvers = null;
             System.Collections.Generic.List<MonoBehaviour> flickerSources = null;
+            System.Collections.Generic.HashSet<GameObject> screenOverlayGos = null;
+            System.Collections.Generic.HashSet<GameObject> fp3DCamGos = null;
+            System.Collections.Generic.HashSet<GameObject> disabledFpFogGos = null;
             int disabledCount = 0;
             int nclCount = 0;
             int waterCount = 0;
             int overlayIdleCount = 0;
             int bakedDecalCount = 0;
             int tunedCount = 0;
+            int fpFogCamsRegistered = 0;
+            int fpFogMatsUpgraded = 0;
             try
             {
                 // Include inactive room chunks and cutscenes; all target scripts derive from MonoBehaviour.
@@ -4483,6 +4858,23 @@ namespace Signalis
                             }
                             break;
 
+                        case KindHeavyFpFog:
+                            if (b.enabled)
+                            {
+                                if (disabledFpFogGos == null)
+                                    disabledFpFogGos = new System.Collections.Generic.HashSet<GameObject>();
+                                disabledFpFogGos.Add(go);
+                                b.enabled = false;
+                                disabledCount++;
+                            }
+                            break;
+
+                        case KindEventScreen3DCam:
+                            if (fp3DCamGos == null)
+                                fp3DCamGos = new System.Collections.Generic.HashSet<GameObject>();
+                            fp3DCamGos.Add(go);
+                            break;
+
                         case KindLightFlicker:
                             if (b.enabled)
                             {
@@ -4511,6 +4903,9 @@ namespace Signalis
                             break;
 
                         case KindScreenOverlay:
+                            if (screenOverlayGos == null)
+                                screenOverlayGos = new System.Collections.Generic.HashSet<GameObject>();
+                            screenOverlayGos.Add(go);
                             // The monitor owns Inventory Camera fade transitions.
                             // NewMainMenu.Start writes EyeFader.so.intensity directly after scene load.
                             if (go.name == "Inventory Camera") break;
@@ -4674,11 +5069,41 @@ namespace Signalis
                         c.depthTextureMode = DepthTextureMode.None;
                         depthCleared++;
                     }
-                    if (c.cullingMask == 0 && c.enabled)
+                    bool hasOverlay = screenOverlayGos != null && screenOverlayGos.Contains(cGo);
+                    if (ShouldDisableEmptyCamera(c.cullingMask, c.enabled, hasOverlay))
                     {
                         c.enabled = false;
                         camsDisabled++;
                         continue;
+                    }
+                    if (ReadEnvInt("RADICAL_GAME_VITA_FP_FOG", 1) != 0 &&
+                        !RenderSettings.fog &&
+                        c.name != "Main Camera" &&
+                        fp3DCamGos != null && fp3DCamGos.Contains(cGo) &&
+                        disabledFpFogGos != null && disabledFpFogGos.Contains(cGo))
+                    {
+                        string rootName = FindEventSubtreeName(c.transform);
+                        Color fpColor;
+                        float fpDensity;
+                        if (TrySelectFpFogConfig(sceneName, rootName, c.orthographic, c.backgroundColor,
+                                                 out fpColor, out fpDensity))
+                        {
+                            bool dup = false;
+                            for (int fi = 0; fi < s_FpFogCams.Count; fi++)
+                            {
+                                if (s_FpFogCams[fi].Cam == c) { dup = true; break; }
+                            }
+                            if (!dup)
+                            {
+                                var entry = new FpFogEntry();
+                                entry.Cam = c;
+                                entry.FogColor = fpColor;
+                                entry.FogDensity = fpDensity;
+                                s_FpFogCams.Add(entry);
+                                fpFogCamsRegistered++;
+                                fpFogMatsUpgraded += UpgradeOutdoorFpFogMaterials(FindEventSubtreeRoot(c.transform));
+                            }
+                        }
                     }
                     string cname = c.name;
                     Transform ctr = c.transform;
@@ -4892,15 +5317,19 @@ namespace Signalis
                     int maxP = main.maxParticles;
                     var coll = ps.collision;
                     bool disableColl = coll.enabled && maxP >= 100;
-                    if (maxP <= 250 && !disableColl) continue;
+                    int capped = ComputeVitaParticleCap(ps.name, maxP);
+                    if (capped == maxP && !disableColl) continue;
                     GameObject psGo;
                     if (!TryGetSceneGameObject(ps, out psGo)) continue;
-                    if (maxP > 250)
+                    if (capped < maxP)
                     {
-                        int capped = maxP / 5;
-                        if (capped < 64) capped = 64;
-                        if (capped > 250) capped = 250;
                         main.maxParticles = capped;
+                        var emission = ps.emission;
+                        float rate = EstimateCurveUpperBound(emission.rateOverTime);
+                        float life = EstimateCurveUpperBound(main.startLifetime);
+                        float scaledRate = ComputeScaledEmissionRate(capped, rate, life);
+                        if (scaledRate < rate)
+                            emission.rateOverTimeMultiplier = scaledRate;
                     }
                     if (disableColl) coll.enabled = false;
                 }
@@ -4954,10 +5383,13 @@ namespace Signalis
             }
             catch (Exception e) { WarnScenePhase("enemy masks", e); }
 
+            try { if (fpFogCamsRegistered > 0) SyncFpFog(); }
+            catch (Exception e) { WarnScenePhase("fp fog", e); }
+
             if (disabledCount > 0 || nclCount > 0 || waterCount > 0 || overlayIdleCount > 0 ||
                 bakedDecalCount > 0 || tunedCount > 0 || depthCleared > 0 || camsTightened > 0 ||
                 camsDisabled > 0 || pointShadowsOff > 0 || rtsTrimmed > 0 || enemyIkOff > 0 ||
-                masksOff > 0 || flickerRegistered > 0)
+                masksOff > 0 || flickerRegistered > 0 || fpFogCamsRegistered > 0)
             {
                 Debug.Log("SIGNALIS_VITA [" + (sceneName ?? "") + "]: disabled " + disabledCount +
                           " heavy FX, " + overlayIdleCount + " idle ScreenOverlay(s), " +
@@ -4966,7 +5398,8 @@ namespace Signalis
                           camsTightened + " disabled=" + camsDisabled + " depthCleared=" + depthCleared +
                           " ptShadowsOff=" + pointShadowsOff + " enemyIkOff=" + enemyIkOff +
                           " masksOff=" + masksOff + " rtsTrim=" + rtsTrimmed +
-                          " flickerLamps=" + flickerRegistered);
+                          " flickerLamps=" + flickerRegistered +
+                          " fpFogCams=" + fpFogCamsRegistered + " fpFogMats=" + fpFogMatsUpgraded);
             }
         }
 

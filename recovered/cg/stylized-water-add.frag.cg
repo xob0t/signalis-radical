@@ -3,7 +3,7 @@
 // attenuation with zero _MainTex dependency (StylizedWater/Desktop exposes no _MainTex sampler).
 // StylizedWater/Desktop exposes HAS_unity_FogParams only on the fragment stage, so fog is
 // evaluated here from vertex clip depth (wpos.w) when HAS_unity_FogParams is defined.
-#ifdef SPOT
+#if defined(SPOT) || defined(DIRECTIONAL_COOKIE)
 uniform sampler2D _LightTexture0;
 #endif
 #ifdef HAS__WaterColor
@@ -40,6 +40,8 @@ half4 main(float2 uv0 : TEXCOORD0,
     float safe_w = (cookie_proj.w > 0.0) ? cookie_proj.w : 1.0;
     float3 safe_cookie_proj = float3(cookie_proj.xy, safe_w);
     half cookie = (half)tex2Dproj(_LightTexture0, safe_cookie_proj).a;
+#elif defined(DIRECTIONAL_COOKIE)
+    half cookie = (half)tex2D(_LightTexture0, lcoord.xy).a;
 #endif
     // Keep lvec length squared in FP32 so long-range lights (>= 256) never overflow FP16.
     float3 ldir = lvec * rsqrt(max(dot(lvec, lvec), 1e-12));
@@ -55,6 +57,8 @@ half4 main(float2 uv0 : TEXCOORD0,
     float edge = max(abs(lcoord.x), abs(lcoord.y));
     atten *= (edge <= 0.5 * lcoord.w) ? in_w : half(0.0);
 #endif
+#elif defined(DIRECTIONAL_COOKIE)
+    atten = cookie;
 #endif
 
     half fog = wnormal.w;

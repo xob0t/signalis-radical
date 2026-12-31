@@ -1,0 +1,16 @@
+// Cleanroom Sprite Color Blend PinLight pass 1 FP16 fragment program for PS Vita GXM (no GrabPass).
+// Computes a non-obscuring bright highlight lift max(0, 2*rgb - 1) * alpha * _Strength for
+// screen blending (One:OneMinusSrcColor), matching snow_gradient tinting without covering subjects.
+uniform sampler2D _MainTex;
+#ifdef HAS__Strength
+uniform float _Strength;
+#else
+#define _Strength 1.0
+#endif
+
+half4 main(half4 color : COLOR0, float2 uv : TEXCOORD0) : COLOR {
+    half4 c = (half4)tex2D(_MainTex, uv) * color;
+    half3 bright = max(half3(0.0, 0.0, 0.0), c.rgb * half(2.0) - half3(1.0, 1.0, 1.0));
+    half weight = saturate(c.a * saturate((half)_Strength) * half(0.35));
+    return half4(bright * weight, weight);
+}

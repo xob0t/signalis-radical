@@ -1,0 +1,99 @@
+// Cleanroom Toon/Cutoff ForwardAdd FP16 fragment program for PS Vita GXM.
+// Matches Toon/Cutoff Pass 1 DXBC: wrapped NdotL toon ramp, _ShadowColor.a weighting,
+// 0.20 direct-light scale, unconditional _Cutoff clip (with cookie sampled before clip),
+// analytic point/spot/directional-cookie attenuation, and vertex/fragment fog.
+#if defined(SPOT) || defined(DIRECTIONAL_COOKIE)
+uniform sampler2D _LightTexture0;
+#endif
+uniform sampler2D _MainTex;
+#ifdef HAS__Color
+uniform float4 _Color;
+#else
+#define _Color float4(1.0, 1.0, 1.0, 1.0)
+#endif
+#ifdef HAS__Cutoff
+uniform float _Cutoff;
+#endif
+#ifdef HAS__ShadowThreshold
+uniform float _ShadowThreshold;
+#else
+#define _ShadowThreshold 0.5
+#endif
+#ifdef HAS__ShadowSharpness
+uniform float _ShadowSharpness;
+#else
+#define _ShadowSharpness 20.0
+#endif
+#ifdef HAS__ShadowColor
+uniform float4 _ShadowColor;
+#else
+#define _ShadowColor float4(0.35, 0.35, 0.4, 1.0)
+#endif
+#ifdef HAS__LightColor0
+uniform float4 _LightColor0;
+#else
+#define _LightColor0 float4(0.0, 0.0, 0.0, 1.0)
+#endif
+#if (defined(FOG_LINEAR) || defined(FOG_EXP) || defined(FOG_EXP2)) && defined(HAS_unity_FogParams)
+uniform float4 unity_FogParams;
+#endif
+
+half4 main(float2 uv0 : TEXCOORD0,
+#ifdef SPOT
+           float4 cookie_proj : TEXCOORD1,
+#endif
+           half4 wnormal : TEXCOORD2,
+           float4 wpos : TEXCOORD3,
+           float4 lcoord : TEXCOORD4,
+           float3 lvec : TEXCOORD5) : COLOR {
+    half4 tex = (half4)tex2D(_MainTex, uv0) * (half4)_Color;
+#ifdef SPOT
+    // Sample spot cookie before clip(); substitute a safe denominator only for non-positive w.
+    float safe_w = (cookie_proj.w > 0.0) ? cookie_proj.w : 1.0;
+    float3 safe_cookie_proj = float3(cookie_proj.xy, safe_w);
+    half cookie = (half)tex2Dproj(_LightTexture0, safe_cookie_proj).a;
+#elif defined(DIRECTIONAL_COOKIE)
+    half cookie = (half)tex2D(_LightTexture0, lcoord.xy).a;
+#endif
+#ifdef HAS__Cutoff
+    clip(tex.a - (half)_Cutoff);
+#elif defined(_ALPHATEST_ON)
+    clip(tex.a - half(0.5));
+#endif
+
+    // Keep lvec normalization in FP32 so long-range lights never overflow FP16.
+    float3 ldir = lvec * rsqrt(max(dot(lvec, lvec), 1e-12));
+    half ndl = dot(wnormal.xyz, (half3)ldir) * half(0.5) + half(0.5);
+    half sharp = max((half)_ShadowSharpness, half(0.0));
+    half d = min(ndl, (half)_ShadowThreshold) - (half)_ShadowThreshold;
+    half s = max(d * sharp, half(-1.0));
+    half w = abs(s) * (half)_ShadowColor.a;
+    half3 shaded = lerp(half3(1.0, 1.0, 1.0), (half3)_ShadowColor.rgb, w);
+
+    half atten = half(1.0);
+#if defined(SPOT) || defined(POINT) || defined(POINT_COOKIE)
+    half d2 = (half)min(dot(lcoord.xyz, lcoord.xyz), 1.0);
+    half fade = saturate((half(1.0) - d2) * half(2.7777778));
+    atten = (half(1.0) / (half(1.0) + half(25.0) * d2)) * fade;
+#ifdef SPOT
+    half in_w = (lcoord.w > 0.0) ? cookie : half(0.0);
+    float edge = max(abs(lcoord.x), abs(lcoord.y));
+    atten *= (edge <= 0.5 * lcoord.w) ? in_w : half(0.0);
+#endif
+#elif defined(DIRECTIONAL_COOKIE)
+    atten = cookie;
+#endif
+
+    half fog = wnormal.w;
+#if defined(FOG_LINEAR) && defined(HAS_unity_FogParams)
+    fog = (half)saturate(wpos.w * unity_FogParams.z + unity_FogParams.w);
+#elif defined(FOG_EXP) && defined(HAS_unity_FogParams)
+    fog = (half)saturate(exp2(-max(0.0, wpos.w * unity_FogParams.y)));
+#elif defined(FOG_EXP2) && defined(HAS_unity_FogParams)
+    float fz = max(0.0, wpos.w * unity_FogParams.x);
+    fog = (half)saturate(exp2(-(fz * fz)));
+#endif
+
+    half3 col = tex.rgb * ((half3)_LightColor0.rgb * shaded * (atten * fog * half(0.20)));
+    return half4(col, half(0.0));
+}

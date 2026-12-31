@@ -1,0 +1,38 @@
+// Cleanroom Sprite Color Shift Radial pass 0 FP16 fragment program for PS Vita GXM.
+// Matches radial chromatic-aberration RGB shift driven by _Strength, _NoiseAmount, _NoiseSpeed, _Time.
+uniform sampler2D _MainTex;
+#ifdef HAS__Strength
+uniform float _Strength;
+#else
+#define _Strength 0.02
+#endif
+#ifdef HAS__NoiseAmount
+uniform float _NoiseAmount;
+#else
+#define _NoiseAmount 0.0
+#endif
+#ifdef HAS__NoiseSpeed
+uniform float _NoiseSpeed;
+#else
+#define _NoiseSpeed 0.0
+#endif
+#ifdef HAS__Time
+uniform float4 _Time;
+#else
+#define _Time float4(0.0, 0.0, 0.0, 0.0)
+#endif
+
+half4 main(half4 color : COLOR0, float2 uv : TEXCOORD0) : COLOR {
+    float hash = frac(sin(_NoiseSpeed * _Time.w) * 43758.546875);
+    float amount = _Strength + _NoiseAmount * hash;
+    float2 offset = (uv - float2(0.5, 0.5)) * amount;
+    half4 sr = (half4)tex2D(_MainTex, uv - offset);
+    half4 sg = (half4)tex2D(_MainTex, uv);
+    half4 sb = (half4)tex2D(_MainTex, uv + offset);
+    half ra = sr.a * color.r;
+    half ga = sg.a * color.g;
+    half ba = sb.a * color.b;
+    half alpha = saturate((ra + ga + ba) * half(0.333));
+    half3 rgb = half3(sr.r * color.r * ra, sg.g * color.g * ga, sb.b * color.b * ba) * alpha;
+    return half4(rgb, alpha);
+}

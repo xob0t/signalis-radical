@@ -1,0 +1,15 @@
+// Cleanroom Particles/Priority Alpha Blended pass 0 FP16 fragment program for PS Vita GXM.
+// Matches Unity's Particles/Alpha Blended DXBC: 2.0 * _TintColor * vcolor * tex2D(_MainTex, uv).
+uniform sampler2D _MainTex;
+#ifdef HAS__TintColor
+uniform float4 _TintColor;
+#else
+#define _TintColor float4(0.5, 0.5, 0.5, 0.5)
+#endif
+
+half4 main(half4 color : COLOR0, float2 uv : TEXCOORD0) : COLOR {
+    half4 tex = (half4)tex2D(_MainTex, uv);
+    half4 c = half(2.0) * (half4)_TintColor * color * tex;
+    c.a = saturate(c.a);
+    return c;
+}

@@ -67,6 +67,12 @@
       ]
     },
     {
+      "name": "UnityEngine.ParticleSystemModule",
+      "passes": [
+        "UnityApiRestore"
+      ]
+    },
+    {
       "name": "FmodCompat",
       "replacement": {
         "sources": [

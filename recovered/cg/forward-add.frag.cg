@@ -1,7 +1,7 @@
 // Cleanroom ForwardAdd FP16 fragment program for PS Vita GXM.
 // Modulates by material albedo and uses exact analytic Unity point/spot attenuation from vertex-hoisted
 // unity_WorldToLight coordinates (zero dependent attenuation-LUT texture reads on SGX543).
-#ifdef SPOT
+#if defined(SPOT) || defined(DIRECTIONAL_COOKIE)
 uniform sampler2D _LightTexture0;
 #endif
 // Triplanar diffuse inputs must agree between ForwardBase and ForwardAdd.
@@ -139,6 +139,9 @@ uniform float4 _LightColor0;
 #else
 #define _LightColor0 float4(0.0, 0.0, 0.0, 1.0)
 #endif
+#if (defined(FOG_LINEAR) || defined(FOG_EXP) || defined(FOG_EXP2)) && defined(HAS_unity_FogParams)
+uniform float4 unity_FogParams;
+#endif
 
 half4 main(float2 uv0 : TEXCOORD0,
 #ifdef SPOT
@@ -172,6 +175,8 @@ half4 main(float2 uv0 : TEXCOORD0,
     float safe_w = (cookie_proj.w > 0.0) ? cookie_proj.w : 1.0;
     float3 safe_cookie_proj = float3(cookie_proj.xy, safe_w);
     half cookie = (half)tex2Dproj(_LightTexture0, safe_cookie_proj).a;
+#elif defined(DIRECTIONAL_COOKIE)
+    half cookie = (half)tex2D(_LightTexture0, lcoord.xy).a;
 #endif
 #ifdef _ALPHATEST_ON
     clip(alpha - (half)_Cutoff);
@@ -205,6 +210,8 @@ half4 main(float2 uv0 : TEXCOORD0,
     float edge = max(abs(lcoord.x), abs(lcoord.y));
     atten *= (edge <= 0.5 * lcoord.w) ? in_w : half(0.0);
 #endif
+#elif defined(DIRECTIONAL_COOKIE)
+    atten = cookie;
 #endif
 #if defined(HAS__Metallic) && !defined(WALL_FLOOR_TRI) && !defined(EXC_TRIPLANAR)
     tex.rgb *= half(1.0) - saturate((half)_Metallic) * half(0.7);
@@ -217,9 +224,18 @@ half4 main(float2 uv0 : TEXCOORD0,
 #elif !defined(EXC_TRIPLANAR) && !defined(WALL_FLOOR_TRI)
     tex.rgb *= color.rgb;
 #endif
-    // Always apply vertex fog factor (wnormal.w is 1.0 when fog is inactive); vertex and
-    // fragment reflection of HAS_unity_FogParams are independent across compiled variants.
-    half3 col = tex.rgb * ((half3)_LightColor0.rgb * (ndl * atten * wnormal.w));
+    // Use vertex fog factor (wnormal.w) by default, and also evaluate fragment fog when
+    // HAS_unity_FogParams is reflected only on the fragment stage (e.g. Standard ForwardAdd).
+    half fog = wnormal.w;
+#if defined(FOG_LINEAR) && defined(HAS_unity_FogParams)
+    fog = (half)saturate(wpos.w * unity_FogParams.z + unity_FogParams.w);
+#elif defined(FOG_EXP) && defined(HAS_unity_FogParams)
+    fog = (half)saturate(exp2(-max(0.0, wpos.w * unity_FogParams.y)));
+#elif defined(FOG_EXP2) && defined(HAS_unity_FogParams)
+    float fz = max(0.0, wpos.w * unity_FogParams.x);
+    fog = (half)saturate(exp2(-(fz * fz)));
+#endif
+    half3 col = tex.rgb * ((half3)_LightColor0.rgb * (ndl * atten * fog));
     // Fade materials use SrcAlpha, One. Let blending apply opacity once.
 #ifdef _ALPHABLEND_ON
     return half4(col, alpha);

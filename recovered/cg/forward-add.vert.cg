@@ -38,7 +38,7 @@ uniform float4 _DetailTex_ST;
 #endif
 // Standard reflects the light position on VS only, other families on PS.
 uniform float4 _WorldSpaceLightPos0;
-#if defined(SPOT) || defined(POINT) || defined(POINT_COOKIE)
+#if defined(SPOT) || defined(POINT) || defined(POINT_COOKIE) || defined(DIRECTIONAL_COOKIE)
 uniform float4 unity_WorldToLight[4];
 #endif
 #if defined(HAS__BreathingSpeed) && defined(HAS__BreatingIntensity)
@@ -183,15 +183,15 @@ void main(float3 position : POSITION, float3 normal : NORMAL, float4 color : COL
 
     float fog = 1.0;
 #if defined(FOG_LINEAR) && defined(HAS_unity_FogParams)
-    fog = saturate(c.z * u_PerCamera.unity_FogParams.z + u_PerCamera.unity_FogParams.w);
+    fog = saturate(c.w * u_PerCamera.unity_FogParams.z + u_PerCamera.unity_FogParams.w);
 #elif defined(FOG_EXP) && defined(HAS_unity_FogParams)
-    fog = saturate(exp2(-max(0.0, c.z * u_PerCamera.unity_FogParams.y)));
+    fog = saturate(exp2(-max(0.0, c.w * u_PerCamera.unity_FogParams.y)));
 #elif defined(FOG_EXP2) && defined(HAS_unity_FogParams)
-    float fz = max(0.0, c.z * u_PerCamera.unity_FogParams.x);
+    float fz = max(0.0, c.w * u_PerCamera.unity_FogParams.x);
     fog = saturate(exp2(-(fz * fz)));
 #endif
 
-#if defined(SPOT) || defined(POINT) || defined(POINT_COOKIE)
+#if defined(SPOT) || defined(POINT) || defined(POINT_COOKIE) || defined(DIRECTIONAL_COOKIE)
     float4 lc = unity_WorldToLight[0] * w.x;
     lc = unity_WorldToLight[1] * w.y + lc;
     lc = unity_WorldToLight[2] * w.z + lc;
@@ -205,7 +205,7 @@ void main(float3 position : POSITION, float3 normal : NORMAL, float4 color : COL
 #endif
 
     o_wnormal = float4(wn, fog);
-    o_wpos = float4(w.xyz, c.z);
+    o_wpos = float4(w.xyz, c.w);
     o_light = _WorldSpaceLightPos0.xyz - w.xyz * _WorldSpaceLightPos0.w;
     o_color = color;
 }
