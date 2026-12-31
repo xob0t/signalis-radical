@@ -124,6 +124,7 @@ namespace UnityEngine
         public static float fogDensity = 0.01f;
         public static float fogStartDistance;
         public static float fogEndDistance = 300f;
+        public static Color ambientLight = new Color(0.212f, 0.227f, 0.259f, 1f);
     }
 
     public static class Mathf
@@ -156,6 +157,7 @@ namespace UnityEngine
         public float x, y, z, w;
         public Quaternion(float x, float y, float z, float w) { this.x = x; this.y = y; this.z = z; this.w = w; }
         public static Quaternion identity { get { return new Quaternion(0f, 0f, 0f, 1f); } }
+        public static Quaternion Euler(float x, float y, float z) { return new Quaternion(x, y, z, 1f); }
         public static Quaternion operator *(Quaternion a, Quaternion b)
         {
             return new Quaternion(
@@ -184,6 +186,23 @@ namespace UnityEngine
         public override bool Equals(object o) { return ReferenceEquals(this, o); }
         public override int GetHashCode() { return base.GetHashCode(); }
         public static void DontDestroyOnLoad(Object obj) { }
+        public static Object Instantiate(Object original, Transform parent, bool worldPositionStays)
+        {
+            GameObject src = original as GameObject;
+            if (src == null) return null;
+            var clone = new GameObject(src.name + "(Clone)") { scene = src.scene };
+            var srcPs = src.GetComponent<ParticleSystem>();
+            if (srcPs != null)
+            {
+                var ps = clone.AddComponent<ParticleSystem>();
+                ps.stubMaxParticles = srcPs.stubMaxParticles;
+                ps.stubRateOverTime = srcPs.stubRateOverTime;
+                ps.stubRateOverTimeMultiplier = srcPs.stubRateOverTimeMultiplier;
+                ps.stubStartLifetime = srcPs.stubStartLifetime;
+            }
+            if (parent != null) clone.transform.SetParent(parent, worldPositionStays);
+            return clone;
+        }
         public static Object lastDestroyed;
         public int destroyRequests;
         public static void Destroy(Object obj)
