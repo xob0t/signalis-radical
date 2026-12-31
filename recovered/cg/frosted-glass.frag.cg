@@ -13,13 +13,14 @@ uniform float4 _Color;
 
 half4 main(half4 color : COLOR0, float2 uv : TEXCOORD0) : COLOR {
     half4 frost = (half4)tex2D(_FrostTex, uv);
-    // Modulate translucency by _FrostIntensity, alpha, and frost luminance so RGB24 dirt maps
-    // (frost.a == 1.0 everywhere, e.g. glass_dirt 1 on PEN_Airlock) stay translucent (~0.24..0.44)
-    // instead of turning into an opaque slab blocking objects behind the glass.
+    // On PC, Effects/FrostedGlass uses _FrostTex only to modulate GrabPass blur
+    // strength rather than painting bright white cloud marbling onto the pane.
+    // Approximate that on Vita as a smooth, low-contrast foggy condensation haze
+    // so dark airlock panes stay smoky/misty while objects behind remain softly visible.
     half intensity = saturate((half)_FrostIntensity);
     half luma = dot(frost.rgb, half3(0.299, 0.587, 0.114));
-    half pattern = frost.a * lerp(half(0.45), half(1.0), luma);
-    half alpha = saturate(half(0.14) + intensity * pattern * half(0.30));
-    half3 rgb = lerp(half3(0.75, 0.82, 0.88), frost.rgb, half(0.5)) * (half3)_Color.rgb * color.rgb;
+    half grain = lerp(half(0.90), half(1.0), luma);
+    half alpha = saturate(half(0.08) + intensity * frost.a * grain * half(0.22));
+    half3 rgb = half3(0.22, 0.25, 0.29) * grain * (half3)_Color.rgb * color.rgb;
     return half4(rgb, alpha * color.a);
 }

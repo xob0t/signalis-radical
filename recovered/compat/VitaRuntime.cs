@@ -171,12 +171,16 @@ namespace Signalis
             public Camera Cam;
             public Color FogColor;
             public float FogDensity;
+            public bool SyncCameraBackground;
         }
 
         static readonly System.Collections.Generic.List<FpFogEntry> s_FpFogCams =
             new System.Collections.Generic.List<FpFogEntry>();
         static bool s_FpFogActive;
         static Camera s_FpFogActiveCam;
+        static bool s_FpFogBgSaved;
+        static Camera s_FpFogBgCam;
+        static Color s_SavedCamBgColor;
         static bool s_FpFogSaved;
         static bool s_FpFogGlobalsDirty;
         static int s_FpFogSceneHandle = int.MinValue;
@@ -4453,15 +4457,22 @@ namespace Signalis
             bool knownOutdoor = rootName == "END_Gate" || rootName == "ROT_RadioStation" ||
                                 rootName == "EXC_Gestade";
             if (!knownOutdoor && lumaSum <= 0.05f) return false;
+            if (rootName == "END_Gate")
+            {
+                // Match PC FogVolume whiteout: pale icy-blue sky haze + near-zero visibility
+                // (~96% fogged at the ~73u Gate silhouette so only ghostly shapes emerge).
+                fogColor = new Color(0.75f, 0.83f, 0.89f, 1f);
+                fogDensity = 0.025f;
+                return true;
+            }
             if (lumaSum <= 0.05f)
             {
-                if (sceneName == "PEN_Hole") fogColor = new Color(0.592f, 0.698f, 0.816f, 1f);
+                if (sceneName == "PEN_Hole") fogColor = new Color(0.75f, 0.83f, 0.89f, 1f);
                 else if (rootName == "EXC_Gestade") fogColor = new Color(0.194f, 0.206f, 0.213f, 1f);
                 else fogColor = new Color(0.25f, 0.28f, 0.30f, 1f);
             }
             fogColor.a = 1f;
-            if (rootName == "END_Gate") fogDensity = 0.011f;
-            else if (rootName == "ROT_RadioStation") fogDensity = 0.0085f;
+            if (rootName == "ROT_RadioStation") fogDensity = 0.011f;
             else if (rootName == "EXC_Gestade") fogDensity = 0.0075f;
             else fogDensity = 0.009f;
             return true;
@@ -4551,7 +4562,15 @@ namespace Signalis
             return swapped;
         }
 
-        static void ApplyFpFog(Camera cam, Color fogColor, float fogDensity)
+        static void RestoreFpFogCameraBackground()
+        {
+            if (s_FpFogBgSaved && s_FpFogBgCam != null)
+                s_FpFogBgCam.backgroundColor = s_SavedCamBgColor;
+            s_FpFogBgSaved = false;
+            s_FpFogBgCam = null;
+        }
+
+        static void ApplyFpFog(Camera cam, Color fogColor, float fogDensity, bool syncCamBg)
         {
             if (!s_FpFogSaved)
             {
@@ -4561,6 +4580,22 @@ namespace Signalis
                 s_SavedFogDensity = RenderSettings.fogDensity;
                 s_FpFogSceneHandle = SceneManager.GetActiveScene().handle;
                 s_FpFogSaved = true;
+            }
+            if (s_FpFogBgSaved && s_FpFogBgCam != cam)
+                RestoreFpFogCameraBackground();
+            if (syncCamBg && cam != null)
+            {
+                if (!s_FpFogBgSaved)
+                {
+                    s_SavedCamBgColor = cam.backgroundColor;
+                    s_FpFogBgCam = cam;
+                    s_FpFogBgSaved = true;
+                }
+                cam.backgroundColor = fogColor;
+            }
+            else if (s_FpFogBgSaved)
+            {
+                RestoreFpFogCameraBackground();
             }
             RenderSettings.fog = true;
             RenderSettings.fogMode = FogMode.ExponentialSquared;
@@ -4609,6 +4644,7 @@ namespace Signalis
         {
             // Radical activates the incoming scene BEFORE delivering sceneLoaded, so RenderSettings.*
             // already belongs to the newly loaded scene. Never overwrite it with the previous scene's state.
+            RestoreFpFogCameraBackground();
             s_FpFogCams.Clear();
             s_FpFogSaved = false;
             s_FpFogActive = false;
@@ -4619,7 +4655,8 @@ namespace Signalis
 
         static void RestoreFpFog()
         {
-            if (!s_FpFogActive && !s_FpFogSaved && !s_FpFogGlobalsDirty) return;
+            if (!s_FpFogActive && !s_FpFogSaved && !s_FpFogGlobalsDirty && !s_FpFogBgSaved) return;
+            RestoreFpFogCameraBackground();
             if (s_FpFogSaved && SceneManager.GetActiveScene().handle == s_FpFogSceneHandle)
             {
                 RenderSettings.fog = s_SavedFogEnabled;
@@ -4657,7 +4694,7 @@ namespace Signalis
             {
                 if (!s_FpFogActive && RenderSettings.fog) return;
                 if (!s_FpFogActive || s_FpFogActiveCam != active.Cam)
-                    ApplyFpFog(active.Cam, active.FogColor, active.FogDensity);
+                    ApplyFpFog(active.Cam, active.FogColor, active.FogDensity, active.SyncCameraBackground);
             }
             else if (s_FpFogActive)
             {
@@ -5099,6 +5136,7 @@ namespace Signalis
                                 entry.Cam = c;
                                 entry.FogColor = fpColor;
                                 entry.FogDensity = fpDensity;
+                                entry.SyncCameraBackground = (rootName == "END_Gate");
                                 s_FpFogCams.Add(entry);
                                 fpFogCamsRegistered++;
                                 fpFogMatsUpgraded += UpgradeOutdoorFpFogMaterials(FindEventSubtreeRoot(c.transform));
