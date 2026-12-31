@@ -82,7 +82,58 @@ static class UnityApiRestore
         //    in BOS_Adler Falke Arena and other spinning props; previously threw NotSupportedException every frame).
         n += RepairTransformRotate(mod, log, errors);
 
+        // 5. RenderSettings.ambientLight setter (used by VitaRuntime END_Gate blizzard snow lighting;
+        //    Radical's runtime/bindings/light.cpp already implements set_ambientLight_Injected).
+        n += RestoreRenderSettingsAmbientLightSetter(mod, errors);
+
         if (n > 0) log.Add(Tag + " restored " + n + " stripped UnityEngine.CoreModule member(s)");
+        return n;
+    }
+
+    static int RestoreRenderSettingsAmbientLightSetter(ModuleDefinition mod, List<string> errors)
+    {
+        TypeDefinition rs = mod.GetType("UnityEngine.RenderSettings");
+        TypeDefinition color = mod.GetType("UnityEngine.Color");
+        if (rs == null || color == null) return 0;
+
+        int n = 0;
+        var byRefColor = new ByReferenceType(color);
+        MethodDefinition injected = rs.Methods.FirstOrDefault(
+            m => m.Name == "set_ambientLight_Injected" && m.IsStatic && m.Parameters.Count == 1);
+        if (injected == null)
+        {
+            injected = MakeInternalCall(
+                "set_ambientLight_Injected",
+                MethodAttributes.Private | MethodAttributes.Static | MethodAttributes.HideBySig,
+                mod.TypeSystem.Void);
+            injected.Parameters.Add(new ParameterDefinition("value", ParameterAttributes.None, byRefColor));
+            rs.Methods.Add(injected);
+            n++;
+        }
+
+        MethodDefinition setter = rs.Methods.FirstOrDefault(
+            m => m.Name == "set_ambientLight" && m.IsStatic && m.Parameters.Count == 1);
+        if (setter == null)
+        {
+            setter = new MethodDefinition(
+                "set_ambientLight",
+                MethodAttributes.Public | MethodAttributes.Static | MethodAttributes.HideBySig | MethodAttributes.SpecialName,
+                mod.TypeSystem.Void);
+            var valParam = new ParameterDefinition("value", ParameterAttributes.None, color);
+            setter.Parameters.Add(valParam);
+            setter.Body = new MethodBody(setter) { InitLocals = true };
+            ILProcessor il = setter.Body.GetILProcessor();
+            il.Emit(OpCodes.Ldarga_S, valParam);
+            il.Emit(OpCodes.Call, injected);
+            il.Emit(OpCodes.Ret);
+            rs.Methods.Add(setter);
+            n++;
+        }
+
+        PropertyDefinition prop = rs.Properties.FirstOrDefault(p => p.Name == "ambientLight");
+        if (prop != null && prop.SetMethod == null)
+            prop.SetMethod = setter;
+
         return n;
     }
 

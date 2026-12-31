@@ -172,15 +172,22 @@ namespace Signalis
             public Color FogColor;
             public float FogDensity;
             public bool SyncCameraBackground;
+            public bool OverrideAmbient;
+            public Color AmbientColor;
+            public GameObject BlizzardSnowGo;
+            public GameObject BlizzardMistGo;
         }
 
         static readonly System.Collections.Generic.List<FpFogEntry> s_FpFogCams =
             new System.Collections.Generic.List<FpFogEntry>();
         static bool s_FpFogActive;
+        static FpFogEntry s_FpFogActiveEntry;
         static Camera s_FpFogActiveCam;
         static bool s_FpFogBgSaved;
         static Camera s_FpFogBgCam;
         static Color s_SavedCamBgColor;
+        static bool s_FpFogAmbientSaved;
+        static Color s_SavedAmbientLight;
         static bool s_FpFogSaved;
         static bool s_FpFogGlobalsDirty;
         static int s_FpFogSceneHandle = int.MinValue;
@@ -2952,6 +2959,7 @@ namespace Signalis
                 drv.TargetRoom = drv.TargetRoom.Replace('_', ' ');
             drv.TargetPos = Environment.GetEnvironmentVariable("RADICAL_GAME_BENCH_POS")
                 ?? Environment.GetEnvironmentVariable("SIGNALIS_BENCH_POS");
+            drv.TargetDisable = Environment.GetEnvironmentVariable("RADICAL_GAME_BENCH_DISABLE");
             drv.TargetEnable = Environment.GetEnvironmentVariable("RADICAL_GAME_BENCH_ENABLE");
             drv.TargetMenu = Environment.GetEnvironmentVariable("RADICAL_GAME_BENCH_MENU");
         }
@@ -2961,6 +2969,7 @@ namespace Signalis
             public string TargetScene;
             public string TargetRoom;
             public string TargetPos;
+            public string TargetDisable;
             public string TargetEnable;
             public string TargetMenu;
             bool _loaded;
@@ -3321,6 +3330,29 @@ namespace Signalis
                         if (roomGo != null)
                             Debug.Log("SIGNALIS_BENCH: activated room '" + roomGo.name + "' (RoomComp=" + (room != null) + ") at (" +
                                       target.x.ToString("F1") + "," + target.y.ToString("F1") + "," + target.z.ToString("F1") + ")");
+                    }
+
+                    if (!string.IsNullOrEmpty(TargetDisable))
+                    {
+                        string[] names = TargetDisable.Split(',');
+                        Transform[] all = Resources.FindObjectsOfTypeAll<Transform>();
+                        for (int n = 0; n < names.Length; n++)
+                        {
+                            string want = names[n].Trim();
+                            if (want.Length == 0) continue;
+                            for (int i = 0; i < all.Length; i++)
+                            {
+                                Transform tr = all[i];
+                                if (tr == null || tr.gameObject == null || !tr.gameObject.scene.IsValid()) continue;
+                                if (string.Equals(tr.name, want, StringComparison.OrdinalIgnoreCase) ||
+                                    string.Equals(tr.name.Replace(' ', '_'), want.Replace(' ', '_'), StringComparison.OrdinalIgnoreCase))
+                                {
+                                    tr.gameObject.SetActive(false);
+                                    Debug.Log("SIGNALIS_BENCH: deactivated '" + tr.name + "'");
+                                    break;
+                                }
+                            }
+                        }
                     }
 
                     if (!string.IsNullOrEmpty(TargetEnable))
@@ -4459,15 +4491,15 @@ namespace Signalis
             if (!knownOutdoor && lumaSum <= 0.05f) return false;
             if (rootName == "END_Gate")
             {
-                // Match PC FogVolume whiteout: pale icy-blue sky haze + near-zero visibility
-                // (~96% fogged at the ~73u Gate silhouette so only ghostly shapes emerge).
-                fogColor = new Color(0.75f, 0.83f, 0.89f, 1f);
-                fogDensity = 0.025f;
+                // Match PC FogVolume whiteout: luminous icy-white sky haze + near-zero visibility
+                // (~99.9% fogged at 73u start, ghostly stele at 35u, looming Gate at 18u).
+                fogColor = new Color(0.82f, 0.88f, 0.93f, 1f);
+                fogDensity = 0.035f;
                 return true;
             }
             if (lumaSum <= 0.05f)
             {
-                if (sceneName == "PEN_Hole") fogColor = new Color(0.75f, 0.83f, 0.89f, 1f);
+                if (sceneName == "PEN_Hole") fogColor = new Color(0.82f, 0.88f, 0.93f, 1f);
                 else if (rootName == "EXC_Gestade") fogColor = new Color(0.194f, 0.206f, 0.213f, 1f);
                 else fogColor = new Color(0.25f, 0.28f, 0.30f, 1f);
             }
@@ -4555,6 +4587,13 @@ namespace Signalis
                     if (IsOpaqueUberSimpleMaterial(mat))
                     {
                         mat.shader = stdShader;
+                        if (string.Equals(mat.name, "Snowground", StringComparison.OrdinalIgnoreCase))
+                        {
+                            // UBER's Snowground relies on _DiffuseScatteringColor + FogVolume on PC
+                            // while _Color is dark charcoal (0.274). Standard drops diffuse scatter,
+                            // so lift albedo to bright snow white to prevent dark foreground ground.
+                            mat.SetColor("_Color", new Color(0.95f, 0.97f, 1.0f, 1f));
+                        }
                         swapped++;
                     }
                 }
@@ -4570,8 +4609,117 @@ namespace Signalis
             s_FpFogBgCam = null;
         }
 
-        static void ApplyFpFog(Camera cam, Color fogColor, float fogDensity, bool syncCamBg)
+        static void SetFpFogBlizzardActive(FpFogEntry entry, bool active)
         {
+            if (entry == null) return;
+            if (entry.BlizzardSnowGo != null && entry.BlizzardSnowGo.activeSelf != active)
+                entry.BlizzardSnowGo.SetActive(active);
+            if (entry.BlizzardMistGo != null && entry.BlizzardMistGo.activeSelf != active)
+                entry.BlizzardMistGo.SetActive(active);
+        }
+
+        static int AttachEndGateBlizzardEmitters(FpFogEntry entry, ParticleSystem[] allPs)
+        {
+            if (entry == null || entry.Cam == null || allPs == null) return 0;
+            Transform camTr = entry.Cam.transform;
+            if (camTr == null) return 0;
+
+            int childCount = camTr.childCount;
+            for (int i = 0; i < childCount; i++)
+            {
+                Transform t = camTr.GetChild(i);
+                if (t == null || t.gameObject == null) continue;
+                string cn = t.gameObject.name;
+                if (cn == "__VitaBlizzardSnow" && entry.BlizzardSnowGo == null)
+                    entry.BlizzardSnowGo = t.gameObject;
+                else if (cn == "__VitaBlizzardMist" && entry.BlizzardMistGo == null)
+                    entry.BlizzardMistGo = t.gameObject;
+            }
+            if (entry.BlizzardSnowGo != null && entry.BlizzardMistGo != null) return 0;
+
+            ParticleSystem snowTpl = null;
+            ParticleSystem mistTpl = null;
+            for (int i = 0; i < allPs.Length; i++)
+            {
+                ParticleSystem ps = allPs[i];
+                if (ps == null || ps.gameObject == null || !ps.gameObject.scene.IsValid()) continue;
+                string pn = ps.gameObject.name;
+                if (snowTpl == null && pn == "Snow Close")
+                    snowTpl = ps;
+                if (pn == "Rolling Fog Particles")
+                {
+                    string sub = FindEventSubtreeName(ps.transform);
+                    if (sub == "END_Gate" || mistTpl == null)
+                        mistTpl = ps;
+                }
+            }
+
+            int added = 0;
+            // END_Gate has parent scale 0.5 and both templates use scalingMode=Shape + Local space + prewarm=true,
+            // so cloning them onto the camera yields prewarmed, camera-following blizzard snow & billowing mist.
+            // Keep them inactive until ApplyFpFog activates this camera (handles Camera.enabled=false on active GO).
+            if (entry.BlizzardSnowGo == null && snowTpl != null)
+            {
+                GameObject snowClone = UnityEngine.Object.Instantiate(snowTpl.gameObject, camTr, false) as GameObject;
+                if (snowClone != null)
+                {
+                    snowClone.name = "__VitaBlizzardSnow";
+                    Transform st = snowClone.transform;
+                    st.localPosition = new Vector3(0f, 0f, 18f);
+                    st.localRotation = Quaternion.Euler(0f, 0f, -25f);
+                    st.localScale = new Vector3(1.0f, 0.8f, 0.8f);
+                    ParticleSystem sps = snowClone.GetComponent<ParticleSystem>();
+                    if (sps != null)
+                    {
+                        var main = sps.main;
+                        main.maxParticles = 450;
+                        var em = sps.emission;
+                        em.rateOverTimeMultiplier = 4200f;
+                    }
+                    snowClone.SetActive(false);
+                    entry.BlizzardSnowGo = snowClone;
+                    added++;
+                }
+            }
+            if (entry.BlizzardMistGo == null && mistTpl != null)
+            {
+                GameObject mistClone = UnityEngine.Object.Instantiate(mistTpl.gameObject, camTr, false) as GameObject;
+                if (mistClone != null)
+                {
+                    mistClone.name = "__VitaBlizzardMist";
+                    Transform mt = mistClone.transform;
+                    mt.localPosition = new Vector3(0f, 2f, 16f);
+                    mt.localRotation = Quaternion.Euler(0f, 0f, -68f);
+                    mt.localScale = new Vector3(0.28f, 0.28f, 0.35f);
+                    ParticleSystem mps = mistClone.GetComponent<ParticleSystem>();
+                    if (mps != null)
+                    {
+                        var main = mps.main;
+                        main.maxParticles = 140;
+                        var em = mps.emission;
+                        em.rateOverTimeMultiplier = 33f;
+                    }
+                    mistClone.SetActive(false);
+                    entry.BlizzardMistGo = mistClone;
+                    added++;
+                }
+            }
+            return added;
+        }
+
+        static void RestoreFpFogAmbient()
+        {
+            if (s_FpFogAmbientSaved && SceneManager.GetActiveScene().handle == s_FpFogSceneHandle)
+                RenderSettings.ambientLight = s_SavedAmbientLight;
+            s_FpFogAmbientSaved = false;
+        }
+
+        static void ApplyFpFog(FpFogEntry entry)
+        {
+            if (entry == null) return;
+            Camera cam = entry.Cam;
+            Color fogColor = entry.FogColor;
+            float fogDensity = entry.FogDensity;
             if (!s_FpFogSaved)
             {
                 s_SavedFogEnabled = RenderSettings.fog;
@@ -4581,9 +4729,11 @@ namespace Signalis
                 s_FpFogSceneHandle = SceneManager.GetActiveScene().handle;
                 s_FpFogSaved = true;
             }
+            if (s_FpFogActiveEntry != null && s_FpFogActiveEntry != entry)
+                SetFpFogBlizzardActive(s_FpFogActiveEntry, false);
             if (s_FpFogBgSaved && s_FpFogBgCam != cam)
                 RestoreFpFogCameraBackground();
-            if (syncCamBg && cam != null)
+            if (entry.SyncCameraBackground && cam != null)
             {
                 if (!s_FpFogBgSaved)
                 {
@@ -4597,6 +4747,20 @@ namespace Signalis
             {
                 RestoreFpFogCameraBackground();
             }
+            if (entry.OverrideAmbient)
+            {
+                if (!s_FpFogAmbientSaved)
+                {
+                    s_SavedAmbientLight = RenderSettings.ambientLight;
+                    s_FpFogAmbientSaved = true;
+                }
+                RenderSettings.ambientLight = entry.AmbientColor;
+            }
+            else if (s_FpFogAmbientSaved)
+            {
+                RestoreFpFogAmbient();
+            }
+            SetFpFogBlizzardActive(entry, true);
             RenderSettings.fog = true;
             RenderSettings.fogMode = FogMode.ExponentialSquared;
             RenderSettings.fogColor = fogColor;
@@ -4608,6 +4772,7 @@ namespace Signalis
             Shader.EnableKeyword("FOG_EXP2");
             s_FpFogGlobalsDirty = true;
             s_FpFogActive = true;
+            s_FpFogActiveEntry = entry;
             s_FpFogActiveCam = cam;
         }
 
@@ -4644,10 +4809,13 @@ namespace Signalis
         {
             // Radical activates the incoming scene BEFORE delivering sceneLoaded, so RenderSettings.*
             // already belongs to the newly loaded scene. Never overwrite it with the previous scene's state.
+            SetFpFogBlizzardActive(s_FpFogActiveEntry, false);
             RestoreFpFogCameraBackground();
             s_FpFogCams.Clear();
             s_FpFogSaved = false;
+            s_FpFogAmbientSaved = false;
             s_FpFogActive = false;
+            s_FpFogActiveEntry = null;
             s_FpFogActiveCam = null;
             s_FpFogSceneHandle = int.MinValue;
             SyncFogGlobalsToCurrentRenderSettings();
@@ -4655,8 +4823,10 @@ namespace Signalis
 
         static void RestoreFpFog()
         {
-            if (!s_FpFogActive && !s_FpFogSaved && !s_FpFogGlobalsDirty && !s_FpFogBgSaved) return;
+            if (!s_FpFogActive && !s_FpFogSaved && !s_FpFogGlobalsDirty && !s_FpFogBgSaved && !s_FpFogAmbientSaved) return;
+            SetFpFogBlizzardActive(s_FpFogActiveEntry, false);
             RestoreFpFogCameraBackground();
+            RestoreFpFogAmbient();
             if (s_FpFogSaved && SceneManager.GetActiveScene().handle == s_FpFogSceneHandle)
             {
                 RenderSettings.fog = s_SavedFogEnabled;
@@ -4666,6 +4836,7 @@ namespace Signalis
             }
             s_FpFogSaved = false;
             s_FpFogActive = false;
+            s_FpFogActiveEntry = null;
             s_FpFogActiveCam = null;
             s_FpFogSceneHandle = int.MinValue;
             SyncFogGlobalsToCurrentRenderSettings();
@@ -4694,7 +4865,7 @@ namespace Signalis
             {
                 if (!s_FpFogActive && RenderSettings.fog) return;
                 if (!s_FpFogActive || s_FpFogActiveCam != active.Cam)
-                    ApplyFpFog(active.Cam, active.FogColor, active.FogDensity, active.SyncCameraBackground);
+                    ApplyFpFog(active);
             }
             else if (s_FpFogActive)
             {
@@ -5137,6 +5308,11 @@ namespace Signalis
                                 entry.FogColor = fpColor;
                                 entry.FogDensity = fpDensity;
                                 entry.SyncCameraBackground = (rootName == "END_Gate");
+                                if (rootName == "END_Gate")
+                                {
+                                    entry.OverrideAmbient = true;
+                                    entry.AmbientColor = new Color(0.76f, 0.82f, 0.88f, 1f);
+                                }
                                 s_FpFogCams.Add(entry);
                                 fpFogCamsRegistered++;
                                 fpFogMatsUpgraded += UpgradeOutdoorFpFogMaterials(FindEventSubtreeRoot(c.transform));
@@ -5370,6 +5546,12 @@ namespace Signalis
                             emission.rateOverTimeMultiplier = scaledRate;
                     }
                     if (disableColl) coll.enabled = false;
+                }
+                for (int fi = 0; fi < s_FpFogCams.Count; fi++)
+                {
+                    FpFogEntry fe = s_FpFogCams[fi];
+                    if (fe != null && fe.OverrideAmbient && fe.Cam != null)
+                        AttachEndGateBlizzardEmitters(fe, pss);
                 }
             }
             catch (Exception e) { WarnScenePhase("particles", e); }
