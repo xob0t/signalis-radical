@@ -908,9 +908,10 @@ class PackTests(unittest.TestCase):
         self.assertIn(") * alpha;", shift_src)
         self.assertNotIn("* color.a", shift_src)
 
-        # FrostedGlass must not clamp RGB24 dirt textures to opaque alpha=1.0.
+        # FrostedGlass must stay low-contrast foggy condensation, not opaque alpha=1.0 or marbled white frost.
         frost_src = (cg / "frosted-glass.frag.cg").read_text()
         self.assertNotIn("_FrostIntensity * 1.5 * frost.a + 0.18", frost_src)
+        self.assertNotIn("frost.rgb, half(0.5)", frost_src)
 
         # Reversed-Z linear eye-space depth (c.w, not c.z) across lit/toon vertex shaders.
         for vs_name in ("standard-fwd.vert.cg", "forward-add.vert.cg", "forward-lit.vert.cg", "toon-fwd.vert.cg"):

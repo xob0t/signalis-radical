@@ -233,9 +233,9 @@ class EvaBlizzardFxTests(unittest.TestCase):
                         float fd;
                         Assert(VitaRuntime.TrySelectFpFogConfig("PEN_Hole", "END_Gate", false,
                                new Color(0.592f, 0.698f, 0.816f, 0f), out fc, out fd), "END_Gate selects FP fog");
-                        Assert(Near(fc.r, 0.592f, 0.001f) && Near(fc.g, 0.698f, 0.001f) && Near(fc.b, 0.816f, 0.001f) && Near(fc.a, 1f, 0.001f),
-                               "END_Gate fog color matches sky");
-                        Assert(Near(fd, 0.011f, 0.0001f), "END_Gate fog density=0.011");
+                        Assert(Near(fc.r, 0.75f, 0.001f) && Near(fc.g, 0.83f, 0.001f) && Near(fc.b, 0.89f, 0.001f) && Near(fc.a, 1f, 0.001f),
+                               "END_Gate fog color matches blizzard whiteout haze");
+                        Assert(Near(fd, 0.025f, 0.0001f), "END_Gate fog density=0.025 for near-zero visibility");
 
                         Assert(VitaRuntime.TrySelectFpFogConfig("EXC_Gestade", "EXC_Gestade", false,
                                new Color(0f, 0f, 0f, 0f), out fc, out fd), "EXC_Gestade selects FP fog");
@@ -369,6 +369,8 @@ class EvaBlizzardFxTests(unittest.TestCase):
                         Assert(VitaRuntime.FpFogCamCountForTest == 1,
                                "Only authored-enabled END_Gate camera registered (ROT_School en=0 excluded), got " + VitaRuntime.FpFogCamCountForTest);
                         Assert(VitaRuntime.IsFpFogActiveForTest, "FP fog active while END_Gate camera active");
+                        Assert(Near(fpCam.backgroundColor.r, 0.75f, 0.001f) && Near(fpCam.backgroundColor.b, 0.89f, 0.001f),
+                               "END_Gate camera sky synced to blizzard whiteout fog color");
 
                         // Idempotency: re-running OptimizeScenePostFx on same scene must not double-clamp or duplicate entries!
                         float rateBeforeRepeat = rollingPs.stubRateOverTimeMultiplier;
@@ -378,11 +380,13 @@ class EvaBlizzardFxTests(unittest.TestCase):
                         Assert(Near(rollingPs.stubRateOverTimeMultiplier, rateBeforeRepeat, 0.001f), "Idempotent emission rate on repeat");
                         Assert(VitaRuntime.FpFogCamCountForTest == 1, "Idempotent FP fog camera registration");
 
-                        // Same-scene deactivation restores RenderSettings.fog = false cleanly.
+                        // Same-scene deactivation restores RenderSettings.fog = false and camera background cleanly.
                         fpCamGo.activeInHierarchy = false;
                         VitaRuntime.SyncFpFogForTest();
                         Assert(!VitaRuntime.IsFpFogActiveForTest, "FP fog deactivated when camera inactive");
                         Assert(!RenderSettings.fog, "Same-scene deactivate restores RenderSettings.fog=false");
+                        Assert(Near(fpCam.backgroundColor.r, 0.592f, 0.001f) && Near(fpCam.backgroundColor.b, 0.816f, 0.001f),
+                               "Same-scene deactivate restores END_Gate camera background color");
                         Assert(!Shader.enabledKeywords.Contains("FOG_EXP2"), "FOG_EXP2 disabled on restore");
                         Assert(Near(Shader.globalVectors["unity_FogParams"].x, 0f, 1e-6f), "unity_FogParams zeroed on restore");
 
@@ -404,6 +408,8 @@ class EvaBlizzardFxTests(unittest.TestCase):
                         VitaRuntime.OnSceneChangedFpFogForTest();
                         Assert(!VitaRuntime.IsFpFogActiveForTest, "FP fog tracking cleared on scene change");
                         Assert(VitaRuntime.FpFogCamCountForTest == 0, "FP fog camera list cleared on scene change");
+                        Assert(Near(fpCam.backgroundColor.r, 0.592f, 0.001f) && Near(fpCam.backgroundColor.b, 0.816f, 0.001f),
+                               "Surviving camera background color restored on scene change");
                         Assert(RenderSettings.fog && RenderSettings.fogMode == FogMode.Linear,
                                "Incoming scene authored RenderSettings.fog=true & Linear mode preserved!");
                         Assert(Near(RenderSettings.fogColor.r, 0.194f, 0.001f),
