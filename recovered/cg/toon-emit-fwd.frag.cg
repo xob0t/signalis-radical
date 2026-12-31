@@ -40,21 +40,41 @@ uniform float4 _LightColor0;
 #if (defined(FOG_LINEAR) || defined(FOG_EXP) || defined(FOG_EXP2)) && defined(HAS_unity_FogColor)
 uniform float4 unity_FogColor;
 #endif
+#if (defined(FOG_LINEAR) || defined(FOG_EXP) || defined(FOG_EXP2)) && defined(HAS_unity_FogParams)
+uniform float4 unity_FogParams;
+#endif
 
 half4 main(float2 uv0 : TEXCOORD0,
            half4 wnormal_ndl : TEXCOORD1,
-           half4 indirect_fog : TEXCOORD2) : COLOR {
+           half4 indirect_fog : TEXCOORD2
+#if (defined(FOG_LINEAR) || defined(FOG_EXP) || defined(FOG_EXP2)) && defined(HAS_unity_FogParams)
+           , float fog_depth : TEXCOORD3
+#endif
+) : COLOR {
     half4 tex = (half4)tex2D(_MainTex, uv0) * (half4)_Color;
     clip(tex.a - (half)_Cutoff);
 
-    half sharp = clamp((half)_ShadowSharpness, half(1.0), half(64.0));
-    half ramp = saturate((wnormal_ndl.w - (half)_ShadowThreshold) * sharp + half(0.5));
-    half3 shaded = lerp((half3)_ShadowColor.rgb, half3(1.0, 1.0, 1.0), ramp);
-    half3 light = (half3)_LightColor0.rgb * shaded + indirect_fog.xyz;
-    half3 emissive = (half3)tex2D(_EmitTex, uv0).rgb * (half)_Emission;
+    // Match Toon/Cutoff with Emission DXBC: 0.20 light scale, _ShadowColor.a weighting,
+    // unclamped non-negative _ShadowSharpness, and _Color.rgb-tinted emission.
+    half sharp = max((half)_ShadowSharpness, half(0.0));
+    half d = min(wnormal_ndl.w, (half)_ShadowThreshold) - (half)_ShadowThreshold;
+    half s = max(d * sharp, half(-1.0));
+    half w = abs(s) * (half)_ShadowColor.a;
+    half3 shaded = lerp(half3(1.0, 1.0, 1.0), (half3)_ShadowColor.rgb, w);
+    half3 light = ((half3)_LightColor0.rgb * shaded + indirect_fog.xyz) * half(0.20);
+    half3 emissive = (half3)tex2D(_EmitTex, uv0).rgb * (half)_Emission * (half3)_Color.rgb;
     half3 col = tex.rgb * light + emissive;
 #if (defined(FOG_LINEAR) || defined(FOG_EXP) || defined(FOG_EXP2)) && defined(HAS_unity_FogColor)
-    col = lerp((half3)unity_FogColor.rgb, col, indirect_fog.w);
+    half fog = indirect_fog.w;
+#if defined(FOG_LINEAR) && defined(HAS_unity_FogParams)
+    fog = (half)saturate(fog_depth * unity_FogParams.z + unity_FogParams.w);
+#elif defined(FOG_EXP) && defined(HAS_unity_FogParams)
+    fog = (half)saturate(exp2(-max(0.0, fog_depth * unity_FogParams.y)));
+#elif defined(FOG_EXP2) && defined(HAS_unity_FogParams)
+    float fz = max(0.0, fog_depth * unity_FogParams.x);
+    fog = (half)saturate(exp2(-(fz * fz)));
+#endif
+    col = lerp((half3)unity_FogColor.rgb, col, fog);
 #endif
     return half4(saturate(col), tex.a);
 }

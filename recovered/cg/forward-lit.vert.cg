@@ -171,16 +171,16 @@ void main(float3 position : POSITION, float3 normal : NORMAL, float4 color : COL
 
     float fog = 1.0;
 #if defined(FOG_LINEAR) && defined(HAS_unity_FogParams)
-    fog = saturate(c.z * u_PerCamera.unity_FogParams.z + u_PerCamera.unity_FogParams.w);
+    fog = saturate(c.w * u_PerCamera.unity_FogParams.z + u_PerCamera.unity_FogParams.w);
 #elif defined(FOG_EXP) && defined(HAS_unity_FogParams)
-    fog = saturate(exp2(-max(0.0, c.z * u_PerCamera.unity_FogParams.y)));
+    fog = saturate(exp2(-max(0.0, c.w * u_PerCamera.unity_FogParams.y)));
 #elif defined(FOG_EXP2) && defined(HAS_unity_FogParams)
-    float fz = max(0.0, c.z * u_PerCamera.unity_FogParams.x);
+    float fz = max(0.0, c.w * u_PerCamera.unity_FogParams.x);
     fog = saturate(exp2(-(fz * fz)));
 #endif
 
     o_wnormal = float4(wn, fog);
-    o_wpos = float4(w.xyz, 0.0);
+    o_wpos = float4(w.xyz, c.w);
     o_color = color;
 
     float3 sh = float3(0.0, 0.0, 0.0);

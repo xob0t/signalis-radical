@@ -111,7 +111,8 @@ void main(float3 position : POSITION, float3 normal : NORMAL, float2 uv0 : TEXCO
           out float4 o_position : POSITION,
           out float2 o_uv0 : TEXCOORD0,
           out float4 o_wnormal_ndl : TEXCOORD1,
-          out float4 o_indirect_fog : TEXCOORD2) {
+          out float4 o_indirect_fog : TEXCOORD2,
+          out float o_fog_depth : TEXCOORD3) {
     bool instanced = dot(inst_x.xyz, inst_x.xyz) > 0.0;
     float4 w;
     float3 wn;
@@ -200,12 +201,13 @@ void main(float3 position : POSITION, float3 normal : NORMAL, float2 uv0 : TEXCO
 
     float fog = 1.0;
 #if defined(FOG_LINEAR) && defined(HAS_unity_FogParams)
-    fog = saturate(c.z * u_PerCamera.unity_FogParams.z + u_PerCamera.unity_FogParams.w);
+    fog = saturate(c.w * u_PerCamera.unity_FogParams.z + u_PerCamera.unity_FogParams.w);
 #elif defined(FOG_EXP) && defined(HAS_unity_FogParams)
-    fog = saturate(exp2(-max(0.0, c.z * u_PerCamera.unity_FogParams.y)));
+    fog = saturate(exp2(-max(0.0, c.w * u_PerCamera.unity_FogParams.y)));
 #elif defined(FOG_EXP2) && defined(HAS_unity_FogParams)
-    float fz = max(0.0, c.z * u_PerCamera.unity_FogParams.x);
+    float fz = max(0.0, c.w * u_PerCamera.unity_FogParams.x);
     fog = saturate(exp2(-(fz * fz)));
 #endif
     o_indirect_fog = float4(indirect, fog);
+    o_fog_depth = c.w;
 }

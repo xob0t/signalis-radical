@@ -107,6 +107,25 @@ namespace UnityEngine
         public static Vector3 operator -(Vector3 a, Vector3 b) { return new Vector3(a.x - b.x, a.y - b.y, a.z - b.z); }
     }
 
+    public struct Vector4
+    {
+        public float x, y, z, w;
+        public Vector4(float x, float y, float z, float w) { this.x = x; this.y = y; this.z = z; this.w = w; }
+        public static readonly Vector4 zero = new Vector4(0f, 0f, 0f, 0f);
+    }
+
+    public enum FogMode { Linear = 1, Exponential = 2, ExponentialSquared = 3 }
+
+    public static class RenderSettings
+    {
+        public static bool fog;
+        public static FogMode fogMode = FogMode.ExponentialSquared;
+        public static Color fogColor = new Color(0.5f, 0.5f, 0.5f, 1f);
+        public static float fogDensity = 0.01f;
+        public static float fogStartDistance;
+        public static float fogEndDistance = 300f;
+    }
+
     public static class Mathf
     {
         public static float Min(float a, float b) { return a < b ? a : b; }
@@ -216,7 +235,10 @@ namespace UnityEngine
         public Component GetComponent(Type t) { return gameObject == null ? null : gameObject.GetComponent(t); }
         public T GetComponentInParent<T>() where T : Component { return null; }
         public Component GetComponentInParent(Type t) { return null; }
-        public T[] GetComponentsInChildren<T>(bool includeInactive) where T : Component { return new T[0]; }
+        public T[] GetComponentsInChildren<T>(bool includeInactive) where T : Component
+        {
+            return gameObject == null ? new T[0] : gameObject.GetComponentsInChildren<T>(includeInactive);
+        }
     }
     public class Behaviour : Component { public bool enabled = true; }
     public class MonoBehaviour : Behaviour { }
@@ -233,6 +255,16 @@ namespace UnityEngine
         public bool receiveShadows;
         public Material material;
         public Material sharedMaterial;
+        Material[] sharedMaterialsBacking;
+        public Material[] sharedMaterials
+        {
+            get
+            {
+                if (sharedMaterialsBacking != null) return sharedMaterialsBacking;
+                return sharedMaterial != null ? new Material[] { sharedMaterial } : new Material[0];
+            }
+            set { sharedMaterialsBacking = value; }
+        }
     }
     public class Sprite : Object { }
     public class SpriteRenderer : Renderer { public Sprite sprite; public Color color = Color.white; }
@@ -318,14 +350,26 @@ namespace UnityEngine
     public class Shader : Object
     {
         public static bool missing;
+        public static readonly System.Collections.Generic.HashSet<string> enabledKeywords =
+            new System.Collections.Generic.HashSet<string>();
+        public static readonly System.Collections.Generic.Dictionary<string, Color> globalColors =
+            new System.Collections.Generic.Dictionary<string, Color>();
+        public static readonly System.Collections.Generic.Dictionary<string, Vector4> globalVectors =
+            new System.Collections.Generic.Dictionary<string, Vector4>();
         public static Shader Find(string name) { return missing ? null : new Shader { name = name }; }
+        public static void EnableKeyword(string keyword) { if (keyword != null) enabledKeywords.Add(keyword); }
+        public static void DisableKeyword(string keyword) { if (keyword != null) enabledKeywords.Remove(keyword); }
+        public static void SetGlobalColor(string name, Color value) { if (name != null) globalColors[name] = value; }
+        public static void SetGlobalVector(string name, Vector4 value) { if (name != null) globalVectors[name] = value; }
     }
     public class Material : Object
     {
         public Shader shader { get; set; }
         public int renderQueue = -1;
         public Texture mainTexture;
+        public bool alphaTest;
         public bool alphaBlend;
+        public bool alphaPremultiply;
         public bool albedoAlphaIsSmoothness;
         Color color;
         public readonly System.Collections.Generic.Dictionary<string, float> floats =
@@ -339,7 +383,9 @@ namespace UnityEngine
                 shader = source.shader;
                 renderQueue = source.renderQueue;
                 mainTexture = source.mainTexture;
+                alphaTest = source.alphaTest;
                 alphaBlend = source.alphaBlend;
+                alphaPremultiply = source.alphaPremultiply;
                 albedoAlphaIsSmoothness = source.albedoAlphaIsSmoothness;
                 color = source.color;
                 fog = source.fog;
@@ -349,8 +395,16 @@ namespace UnityEngine
         public Color fog;
         public bool IsKeywordEnabled(string key)
         {
-            return (key == "_ALPHABLEND_ON" && alphaBlend) ||
+            return (key == "_ALPHATEST_ON" && alphaTest) ||
+                   (key == "_ALPHABLEND_ON" && alphaBlend) ||
+                   (key == "_ALPHAPREMULTIPLY_ON" && alphaPremultiply) ||
                    (key == "_SMOOTHNESS_TEXTURE_ALBEDO_CHANNEL_A" && albedoAlphaIsSmoothness);
+        }
+        public bool HasProperty(string key) { return key != null && floats.ContainsKey(key); }
+        public float GetFloat(string key)
+        {
+            float v;
+            return key != null && floats.TryGetValue(key, out v) ? v : 0f;
         }
         public Texture GetTexture(string key) { return key == "_MainTex" ? mainTexture : null; }
         public void SetTexture(string key, Texture value) { if (key == "_MainTex") mainTexture = value; }
@@ -435,7 +489,26 @@ namespace UnityEngine
         }
         public T GetComponent<T>() where T : Component { return GetComponent(typeof(T)) as T; }
         public Component GetComponent(Type t) { return attached.Find(c => t.IsInstanceOfType(c)); }
-        public T[] GetComponentsInChildren<T>(bool includeInactive) where T : Component { return new T[0]; }
+        void CollectChildren<T>(System.Collections.Generic.List<T> list, bool includeInactive) where T : Component
+        {
+            if (!includeInactive && !activeSelf) return;
+            for (int i = 0; i < attached.Count; i++)
+            {
+                T c = attached[i] as T;
+                if (c != null) list.Add(c);
+            }
+            for (int i = 0; i < transform.children.Count; i++)
+            {
+                Transform ch = transform.children[i];
+                if (ch != null && ch.gameObject != null) ch.gameObject.CollectChildren(list, includeInactive);
+            }
+        }
+        public T[] GetComponentsInChildren<T>(bool includeInactive) where T : Component
+        {
+            var list = new System.Collections.Generic.List<T>();
+            CollectChildren(list, includeInactive);
+            return list.ToArray();
+        }
     }
     public enum LightType { Spot = 0, Directional = 1, Point = 2, Area = 3 }
     public enum LightShadows { None = 0, Hard = 1, Soft = 2 }
@@ -452,12 +525,103 @@ namespace UnityEngine
         public float constantValue = 1f;
         public virtual float Evaluate(float time) { return evaluator != null ? evaluator(time) : constantValue; }
     }
+    public enum ParticleSystemCurveMode { Constant = 0, Curve = 1, TwoCurves = 2, TwoConstants = 3 }
     public class ParticleSystem : Component
     {
-        public struct MainModule { public int maxParticles { get; set; } }
-        public struct CollisionModule { public bool enabled { get; set; } }
-        public MainModule main { get { return new MainModule(); } }
-        public CollisionModule collision { get { return new CollisionModule(); } }
+        public struct MinMaxCurve
+        {
+            public float constantMax { get; set; }
+            public float constantMin { get; set; }
+            public float constant { get { return constantMax; } set { constantMax = value; } }
+            public float curveMultiplier { get; set; }
+            public ParticleSystemCurveMode mode { get; set; }
+        }
+        public class MainState { public int maxParticles; }
+        public class CollState { public bool enabled; }
+        public readonly MainState mainState = new MainState();
+        public readonly CollState collState = new CollState();
+        public int stubMaxParticles { get { return mainState.maxParticles; } set { mainState.maxParticles = value; } }
+        public float stubStartLifetime;
+        public float stubRateOverTime;
+        public float stubRateOverTimeMultiplier;
+        public bool stubEmissionEnabled = true;
+        public ParticleSystemCurveMode stubStartLifetimeMode;
+        public float stubStartLifetimeMin;
+        public float stubStartLifetimeCurveMul;
+        public ParticleSystemCurveMode stubRateOverTimeMode;
+        public float stubRateOverTimeMin;
+        public float stubRateOverTimeCurveMul;
+        public bool stubCollisionEnabled { get { return collState.enabled; } set { collState.enabled = value; } }
+        public int lastEmitCount;
+        public int totalEmitted;
+        public int emitCalls;
+        public struct MainModule
+        {
+            ParticleSystem ps;
+            public MainModule(ParticleSystem ps) { this.ps = ps; }
+            public int maxParticles
+            {
+                get { return ps != null ? ps.mainState.maxParticles : 0; }
+                set { if (ps != null) ps.mainState.maxParticles = value; }
+            }
+            public MinMaxCurve startLifetime
+            {
+                get
+                {
+                    if (ps == null) return new MinMaxCurve();
+                    return new MinMaxCurve
+                    {
+                        mode = ps.stubStartLifetimeMode,
+                        constantMax = ps.stubStartLifetime,
+                        constantMin = ps.stubStartLifetimeMin > 0f ? ps.stubStartLifetimeMin : ps.stubStartLifetime,
+                        curveMultiplier = ps.stubStartLifetimeCurveMul > 0f ? ps.stubStartLifetimeCurveMul : ps.stubStartLifetime
+                    };
+                }
+            }
+        }
+        public struct EmissionModule
+        {
+            ParticleSystem ps;
+            public EmissionModule(ParticleSystem ps) { this.ps = ps; }
+            public bool enabled
+            {
+                get { return ps != null && ps.stubEmissionEnabled; }
+                set { if (ps != null) ps.stubEmissionEnabled = value; }
+            }
+            public MinMaxCurve rateOverTime
+            {
+                get
+                {
+                    if (ps == null) return new MinMaxCurve();
+                    return new MinMaxCurve
+                    {
+                        mode = ps.stubRateOverTimeMode,
+                        constantMax = ps.stubRateOverTime,
+                        constantMin = ps.stubRateOverTimeMin > 0f ? ps.stubRateOverTimeMin : ps.stubRateOverTime,
+                        curveMultiplier = ps.stubRateOverTimeCurveMul > 0f ? ps.stubRateOverTimeCurveMul : ps.stubRateOverTime
+                    };
+                }
+            }
+            public float rateOverTimeMultiplier
+            {
+                get { return ps != null ? ps.stubRateOverTimeMultiplier : 0f; }
+                set { if (ps != null) { ps.stubRateOverTimeMultiplier = value; ps.stubRateOverTime = value; ps.stubRateOverTimeCurveMul = value; } }
+            }
+        }
+        public struct CollisionModule
+        {
+            ParticleSystem ps;
+            public CollisionModule(ParticleSystem ps) { this.ps = ps; }
+            public bool enabled
+            {
+                get { return ps != null && ps.collState.enabled; }
+                set { if (ps != null) ps.collState.enabled = value; }
+            }
+        }
+        public MainModule main { get { return new MainModule(this); } }
+        public EmissionModule emission { get { return new EmissionModule(this); } }
+        public CollisionModule collision { get { return new CollisionModule(this); } }
+        public void Emit(int count) { emitCalls++; lastEmitCount = count; totalEmitted += count; }
     }
     public partial class Camera : Behaviour
     {
@@ -465,6 +629,7 @@ namespace UnityEngine
         public float orthographicSize, aspect;
         public float depth { get; set; }
         public CameraClearFlags clearFlags { get; set; }
+        public Color backgroundColor = new Color(0f, 0f, 0f, 1f);
         public DepthTextureMode depthTextureMode;
         public int cullingMask = -1;
         public RenderTexture targetTexture;

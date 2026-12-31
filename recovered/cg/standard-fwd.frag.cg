@@ -135,6 +135,9 @@ uniform float4 _LightColor0;
 #if (defined(FOG_LINEAR) || defined(FOG_EXP) || defined(FOG_EXP2)) && defined(HAS_unity_FogColor)
 uniform float4 unity_FogColor;
 #endif
+#if (defined(FOG_LINEAR) || defined(FOG_EXP) || defined(FOG_EXP2)) && defined(HAS_unity_FogParams)
+uniform float4 unity_FogParams;
+#endif
 
 half4 main(float2 uv0 : TEXCOORD0,
 #ifdef LIGHTMAP_ON
@@ -144,8 +147,8 @@ half4 main(float2 uv0 : TEXCOORD0,
 #endif
            half4 wnormal_ndl : TEXCOORD2,
            half4 hv_fog : TEXCOORD3
-#ifndef LIGHTMAP_ON
-           , half4 vlit : TEXCOORD4
+#if !defined(LIGHTMAP_ON) || ((defined(FOG_LINEAR) || defined(FOG_EXP) || defined(FOG_EXP2)) && defined(HAS_unity_FogParams))
+           , float4 vlit : TEXCOORD4
 #endif
 ) : COLOR {
 #ifdef EXC_TRIPLANAR
@@ -194,7 +197,7 @@ half4 main(float2 uv0 : TEXCOORD0,
 #endif
     half3 light = lcol * wnormal_ndl.w + (lm_hdr * lm_raw.a) * lm_raw.rgb + half3(0.04, 0.04, 0.05);
 #else
-    half3 light = vlit.xyz;
+    half3 light = (half3)vlit.xyz;
 #endif
 
 #ifdef EXC_TRIPLANAR
@@ -223,7 +226,16 @@ half4 main(float2 uv0 : TEXCOORD0,
     col += emission;
 #endif
 #if (defined(FOG_LINEAR) || defined(FOG_EXP) || defined(FOG_EXP2)) && defined(HAS_unity_FogColor)
-    col = lerp((half3)unity_FogColor.rgb, col, hv_fog.w);
+    half fog = hv_fog.w;
+#if defined(FOG_LINEAR) && defined(HAS_unity_FogParams)
+    fog = (half)saturate(vlit.w * unity_FogParams.z + unity_FogParams.w);
+#elif defined(FOG_EXP) && defined(HAS_unity_FogParams)
+    fog = (half)saturate(exp2(-max(0.0, vlit.w * unity_FogParams.y)));
+#elif defined(FOG_EXP2) && defined(HAS_unity_FogParams)
+    float fz = max(0.0, vlit.w * unity_FogParams.x);
+    fog = (half)saturate(exp2(-(fz * fz)));
+#endif
+    col = lerp((half3)unity_FogColor.rgb, col, fog);
 #endif
 #if defined(_ALPHAPREMULTIPLY_ON)
     return half4(saturate(col * alpha), alpha);

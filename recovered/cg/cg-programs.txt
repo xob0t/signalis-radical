@@ -22,11 +22,11 @@ program	UBER - Metallic Setup/2 Sided/ Core	1	-	forward-add.vert.cg	forward-add.
 
 # --- SIGNALIS Cel-Shaded Characters & Props (Toon/Cutoff*) ---
 program	Toon/Cutoff	0	-	toon-fwd.vert.cg	toon-fwd.frag.cg
-program	Toon/Cutoff	1	-	forward-add.vert.cg	forward-add.frag.cg
+program	Toon/Cutoff	1	-	forward-add.vert.cg	toon-add.frag.cg
 program	Toon/Cutoff with Emission	0	-	toon-fwd.vert.cg	toon-emit-fwd.frag.cg
-program	Toon/Cutoff with Emission	1	-	forward-add.vert.cg	forward-add.frag.cg
+program	Toon/Cutoff with Emission	1	-	forward-add.vert.cg	toon-add.frag.cg
 program	Toon/Cutoff with Emission Backface	0	-	toon-fwd.vert.cg	toon-emit-fwd.frag.cg
-program	Toon/Cutoff with Emission Backface	1	-	forward-add.vert.cg	forward-add.frag.cg
+program	Toon/Cutoff with Emission Backface	1	-	forward-add.vert.cg	toon-add.frag.cg
 program	Toon/Cutoff with Emission Backface	2	-	toon-fwd.vert.cg	toon-backface-fwd.frag.cg
 program	Toon/Cutoff with Emission Backface	3	-	skinned-unlit.vert.cg	transparent-zero.frag.cg
 
@@ -209,9 +209,14 @@ program	UCLA Game Lab/Wireframe/Double-Sided Cutout	0	-	unlit-tex-vcolor.vert.cg
 program	Skybox/Cubemap	0	-	skybox.vert.cg	skybox-cubemap.frag.cg
 program	Alan Zucconi/Iridescence/CD-ROM	0	-	standard-fwd.vert.cg	standard-fwd.frag.cg
 program	Alan Zucconi/Iridescence/CD-ROM	1	-	forward-add.vert.cg	forward-add.frag.cg
-program	Sprites/Sprite Color FX/Sprite Color Blend Additive	0	-	unlit-tex-vcolor.vert.cg	unlit-tex-vcolor.frag.cg
-program	Sprites/Sprite Color FX/Sprite Color Blend Dodge	0	-	unlit-tex-vcolor.vert.cg	unlit-tex-vcolor.frag.cg
-program	Sprites/Sprite Color FX/Sprite Color Blend Dodge	1	-	unlit-tex-vcolor.vert.cg	unlit-tex-vcolor.frag.cg
+program	Sprites/Sprite Color FX/Sprite Color Blend Additive	1	-	unlit-tex-vcolor.vert.cg	unlit-tex-vcolor.frag.cg	blend=SrcAlpha:One blend_alpha=Zero:One
+program	Sprites/Sprite Color FX/Sprite Color Blend Additive	2	-	pos-only.vert.cg	transparent-zero.frag.cg
+program	Sprites/Sprite Color FX/Sprite Color Blend PinLight	1	-	unlit-tex-vcolor.vert.cg	sprite-pinlight.frag.cg	blend=One:OneMinusSrcColor blend_alpha=Zero:One
+program	Sprites/Sprite Color FX/Sprite Color Blend PinLight	2	-	pos-only.vert.cg	transparent-zero.frag.cg
+program	Sprites/Sprite Color FX/Sprite Color Blend Dodge	1	-	unlit-tex-vcolor.vert.cg	sprites-dodge.frag.cg	blend=One:OneMinusSrcColor blend_alpha=Zero:One
+program	Sprites/Sprite Color FX/Sprite Color Blend Dodge	2	-	pos-only.vert.cg	transparent-zero.frag.cg
+program	Sprites/Sprite Color FX/Sprite Color Shift Radial	0	-	unlit-tex-vcolor.vert.cg	sprite-shift-radial.frag.cg
+program	Sprites/Sprite Color FX/Sprite Color Shift Radial	1	-	pos-only.vert.cg	transparent-zero.frag.cg
 program	Sprites/Sprite Color FX/Sprite Color Dissolve Normal	0	-	unlit-tex-vcolor.vert.cg	sprite-dissolve.frag.cg
 program	Sprites/Sprite Color FX/Sprite Color Glass	0	-	unlit-tex-vcolor.vert.cg	unlit-tex-vcolor.frag.cg
 program	Sprites/AlwaysOnTop	0	-	unlit-tex-vcolor.vert.cg	unlit-tex-vcolor.frag.cg
@@ -251,14 +256,15 @@ program	ASESampleShaders/Triplanar Simple	0	-	standard-fwd.vert.cg	standard-fwd.
 program	ASESampleShaders/Triplanar Simple	1	-	forward-add.vert.cg	forward-add.frag.cg
 program	StylizedWater/Particle/Desktop	0	-	toon-fwd.vert.cg	toon-fwd.frag.cg
 program	StylizedWater/Particle/Desktop	1	-	forward-add.vert.cg	forward-add.frag.cg
-program	Particles/Priority Additive (Soft)	0	-	unlit-tex-vcolor.vert.cg	unlit-tex-vcolor.frag.cg
+program	Particles/Priority Additive (Soft)	0	-	unlit-tex-vcolor.vert.cg	sprites-dodge.frag.cg
+program	Particles/Priority Alpha Blended	0	-	unlit-tex-vcolor.vert.cg	particles-alpha-blended.frag.cg
 program	AmplyDissolve	0	-	forward-lit.vert.cg	enemy-ampli.frag.cg
 program	AmplyDissolve	1	-	forward-add.vert.cg	forward-add.frag.cg
 program	GradualBurnIsa	0	-	forward-lit.vert.cg	gradual-burn.frag.cg
 program	GradualBurnIsa	1	-	forward-add.vert.cg	forward-add.frag.cg
 program	Unlit/UnlitFadeableShader	0	-	unlit-tex-vcolor.vert.cg	unlit-kelp.frag.cg
 program	Unlit/UnlitFadeableShader	1	-	pos-only.vert.cg	transparent-zero.frag.cg
-program	Sprites/DodgeTest	0	-	unlit-tex-vcolor.vert.cg	unlit-tex-vcolor.frag.cg
+program	Sprites/DodgeTest	0	-	unlit-tex-vcolor.vert.cg	sprites-dodge.frag.cg
 program	Sprites/Diffuse	0	-	unlit-tex-vcolor.vert.cg	unlit-tex-vcolor.frag.cg
 program	Sprites/Diffuse	1	-	pos-only.vert.cg	transparent-zero.frag.cg
 program	EXCTriplanar	0	-	standard-fwd.vert.cg	standard-fwd.frag.cg

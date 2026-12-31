@@ -1,0 +1,29 @@
+// Cleanroom premultiplied-alpha unlit FP16 fragment program for PS Vita GXM.
+// Matches Sprites/DodgeTest (Blend One One) and Particles/Priority Additive (Soft)
+// (Blend One OneMinusSrcColor): premultiplies RGB by alpha so alpha==0 pixels with RGB=1
+// (e.g. fogtest, WaterSplash) contribute zero instead of opaque white quads.
+uniform sampler2D _MainTex;
+#ifdef ETC1_EXTERNAL_ALPHA
+uniform sampler2D _AlphaTex;
+#ifdef HAS__EnableExternalAlpha
+uniform float _EnableExternalAlpha;
+#else
+#define _EnableExternalAlpha 0.0
+#endif
+#endif
+#ifdef HAS__Strength
+uniform float _Strength;
+#else
+#define _Strength 1.0
+#endif
+
+half4 main(half4 color : COLOR0, float2 uv : TEXCOORD0) : COLOR {
+    half4 tex = (half4)tex2D(_MainTex, uv);
+#ifdef ETC1_EXTERNAL_ALPHA
+    tex.a = lerp(tex.a, (half)tex2D(_AlphaTex, uv).r, (half)_EnableExternalAlpha);
+#endif
+    half4 c = tex * color;
+    c.a *= saturate((half)_Strength);
+    c.rgb *= c.a;
+    return c;
+}
