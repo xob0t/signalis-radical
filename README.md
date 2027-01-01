@@ -29,7 +29,7 @@ Playable on **Windows x64 (`x64-dn2cpp`)** and **PS Vita (`SGNL00001`)** with fu
   - **3D Resolution:** `640x360` (default) or `960x544 (Native)`.
   - **FPS Cap:** `60 FPS` (default) or `30 FPS` via hardware V-Sync (`QualitySettings.vSyncCount`), persisted in `PlayerPrefs` (`VitaFpsCap`).
   - **Fog Quality** controls height fog in supported rooms and the haze in Arena and Sacrifice. Choose `Off`, `Low` (default), or `High`. Existing Medium settings load as Low. Changes preview immediately. Choose **Apply** to keep them. Fog quality and the FPS cap are saved independently.
-  - **Shaders & Textures:** 75 cleanroom FP16 PS Vita Cg shader sources (`recovered/cg/cg-programs.txt`) covering core 3D/Toon/TMP/post-processing/scene shaders, plus a pre-swizzled Vita texture substitution pack (`tools/build_vita_textures.py`) and compact `data.unity3d` bundle staging (`scripts/vita/stage_data.py`).
+  - **Shaders & Textures** include cleanroom Cg vertex and fragment programs for 3D, Toon, TMP, post-processing and scene effects (`recovered/cg/cg-programs.txt`), a pre-swizzled Vita texture substitution pack (`tools/build_vita_textures.py`) and compact `data.unity3d` bundle staging (`scripts/vita/stage_data.py`).
 - **Controls & Remapping (`Settings -> Controls`):**
   - Built-in Console Mode with PlayStation button prompts (`Cross`, `Circle`, `Square`, `Triangle`, `L`/`R`, `Rear L`/`Rear R`, `Touch L`/`Touch R`) and rumble disabled.
   - Ergonomic Vita trigger mapping: physical `L` = Aim Mode, physical `R` = Attack, `Rear L` = Tool/Flashlight, `Rear R` = Reload.
@@ -88,7 +88,10 @@ python -I scripts/vita/build.py --precompile-shaders
 
 Stage `work/vita-stage/Data` and `work/vita-stage/typetrees` under `ux0:radical-data/signalis/` on your PS Vita (or pass `--console <HOST>` / `--publish-host` to `scripts/vita/stage_data.py`), install `work/recovered-build/armv7-dn2cpp/vpk/radical_vita_game.vpk`, and ensure `libshacccg.suprx` is installed for first-launch shader compilation.
 
-When upgrading, regenerate the staged data and copy `Data/radical-first-use.txt` to the same location on the Vita. This file is separate from the VPK. It moves shader preparation, texture uploads and mesh reads into scene loading to shorten pauses during the Cryogenics opening and the snowy Gate approach. The browser builder generates the same file from your game data.
+The preload list moves shader preparation, texture uploads and mesh reads into scene loading to shorten pauses during the Cryogenics opening and the snowy Gate approach.
+
+- **Manual staging with external data** requires regenerating the staged data and copying the updated `Data/radical-first-use.txt` to the same location on the Vita. Installing the executable VPK alone leaves the old list in place.
+- **Browser builds** include `data/radical-first-use.txt` in the generated VPK. Rebuild and install the VPK to update the list.
 
 ## Verification Tools
 
