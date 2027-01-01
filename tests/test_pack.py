@@ -322,7 +322,7 @@ class PackTests(unittest.TestCase):
             "__VitaPruneNav",
             "__vitaStartCo",
             "__vitaCancelCo",
-            "AreVitaTouchZonesNeutral",
+            "IsVitaRebindCancelInput",
             "TryLoadVitaMapBindings",
             "BeginVitaControlsSave",
             "StageVitaMapBindings",

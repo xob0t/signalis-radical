@@ -40,6 +40,44 @@ namespace Radical.Fmod
             Signalis.VitaRuntime.EnsureInitialized();
         }
 
+        static FmodEvent introDrone;
+
+        // With six streams, nearly silent radio loops can evict both layers
+        // during the intro drone's 30-second release. Find it once after the
+        // runtime has created events and copied their bus classifications.
+        internal static void PreserveIntroRelease(FmodEvent[] events, int streamBudget)
+        {
+            if (introDrone != null)
+            {
+                FmodRuntime.OnTick -= UpdateIntroRelease;
+                introDrone.IsMusic = false;
+                introDrone.IsPlayerFeedback = true;
+                introDrone = null;
+            }
+            if (events == null || streamBudget <= 0 || streamBudget > 6) return;
+            foreach (FmodEvent ev in events)
+            {
+                if (ev == null || ev.Data == null || ev.Bus == null || ev.IsMusic || !ev.IsPlayerFeedback ||
+                    ev.Data.path != "event:/Cutscenes/PEN/PEN_Intro_Drone") continue;
+                introDrone = ev;
+                FmodRuntime.OnTick += UpdateIntroRelease;
+                UpdateIntroRelease();
+                break;
+            }
+        }
+
+        static void UpdateIntroRelease()
+        {
+            // The allocator reevaluates fading voices before stealing them.
+            // Use its release tier below active music, keeping the SFX bus
+            // and ordinary feedback priority for active or overlapping plays.
+            var playing = introDrone.Playing;
+            bool fading = playing.Count == 1 && playing[0] != null && playing[0].IsFadingOut;
+            if (introDrone.IsMusic == fading) return;
+            introDrone.IsMusic = fading;
+            introDrone.IsPlayerFeedback = !fading;
+        }
+
         // SIGNALIS 32-bus hierarchy:
         //   bus:/Music (+ Ambience, Combat, Cutscenes, Room)        -> Music (Tier 0/1)
         //   bus:/Radio (+ Static, Stations, Stations/Distortion)    -> PlayerFeedback (Tier 2; gameplay + FFT tap)

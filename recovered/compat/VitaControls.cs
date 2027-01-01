@@ -96,6 +96,8 @@ namespace Signalis
         static float s_LastDeadzoneStepTime = -10f;
         static Transform s_RebindReturnControlsTr;
         static Transform s_RebindMenuOptionsTr;
+        static GameObject s_RebindPanel;
+        static int s_RebindBackFrame = -1;
 
         static readonly System.Collections.Generic.List<Component> PatchedMenus =
             new System.Collections.Generic.List<Component>();
@@ -826,6 +828,7 @@ namespace Signalis
                 }
                 s_RebindMenuOptionsTr = menuOptionsTr;
                 s_RebindReturnControlsTr = controlsTr;
+                s_RebindPanel = bindsTr.gameObject;
                 if (controlsTr != null)
                     controlsTr.gameObject.SetActive(false);
                 bindsTr.gameObject.SetActive(true);
@@ -833,6 +836,79 @@ namespace Signalis
             catch (Exception ex)
             {
                 Debug.LogWarning("SIGNALIS_VITA: OpenVitaRebindMenu error: " + ex.Message);
+            }
+        }
+
+        // The popup is a sibling of the six tabs and has no Back target.
+        // Leave the active tab unchanged while the popup owns navigation.
+        public static bool RebindOwnsTabs(Component tabs)
+        {
+            return s_RebindPanel != null && tabs.transform == s_RebindMenuOptionsTr &&
+                s_RebindPanel.activeInHierarchy;
+        }
+
+        public static void BackFromRebind()
+        {
+            if (VitaRuntime.RebindConsumedInput() || s_RebindPanel == null || StartHeld()) return;
+            s_RebindBackFrame = Time.frameCount;
+            s_RebindPanel.SetActive(false); // OnDisable restores Controls.
+        }
+
+        static bool StartHeld()
+        {
+            return UnityEngine.Input.GetKey((UnityEngine.KeyCode)357);
+        }
+
+        // PauseMenu handles button release independently of the UI map.
+        // START belongs to the popup until released, even after mapper cleanup.
+        public static bool FilterRebindPause(bool released)
+        {
+            return released && (s_RebindPanel == null || !s_RebindPanel.activeInHierarchy) &&
+                s_RebindBackFrame != Time.frameCount;
+        }
+
+        public static bool BlockRebindNavigation()
+        {
+            return s_RebindBackFrame == Time.frameCount || VitaRuntime.RebindConsumedInput();
+        }
+
+        public static GameObject RebindDefaults(Component menu)
+        {
+            if (menu == null) return null;
+            Transform defaults = FindChild(menu.transform, "Defaults");
+            return defaults != null ? defaults.gameObject : null;
+        }
+
+        public static void RestoreRebindRowScale(Transform row)
+        {
+            if (VitaRuntime.IsVita()) row.localScale = new Vector3(1f, 1f, 1f);
+        }
+
+        public static string FormatRebindPrompt(string localized)
+        {
+            return VitaRuntime.IsVita() ? "<color=#FFFFFF>Press a button   (START cancels)</color>" : localized;
+        }
+
+        public static string RebindActionKey(string key)
+        {
+            // These two Rewired descriptions are display values, not string IDs.
+            if (!VitaRuntime.IsVita()) return key;
+            if (key == "Ready Weapon") return "Help Ready";
+            if (key == "Fire Weapon") return "Help Fire";
+            return key;
+        }
+
+        public static string RebindHelpKey(string key)
+        {
+            switch (key)
+            {
+                case "Tune Radio": return "Help Tune";
+                case "Interact": return "Help Interact";
+                case "Inventory": return "Help Inventory";
+                case "Map": return "Help Map";
+                case "Run": return "Help Run";
+                case "Reload": return "Help Reload";
+                default: return null;
             }
         }
 
@@ -844,6 +920,22 @@ namespace Signalis
             try
             {
                 Transform root = rebindMenu.transform;
+                // The black assignment label relies on an orange glitch sprite
+                // that is absent in the merged Vita UI. Keep the normal show /
+                // hide lifecycle and put a high-contrast prompt below the rows.
+                Transform overlay = FindChild(root, "PollingOverlay");
+                if (overlay != null)
+                {
+                    Transform backdrop = FindChild(overlay, "PollingOverlay (1)");
+                    if (backdrop != null) backdrop.gameObject.SetActive(false);
+                    Transform label = FindChild(overlay, "Label");
+                    if (label != null)
+                    {
+                        label.localPosition = new Vector3(0f, -11.7f, 0.1f);
+                        RectTransform rect = label as RectTransform;
+                        if (rect != null) rect.sizeDelta = new Vector2(32f, 1.8f);
+                    }
+                }
                 Transform topBtns = FindChild(root, "Top Buttons");
                 if (topBtns != null)
                 {
@@ -874,11 +966,14 @@ namespace Signalis
             catch { }
             s_RebindReturnControlsTr = null;
             s_RebindMenuOptionsTr = null;
+            s_RebindPanel = null;
         }
 
         public static bool IsVitaRebindCancelInput(int controllerType, int keyboardKey, string elementName)
         {
             if (!VitaRuntime.IsVita()) return false;
+            // START wins even if Rewired enumerates another button first.
+            if (StartHeld()) return true;
             // Keyboard Escape (27) cancels on any platform; on Vita, Start/Options cancels controller listening.
             if (controllerType == 0 && keyboardKey == 27) return true;
             if (controllerType == 2 && !string.IsNullOrEmpty(elementName))
@@ -982,6 +1077,7 @@ namespace Signalis
                 case "OptionsHint ScaleControllerInter": return FormatRenderModeHint(s_ActiveRenderMode);
                 case "OptionsHint FogControllerInter": return FormatFpsCapHint(VitaRuntime.ActiveFpsCap);
                 case "OptionsHint ReflexControllerInter": return FogQualityHint;
+                case "OptionsHint KBLayoutControllerInter": return "Customize gamepad controls.";
                 default: return localized;
             }
         }

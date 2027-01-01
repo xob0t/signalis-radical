@@ -769,7 +769,7 @@ class RepairedMethods(unittest.TestCase):
         start_mv = dump("Assembly-CSharp", "RebindMenu/<StartListeningDelayed>d__60::MoveNext(")
         self.assertNotIn("UnityEngine.WaitForSeconds::", start_mv)
         self.assertIn("UnityEngine.WaitForSecondsRealtime::.ctor(", start_mv)
-        self.assertIn("VitaRuntime::AreVitaTouchZonesNeutral()", start_mv)
+        self.assertNotIn("VitaRuntime::AreVitaTouchZonesNeutral()", start_mv)
         self.assertLess(start_mv.index("Rewired.InputMapper::Start("), start_mv.index("VitaRuntime::SetRebindListening("))
         self.assertLess(start_mv.index("Rewired.InputMapper::Start("), start_mv.index('ldstr "UI"'))
         self.assertIn("stfld UnityEngine.Coroutine RebindMenu::__vitaCancelCo", start_mv)
@@ -777,6 +777,22 @@ class RepairedMethods(unittest.TestCase):
         for name in ("OnInputMapped", "OnStopped", "OnDisable"):
             body = dump("Assembly-CSharp", f"RebindMenu::{name}(")
             self.assertIn("RebindMenu::__VitaEndListening()", body)
+
+    def test_rebind_cancel_rejects_followup_candidates_and_skips_save(self):
+        names = ("OnIsElementAllowed", "OnInputMapped", "OnInputFieldClicked")
+        methods = dump("Assembly-CSharp", *(f"RebindMenu::{n}(" for n in names)).split("== ")
+        for name, operation in zip(names, ("VitaControls::IsVitaRebindCancelInput",
+                                           "RebindMenu::SaveAllMaps", "RebindMenu::StartListeningDelayed")):
+            body = next(m for m in methods if m.startswith(f"RebindMenu::{name}("))
+            guard = re.search(r"ldfld System.Boolean RebindMenu::cancel\s+IL_\w+: brtrue(?:\.s)? (IL_\w+)", body)
+            self.assertIsNotNone(guard, name)
+            self.assertLess(guard.start(), body.index(operation))
+            self.assertGreater(body.index(guard[1] + ":"), body.index(operation))
+            if name == "OnIsElementAllowed":
+                self.assertRegex(body, rf"stfld System.Boolean RebindMenu::cancel\s+{guard[1]}: ldc.i4.0\s+IL_\w+: ret")
+            else:
+                self.assertLess(guard.start(), body.index("RebindMenu::__VitaEndListening()"))
+                self.assertIn(guard[1] + ": ret", body)
 
     def test_rebind_reachable_call_graph_has_zero_rewind_and_valid_refs(self):
         csc = _find_csc()
@@ -2714,7 +2730,6 @@ class RoomHelpers(unittest.TestCase):
                         if (activeMap == null) return false;
                         EndListening();
                         startCoHandle = nextStartHandle;
-                        if (!VitaRuntime.AreVitaTouchZonesNeutral()) return false;
                         if (!startReturn) {
                             EndListening();
                             return false;
@@ -2746,6 +2761,17 @@ class RoomHelpers(unittest.TestCase):
 
                 class CheckRebind {
                     static void Assert(bool c, string m) { if (!c) throw new Exception("FAIL: " + m); }
+
+                    static void AssertTouch(bool active, string message) {
+                        for (int i = 8; i <= 9; i++) {
+                            float rear;
+                            bool front;
+                            Assert(VitaRuntime.TryGetAxis(0, i, out rear) && rear == (active ? 1f : 0f),
+                                   message + " rear " + i);
+                            Assert(VitaRuntime.TryGetButton(0, i, out front) && front == active,
+                                   message + " front " + i);
+                        }
+                    }
 
                     static FakeMap ResolveActiveMap(Dictionary<int, FakeMap> maps, int layoutC) {
                         FakeMap m;
@@ -2787,18 +2813,27 @@ class RoomHelpers(unittest.TestCase):
                         Assert(host.uiMapsEnabled && !host.overlayActive && !VitaRuntime.IsRebindListening() &&
                                host.cancelCoHandle == 0 && !host.cancel, "Start() failure cleanly restores all state");
 
-                        // 3. Neutral-before-arming blocks arming while Rear L is held, then succeeds once released.
+                        // 3. Held touches must not delay the prompt or create a release binding.
                         host.startReturn = true;
                         Time.frameCount = 51;
-                        VitaRuntime.SetTouchStateForTest(true, false, false, false);
-                        Assert(!host.TryStartListening(3, 4), "non-neutral rear touch defers arming");
-                        Assert(host.uiMapsEnabled && !host.overlayActive && !VitaRuntime.IsRebindListening(),
-                               "waiting for neutral does not prematurely disable UI or show overlay");
-                        Time.frameCount = 52;
-                        VitaRuntime.SetTouchStateForTest(false, false, false, false);
-                        Assert(host.TryStartListening(3, 4), "arms cleanly once neutral");
+                        VitaRuntime.SetRebindMenuOpen(true);
+                        VitaRuntime.SetTouchStateForTest(true, true, true, true);
+                        AssertTouch(false, "neutral baseline while browsing");
+                        Assert(host.TryStartListening(3, 4), "arms even with front and rear touches held");
                         Assert(!host.uiMapsEnabled && host.overlayActive && VitaRuntime.IsRebindListening() &&
                                host.cancelCoHandle == 4, "armed state disables UI, shows overlay, stores cancel handle");
+                        AssertTouch(false, "held touches remain suppressed");
+                        Input.StubPressedKey = 357;
+                        Assert(VitaControls.IsVitaRebindCancelInput(2, 0, "A"),
+                               "physical START vetoes another button polled first");
+                        Input.StubPressedKey = 0;
+                        Assert(!VitaControls.IsVitaRebindCancelInput(2, 0, "A"), "other buttons remain bindable");
+                        Time.frameCount = 52;
+                        VitaRuntime.SetTouchStateForTest(false, false, false, false);
+                        AssertTouch(false, "release creates no transition");
+                        Time.frameCount = 53;
+                        VitaRuntime.SetTouchStateForTest(true, true, true, true);
+                        AssertTouch(true, "fresh touch presses register");
 
                         // 4. Start-cancel -> cleanup stops stored handle, resets cancel, allows repeated remap.
                         host.cancel = true;
@@ -2807,7 +2842,10 @@ class RoomHelpers(unittest.TestCase):
                                !VitaRuntime.IsRebindListening() && host.cancelCoHandle == 0,
                                "Start-cancel / timeout / OnDisable cleanup resets everything");
                         Assert(host.TryStartListening(5, 6), "repeated remap succeeds after cancel");
+                        AssertTouch(false, "held zones are suppressed again in the new session");
                         host.EndListening();
+                        VitaRuntime.SetRebindMenuOpen(false);
+                        AssertTouch(true, "touches work outside the menu");
 
                         // 5. Per-layout isolation: saved Default (0) -> switch to Alternate (1) gets Vita trigger swap
                         //    (does NOT import Default) -> switch back to Default (0) restores Default's custom binds;
