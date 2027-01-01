@@ -32,7 +32,7 @@ Playable on **Windows x64 (`x64-dn2cpp`)** and **PS Vita (`SGNL00001`)** with fu
   - **Shaders & Textures** include cleanroom Cg vertex and fragment programs for 3D, Toon, TMP, post-processing and scene effects (`recovered/cg/cg-programs.txt`), a pre-swizzled Vita texture substitution pack (`tools/build_vita_textures.py`) and compact `data.unity3d` bundle staging (`scripts/vita/stage_data.py`).
 - **Controls & Remapping (`Settings -> Controls`):**
   - Built-in Console Mode with PlayStation button prompts (`Cross`, `Circle`, `Square`, `Triangle`, `L`/`R`, `Rear L`/`Rear R`, `Touch L`/`Touch R`) and rumble disabled.
-  - Ergonomic Vita trigger mapping: physical `L` = Aim Mode, physical `R` = Attack, `Rear L` = Tool/Flashlight, `Rear R` = Reload.
+  - By default, physical `L` toggles the Tool/Flashlight and `R` reloads. Hold `Rear L` to aim and tap `Rear R` to attack. Saved control layouts keep their bindings. To apply the new defaults and clear custom bindings, open `Settings` → `Controls` → `Remap Controls` and select `Defaults` in the gamepad popup.
   - **Rear Deadzone:** configurable rear-touchpad edge deadzone (`Off`, `10%`–`40%`, default `15%`, persisted via `PlayerPrefs`).
   - **Remap Controls:** opens the native `RebindMenu` with custom per-layout persistence to `save/controls.xml` (`Start` cancels listening; keyboard-only tabs hidden).
 - **Audio & Loading:**
@@ -119,7 +119,19 @@ The optional `field_manual` route reads the English Penrose manual in Stern Hall
 
 The optional `school_visibility` route enters the first-person `RES_School` sequence (`Events/ROT_School`), leaves `CullZoneClassRoom` so the classroom culls, and stays inside `CullZoneLibrary` to verify `SchoolPotato::Update()` keeps `Classroom_1` and `LibraryFurniture` active across consecutive frames with a non-blank library backbuffer.
 
-The optional `sidestep_foot_lift` route picks up and equips the flare gun in `EXC_Mines` (`Office (Save Room)`), holds aim (both Vita `L` and PC left trigger), and sidesteps west and east to verify `ikSidestepFootPlacer::LateUpdate()` lifts and grounds both feet in bounded sine arcs while Elster moves horizontally.
+The optional `sidestep_foot_lift` route picks up and equips the flare gun in `EXC_Mines` (`Office (Save Room)`), holds aim (Vita `Rear L` and PC left trigger), and sidesteps west and east to verify `ikSidestepFootPlacer::LateUpdate()` lifts and grounds both feet in bounded sine arcs while Elster moves horizontally.
+
+### Checking the Mess Hall tape pickup
+
+Use a disposable Vita test sandbox with layout 0 (Default) and no `controls.xml`. Run this command under [Radical's device lock](https://github.com/xob0t/radical/blob/main/docs/vita-console.md) with NumPy and Pillow installed. Replace the placeholders with the locked console and the local VPK matching its installed build.
+
+```sh
+python -I tools/playtest_suite.py --target vita --routes tape_pickup --host <console> --vita-run-py ../radical/tools/vita-console/run.py --vpk <installed-vpk> --out work/tape-check
+```
+
+The route moves the cursor over the tape, checks the pickup prompt and verifies that the tape disappears from the desk.
+
+To test a damaged remap on the same layout, append `--tape-remap --tape-layout 0 --dry-run`. The runner writes `work/tape-check/tape_pickup/controls.xml` locally. While holding the lock, copy it to `<test sandbox>/SIGNALIS/save/controls.xml`, run again without `--dry-run`, then remove only the file you staged. Never overwrite existing controls or use real saves. For Alternate, select layout 1 in the sandbox and use `--tape-layout 1` for both commands. The test puts vertical movement on the right stick and duplicates Circle on the horizontal axis so that both loading and repairing the map are necessary for the pickup.
 
 ### Measuring Vita height fog
 

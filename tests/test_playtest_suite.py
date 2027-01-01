@@ -12,6 +12,27 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import playtest_suite as suite
 
 
+class MetroCombatControls(unittest.TestCase):
+    def test_aim_overlaps_attack_before_tool_and_reload(self):
+        script = suite.ROUTES["metro_combat_controls"].build_script()
+        self.assertFalse(suite.validate_input_script(script))
+        for event in (
+            "frame 45 backtouch 0 down 0.200 0.500",
+            "frame 84 backtouch 0 up",
+            "frame 62 backtouch 1 down 0.800 0.500",
+            "frame 66 backtouch 1 up",
+            f"frame 45 axis joystick1 {suite.AXIS_LT} 1.000",
+            f"frame 84 axis joystick1 {suite.AXIS_LT} 0.000",
+            f"frame 62 axis joystick1 {suite.AXIS_RT} 1.000",
+            f"frame 66 axis joystick1 {suite.AXIS_RT} 0.000",
+            f"frame 95 button joystick1 {suite.BTN_L} down",
+            f"frame 101 button joystick1 {suite.BTN_L} up",
+            f"frame 112 button joystick1 {suite.BTN_R} down",
+            f"frame 118 button joystick1 {suite.BTN_R} up",
+        ):
+            self.assertIn(event, script.splitlines())
+
+
 class PersonellBed(unittest.TestCase):
     def setUp(self):
         self.route = suite.ROUTES["personell_bed"]
@@ -312,14 +333,14 @@ class SidestepFootLift(unittest.TestCase):
         self.log = (
             "I Debug    SIGNALIS_BENCH: activated room 'Office (Save Room)' "
             "(RoomComp=True) at (392.0,-4746.0,0.0)\n"
-            f"I input-script frame 505: button joystick1 {suite.BTN_L} down\n"
+            "I input-script frame 505: backtouch 0 down 0.200 0.500\n"
             f"I input-script frame 505: axis joystick1 {suite.AXIS_LT} 1.000\n"
             f"I input-script frame 535: axis joystick1 {suite.AXIS_LS_X} -1.000\n"
             f"I input-script frame 615: axis joystick1 {suite.AXIS_LS_X} 0.000\n"
             f"I input-script frame 620: axis joystick1 {suite.AXIS_LS_X} 1.000\n"
             f"I input-script frame 700: axis joystick1 {suite.AXIS_LS_X} 0.000\n"
             f"I input-script frame 725: axis joystick1 {suite.AXIS_LT} 0.000\n"
-            f"I input-script frame 725: button joystick1 {suite.BTN_L} up\n"
+            "I input-script frame 725: backtouch 0 up\n"
         )
         self.state = suite.StateTsvData()
         self.flare_path = (
@@ -392,10 +413,11 @@ class SidestepFootLift(unittest.TestCase):
         self.assertEqual(suite.parse_args(["--routes", self.route.name]).routes, [self.route.name])
         script = self.route.build_script()
         self.assertFalse(suite.validate_input_script(script))
-        # Must drive both Vita L button and PC Xbox 360 Left Trigger for Aim Mode.
-        self.assertIn(f"frame 505 button joystick1 {suite.BTN_L} down", script)
+        # Aim must not also activate the flashlight.
+        self.assertNotIn(f"button joystick1 {suite.BTN_L} down", script)
+        self.assertIn("frame 505 backtouch 0 down 0.200 0.500", script)
         self.assertIn(f"frame 505 axis joystick1 {suite.AXIS_LT} 1.000", script)
-        self.assertIn(f"frame 725 button joystick1 {suite.BTN_L} up", script)
+        self.assertIn("frame 725 backtouch 0 up", script)
         self.assertIn(f"frame 725 axis joystick1 {suite.AXIS_LT} 0.000", script)
         result = self.verify()
         self.assertTrue(result.passed, result.failures)
@@ -538,6 +560,11 @@ class VitaRebind(unittest.TestCase):
         self.controls.parent.mkdir(parents=True)
         self.saved = ('<VitaControls version="1">\n<Map categoryId="0" layoutId="0">\n'
                       '<Bind action="0" pole="0" elem="8" type="1" range="1" invert="0" />\n'
+                      '<Bind action="0" pole="0" elem="0" type="0" range="0" invert="0" />\n'
+                      '<Bind action="29" pole="0" elem="10" type="1" range="0" invert="0" />\n'
+                      '<Bind action="10" pole="0" elem="11" type="1" range="0" invert="0" />\n'
+                      '<Bind action="5" pole="0" elem="4" type="0" range="1" invert="0" />\n'
+                      '<Bind action="9" pole="0" elem="5" type="0" range="1" invert="0" />\n'
                       '</Map>\n</VitaControls>\n')
         self.controls.write_text(self.saved)
         self.log = "I Debug SIGNALIS_BENCH: loading scene 'Calibration'\n"
@@ -603,6 +630,13 @@ class VitaRebind(unittest.TestCase):
         self.assertTrue(any("controls.xml" in f for f in self.verify().failures))
         self.controls.write_text(self.saved.replace('action="0"', 'action="6"'))
         self.assertTrue(any("Square was not assigned" in f for f in self.verify().failures))
+
+    def test_rebind_preserves_stick_and_default_shoulder_actions(self):
+        for element, label in ((0, "Move Horizontal"), (10, "L Tool"), (11, "R Reload"),
+                               (4, "Rear L Aim"), (5, "Rear R Attack")):
+            with self.subTest(label=label):
+                self.controls.write_text(self.saved.replace(f'elem="{element}"', 'elem="7"'))
+                self.assertTrue(any(label in msg for msg in self.verify().failures))
 
     def test_requires_complete_loadable_square_binding(self):
         for source, replacement in (('version="1"', 'version="2"'), (' range="1"', ''), (' invert="0"', ''),
