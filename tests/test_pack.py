@@ -361,7 +361,7 @@ class PackTests(unittest.TestCase):
 
         controls = (ROOT / "recovered/compat/VitaControls.cs").read_text()
         for needle in (
-            "PlanVitaTriggerSwap(",
+            "PlanVitaDefaultRemovals(",
             "GetVitaControlsXmlPath(",
             "BeginVitaControlsSave(",
             "StageVitaMapBindings(",

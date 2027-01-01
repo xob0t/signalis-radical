@@ -677,6 +677,21 @@ class RepairedMethods(unittest.TestCase):
         self.assertIn("UnityEngine.Object::op_Inequality(", before_mesh)
         self.assertIn("UnityEngine.Object::op_Equality(", before_clear)
 
+    def test_preconnected_controller_loads_active_gameplay_map_before_title(self):
+        # The default layout may never trigger a controller connection or layout
+        # switch. Loading on menu open alone leaves the first trip to the PC broken.
+        startup = dump("Assembly-CSharp", "StartupInitializer/<Start>d__5::MoveNext(")
+        self.assertRegex(startup, r"(?s)VitaRuntime::IsVita\(\).*?brfalse .*?"
+                                  r"LayoutSwitcher::__vitaGameplayMapApplied.*?brtrue .*?"
+                                  r"Rewired.ReInput::get_isReady\(\).*?brfalse .*?"
+                                  r"ldc.i4.1\s+IL_\w+: call System.Void "
+                                  r"LayoutSwitcher::__VitaApplyAllJoysticks\(System.Boolean\)"
+                                  r'.*?ldstr "OpeningCard"')
+        apply = dump("Assembly-CSharp", "LayoutSwitcher::__VitaApplyJoystickControls(")
+        self.assertRegex(apply, r"(?s)Rewired.ControllerMap::get_categoryId\(\).*?"
+                                r"LayoutSwitcher::c\s+IL_\w+: bne.un .*?ldc.i4.1\s+"
+                                r"IL_\w+: stsfld System.Boolean LayoutSwitcher::__vitaGameplayMapApplied")
+
     def test_rebind_and_input_mapper_il_contracts(self):
         # Verify 0 __Rewind calls remain across repaired Rewired SafeDelegate/SafePredicate/
         # ElementAssignment/InputMapper/ControllerMap/ControllerMapSaveData/LoadDefaultMaps/LayoutManager methods.
@@ -721,14 +736,14 @@ class RepairedMethods(unittest.TestCase):
         self.assertIn("Rewired.ControllerMap::get_layoutId()", apply_joy)
         self.assertIn("VitaControls::TryLoadVitaMapBindings(", apply_joy)
         self.assertGreaterEqual(apply_joy.count("Rewired.ControllerMap::ClearElementMaps()"), 2)
-        self.assertEqual(apply_joy.count("Rewired.ControllerMap::CreateElementMap("), 3)
-        # Every single CreateElementMap call (restore, rollback, fallback swap) checks its bool return (zero silent pop).
-        for part in apply_joy.split("Rewired.ControllerMap::CreateElementMap(")[1:]:
-            next_op = part.splitlines()[1]
-            self.assertNotIn(" pop", next_op)
-            self.assertRegex(next_op, r"br(?:true|false)")
+        # Restore, rollback and default cleanup all check the Rewired result.
+        for method, count in (("CreateElementMap", 2), ("DeleteElementMap", 1)):
+            calls = apply_joy.split(f"Rewired.ControllerMap::{method}(")[1:]
+            self.assertEqual(len(calls), count, method)
+            for call in calls:
+                self.assertRegex(call.splitlines()[1], r"br(?:true|false)")
         self.assertEqual(apply_joy.count("VitaControls::LogBindingApplyFailure("), 2)
-        self.assertIn("VitaControls::PlanVitaTriggerSwap(", apply_joy)
+        self.assertIn("VitaControls::PlanVitaDefaultRemovals(", apply_joy)
         self.assertNotIn("AddMapFromXml", apply_joy)
 
         uds_load = dump("Assembly-CSharp", "Rewired.Data.UserDataStore_PlayerPrefs::LoadControllerMap(Int32,")
@@ -747,7 +762,12 @@ class RepairedMethods(unittest.TestCase):
         self.assertIn("LayoutSwitcher::__VitaApplyAllJoysticks(", sw)
 
         defs = dump("Assembly-CSharp", "RebindMenu::setDefaults(")
-        self.assertIn("VitaControls::DeleteVitaControlsXml(", defs)
+        # Rebuild the active layout before saving. Saving layout zero here loses
+        # a later remap made with the Alternate or East layout still selected.
+        self.assertRegex(defs, r"(?s)VitaRuntime::IsVita\(\).*?brfalse .*?VitaControls::DeleteVitaControlsXml\(\)"
+                               r".*?ldsfld System.Int32 LayoutSwitcher::c\s+"
+                               r"IL_\w+: call System.Void LayoutSwitcher::SwitchLayoutController\(System.Int32\)"
+                               r".*?RebindMenu::SaveAllMaps\(\).*?RebindMenu::RedrawUI\(")
 
         get_map = dump("Assembly-CSharp", "RebindMenu::get_controllerMap(")
         self.assertIn("ldsfld System.Int32 LayoutSwitcher::c", get_map)
@@ -1054,16 +1074,20 @@ class RepairedMethods(unittest.TestCase):
                             }
                         }
 
-                        // Verify exact branch destinations and local identities of all 3 checked CreateElementMap call sites.
-                        var creSites = new List<int>();
+                        // Validate restore, rollback and default removal in execution order.
+                        var sites = new List<int>();
+                        var operations = new[] { "CreateElementMap", "CreateElementMap", "DeleteElementMap" };
                         for (int i = 0; i < n; i++) {
                             var mr = code[i].Operand as MethodReference;
-                            if (mr != null && mr.DeclaringType != null && mr.DeclaringType.FullName == "Rewired.ControllerMap" && mr.Name == "CreateElementMap")
-                                creSites.Add(i);
+                            if (mr == null || mr.DeclaringType.FullName != "Rewired.ControllerMap" ||
+                                (mr.Name != "CreateElementMap" && mr.Name != "DeleteElementMap")) continue;
+                            if (sites.Count >= operations.Length || operations[sites.Count] != mr.Name)
+                                errors.Add("Unexpected map operation at " + i + ": " + mr.Name);
+                            sites.Add(i);
                         }
-                        if (creSites.Count != 3) { errors.Add("Expected 3 CreateElementMap sites, found " + creSites.Count); return; }
+                        if (sites.Count != 3) { errors.Add("Expected 3 map mutation sites, found " + sites.Count); return; }
 
-                        // Sites 1 (rollback) and 2 (default-swap): brtrue skips the 4-ins `vFailN = vFailN + 1` block
+                        // Sites 1 (rollback) and 2 (default removal): brtrue skips the 4-ins 'vFailN = vFailN + 1' block
                         // and lands on the loop-index increment (`vK = vK + 1`), verifying exact vFailN and vK local
                         // identities against the loop condition and LogBindingApplyFailure(vCat, vLay, vFailN, isRollback).
                         int[] expectedFlag = { 1, 0 };
@@ -1072,7 +1096,7 @@ class RepairedMethods(unittest.TestCase):
                         int rollbackMapLocal = -1;
                         int rollbackOCntLocal = -1;
                         for (int k = 0; k < 2; k++) {
-                            int s = creSites[k + 1];
+                            int s = sites[k + 1];
                             var br = code[s + 1];
                             if (br.OpCode != OpCodes.Brtrue && br.OpCode != OpCodes.Brtrue_S) {
                                 errors.Add("Site " + (k + 1) + " expected brtrue, got " + br.OpCode);
@@ -1123,7 +1147,7 @@ class RepairedMethods(unittest.TestCase):
                         // Site 0 (restore): brfalse must jump forward to lblRestoreFail (between site 0 and site 1),
                         // starting `ldloc vMap; callvirt Rewired.ControllerMap::ClearElementMaps(); ldloc vOCnt; ldc.i4.0; ble`
                         // with exact vMap and vOCnt local identities matching the rollback loop (and vOCnt != vCreated).
-                        int s0 = creSites[0];
+                        int s0 = sites[0];
                         int vCreatedLocal = (s0 + 2 < n) ? GetLdlocIndex(code[s0 + 2]) : -1;
                         var br0 = code[s0 + 1];
                         if (br0.OpCode != OpCodes.Brfalse && br0.OpCode != OpCodes.Brfalse_S)
@@ -1131,7 +1155,7 @@ class RepairedMethods(unittest.TestCase):
                         else {
                             int t0 = SkipNops(code, idxMap[(Instruction)br0.Operand]);
                             var t0NextMr = (t0 + 1 < n) ? (code[t0 + 1].Operand as MethodReference) : null;
-                            bool isRollbackHdr = (t0 > s0 && t0 < creSites[1] && t0 + 4 < n &&
+                            bool isRollbackHdr = (t0 > s0 && t0 < sites[1] && t0 + 4 < n &&
                                 rollbackMapLocal >= 0 && rollbackOCntLocal >= 0 && rollbackOCntLocal != vCreatedLocal &&
                                 GetLdlocIndex(code[t0]) == rollbackMapLocal &&
                                 code[t0 + 1].OpCode == OpCodes.Callvirt &&
@@ -1330,26 +1354,17 @@ class RepairedMethods(unittest.TestCase):
                         }
                     }
 
-                    static void ApplySwapOnMap(ControllerMap map) {
+                    static void ApplyDefaultsOnMap(ControllerMap map) {
                         var all = map.AllMaps;
                         int n = all.Count;
                         var ids = new int[n]; var acts = new int[n]; var eids = new int[n];
-                        var etypes = new int[n]; var ranges = new int[n];
                         for (int i = 0; i < n; i++) {
                             ids[i] = all[i].id; acts[i] = all[i].actionId;
                             eids[i] = all[i].elementIdentifierId;
-                            etypes[i] = (int)all[i].elementType; ranges[i] = (int)all[i].axisRange;
                         }
-                        var delIds = new int[16]; var cActs = new int[16]; var cEids = new int[16];
-                        var cTypes = new int[16]; var cRanges = new int[16];
-                        int packed = VitaControls.PlanVitaTriggerSwap(
-                            ids, acts, eids, etypes, ranges, delIds, cActs, cEids, cTypes, cRanges);
-                        int delN = packed & 0xFFFF;
-                        int creN = (int)((uint)packed >> 16);
-                        for (int i = 0; i < delN; i++) Assert(map.DeleteElementMap(delIds[i]), "delete " + i);
-                        for (int i = 0; i < creN; i++)
-                            Assert(map.CreateElementMap(cActs[i], Pole.Positive, cEids[i],
-                                (ControllerElementType)cTypes[i], (AxisRange)cRanges[i], false), "create " + i);
+                        var delIds = new int[n];
+                        int count = VitaControls.PlanVitaDefaultRemovals(ids, acts, eids, delIds);
+                        for (int i = 0; i < count; i++) Assert(map.DeleteElementMap(delIds[i]), "delete " + i);
                     }
 
                     static int Main() {
@@ -1399,7 +1414,7 @@ class RepairedMethods(unittest.TestCase):
                         Assert(ownerA.Count == 0 && ownerB.Count == 1, "RemoveEventListeners removed only ownerA");
 
                         // 3. Real sealed ControllerType.Joystick JoystickMap save/reload round-trip via production
-                        //    VitaControls persistence API + real Alternate (layoutId=1) trigger swap & isolation.
+                        //    VitaControls persistence API + real Alternate (layoutId=1) defaults & isolation.
                         string tmpDir = Path.Combine(Path.GetTempPath(), "vita_live_ctrl_" + System.Diagnostics.Process.GetCurrentProcess().Id);
                         string xmlPath = Path.Combine(Path.Combine(tmpDir, "save"), "controls.xml");
                         VitaControls.SetControlsPathOverrideForTest(xmlPath);
@@ -1440,7 +1455,7 @@ class RepairedMethods(unittest.TestCase):
                             }
                             Assert(sSet.SetEquals(rSet), "real ControllerType.Joystick JoystickMap round-tripped identically");
 
-                            // Real Alternate (layoutId=1) JoystickMap: no saved map -> gets PlanVitaTriggerSwap without leaking Default's Touch L bind.
+                            // Real Alternate (layoutId=1) JoystickMap: no saved map -> gets Vita defaults without leaking Default's Touch L bind.
                             Assert(!VitaControls.TryLoadVitaMapBindings(0, 1, out pActs, out pPoles, out pElems, out pTypes, out pRanges, out pInvs),
                                    "Alternate (1) has no saved entry");
                             var altMap = MakeRealJoystickMap(0, 1);
@@ -1453,19 +1468,21 @@ class RepairedMethods(unittest.TestCase):
                             altMap.CreateElementMap(7, Pole.Positive, 9, ControllerElementType.Axis, AxisRange.Positive, false);
                             altMap.CreateElementMap(3, Pole.Positive, 0, ControllerElementType.Button, AxisRange.Full, false);
                             altMap.CreateElementMap(10, Pole.Positive, 9, ControllerElementType.Button, AxisRange.Full, false);
-                            ApplySwapOnMap(altMap);
+                            altMap.CreateElementMap(7, Pole.Positive, 1, ControllerElementType.Button, AxisRange.Full, false);
+                            ApplyDefaultsOnMap(altMap);
+                            Assert(altMap.AllMaps.Count == 8, "only duplicate Sprint and Reload removed");
                             bool altAim = false, altAtk = false, altTool = false, altRel = false, altTouchL = false;
                             foreach (var a in altMap.AllMaps) {
-                                if (a.actionId == 5 && a.elementIdentifierId == 4 && a.elementType == ControllerElementType.Button) altAim = true;
-                                if (a.actionId == 9 && a.elementIdentifierId == 5 && a.elementType == ControllerElementType.Button) altAtk = true;
-                                if (a.actionId == 29 && a.elementIdentifierId == 8 && a.elementType == ControllerElementType.Axis) altTool = true;
-                                if (a.actionId == 10 && a.elementIdentifierId == 9 && a.elementType == ControllerElementType.Axis) altRel = true;
+                                if (a.actionId == 5 && a.elementIdentifierId == 8 && a.elementType == ControllerElementType.Axis && a.axisRange == AxisRange.Positive) altAim = true;
+                                if (a.actionId == 9 && a.elementIdentifierId == 9 && a.elementType == ControllerElementType.Axis && a.axisRange == AxisRange.Positive) altAtk = true;
+                                if (a.actionId == 29 && a.elementIdentifierId == 4 && a.elementType == ControllerElementType.Button) altTool = true;
+                                if (a.actionId == 10 && a.elementIdentifierId == 5 && a.elementType == ControllerElementType.Button) altRel = true;
                                 if (a.actionId == 6 && a.elementIdentifierId == 8) altTouchL = true;
                             }
                             Assert(altAim && altAtk && altTool && altRel && !altTouchL,
-                                   "real Alternate JoystickMap received Vita trigger swap without leaking Default custom binds");
+                                   "real Alternate JoystickMap retained stock shoulder and rear assignments without leaking Default custom binds");
                             Assert(VitaControls.TryLoadVitaMapBindings(0, 0, out pActs, out pPoles, out pElems, out pTypes, out pRanges, out pInvs) && pActs.Length == 6,
-                                   "Default (0) custom binds still intact after Alternate swap");
+                                   "Default (0) custom binds still intact after applying Alternate defaults");
 
                             // 4. Strict full-document validation & merge abort on corrupt/truncated XML and read lock.
                             string validBytes = File.ReadAllText(xmlPath);
@@ -2781,7 +2798,7 @@ class RoomHelpers(unittest.TestCase):
                         return null;
                     }
 
-                    static bool ApplyControlsForLayout(int cat, int lay, int activeLayout, Action<int[], int[]> restore, Action applyDefaultSwap, bool allowSaved) {
+                    static bool ApplyControlsForLayout(int cat, int lay, int activeLayout, Action<int[], int[]> restore, Action applyDefaults, bool allowSaved) {
                         if (allowSaved) {
                             if (cat == 0 && lay != activeLayout) return false;
                             int[] a, p, e, t, r, inv;
@@ -2790,7 +2807,7 @@ class RoomHelpers(unittest.TestCase):
                                 return true;
                             }
                         }
-                        if (cat == 0) applyDefaultSwap();
+                        if (cat == 0) applyDefaults();
                         return false;
                     }
 
@@ -2847,7 +2864,7 @@ class RoomHelpers(unittest.TestCase):
                         VitaRuntime.SetRebindMenuOpen(false);
                         AssertTouch(true, "touches work outside the menu");
 
-                        // 5. Per-layout isolation: saved Default (0) -> switch to Alternate (1) gets Vita trigger swap
+                        // 5. Per-layout isolation: saved Default (0) -> switch to Alternate (1) gets Vita defaults
                         //    (does NOT import Default) -> switch back to Default (0) restores Default's custom binds;
                         //    corrupt/legacy XML falls back; explicit setDefaults deletes controls.xml.
                         string tmpDir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "vita_rebind_ut_" + System.Diagnostics.Process.GetCurrentProcess().Id);
@@ -2865,26 +2882,28 @@ class RoomHelpers(unittest.TestCase):
                                 new[] { 0, 0, 0, 1, 0, 0 });
                             VitaControls.CommitVitaControlsSave();
 
-                            int swappedDef = 0, swappedAlt = 0;
+                            int defaultCount = 0, alternateCount = 0;
                             int restoredCount = 0;
-                            // Active layout = Alternate (1): must NOT import Default (0), MUST apply PlanVitaTriggerSwap to Alternate!
-                            Assert(!ApplyControlsForLayout(0, 1, 1, (a, e) => restoredCount += a.Length, () => swappedAlt++, true),
-                                   "switching to Alternate (1) does not import Default (0)");
-                            Assert(swappedAlt == 1 && restoredCount == 0, "Alternate (1) received Vita default trigger swap");
+                            // Changing layouts must never import the saved Default map.
+                            foreach (int layout in new int[] { 1, 2 }) {
+                                Assert(!ApplyControlsForLayout(0, layout, layout, (a, e) => restoredCount += a.Length, () => alternateCount++, true),
+                                       "switching to layout " + layout + " does not import Default (0)");
+                            }
+                            Assert(alternateCount == 2 && restoredCount == 0, "Alternate and East received Vita defaults");
                             // Inactive layout (0) skipped while Alternate (1) is active
-                            Assert(!ApplyControlsForLayout(0, 0, 1, (a, e) => restoredCount += a.Length, () => swappedDef++, true),
+                            Assert(!ApplyControlsForLayout(0, 0, 1, (a, e) => restoredCount += a.Length, () => defaultCount++, true),
                                    "inactive Default (0) map ignored while Alternate (1) is active");
-                            Assert(swappedDef == 0 && restoredCount == 0, "inactive layout untouched");
-                            // Switch back to Default (0): restores Default's 6 custom bindings without re-running default swap
-                            Assert(ApplyControlsForLayout(0, 0, 0, (a, e) => restoredCount = a.Length, () => swappedDef++, true),
+                            Assert(defaultCount == 0 && restoredCount == 0, "inactive layout untouched");
+                            // Switch back to Default (0): restores Default's 6 custom bindings without applying defaults
+                            Assert(ApplyControlsForLayout(0, 0, 0, (a, e) => restoredCount = a.Length, () => defaultCount++, true),
                                    "switching back to Default (0) restores saved Default map");
-                            Assert(restoredCount == 6 && swappedDef == 0, "all 6 custom Default bindings restored");
+                            Assert(restoredCount == 6 && defaultCount == 0, "all 6 custom Default bindings restored");
 
-                            // Corrupt/legacy XML falls back cleanly to Vita default swap
+                            // Corrupt/legacy XML falls back cleanly to Vita defaults
                             System.IO.File.WriteAllText(VitaControls.GetVitaControlsXmlPath(), "<JoystickMap id='1'/>");
-                            Assert(!ApplyControlsForLayout(0, 0, 0, (a, e) => restoredCount = -1, () => swappedDef++, true),
+                            Assert(!ApplyControlsForLayout(0, 0, 0, (a, e) => restoredCount = -1, () => defaultCount++, true),
                                    "legacy/corrupt XML rejected cleanly");
-                            Assert(swappedDef == 1, "Vita default swap ran after rejected XML");
+                            Assert(defaultCount == 1, "Vita defaults ran after rejected XML");
 
                             VitaControls.DeleteVitaControlsXml();
                             int[] oa, op, oe, ot, orng, oinv;

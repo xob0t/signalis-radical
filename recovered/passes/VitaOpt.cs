@@ -319,7 +319,11 @@ static class VitaOpt
 
         // 2. Inject direct typed LayoutSwitcher::__VitaApplyJoystickControls(int joystickId, bool allowSavedXml)
         //    using Rewired_Core typed APIs (zero reflection on Rewired_Core).
-        MethodDefinition applyJoyControls = InjectVitaApplyJoystickControls(module, ls, rcRef, vitaCtrlRef, changed, log, errors);
+        var gameplayMapApplied = new FieldDefinition("__vitaGameplayMapApplied",
+            FieldAttributes.Assembly | FieldAttributes.Static, module.TypeSystem.Boolean);
+        ls.Fields.Add(gameplayMapApplied);
+        MethodDefinition applyJoyControls = InjectVitaApplyJoystickControls(module, ls, rcRef, vitaCtrlRef,
+            gameplayMapApplied, changed, log, errors);
         if (applyJoyControls != null)
             hits++;
 
@@ -336,18 +340,19 @@ static class VitaOpt
                 }))
             {
                 changed.Add(setupJoy);
-                log.Add(Tag + " hooked LayoutSwitcher::SetupCurrentLayoutOnJoystick -> Vita saved XML / L/R trigger swap");
+                log.Add(Tag + " hooked LayoutSwitcher::SetupCurrentLayoutOnJoystick -> Vita saved XML / gameplay defaults");
                 hits++;
             }
         }
 
         // 4. LayoutSwitcher::SwitchLayoutController(int) postfix -> preserve & reapply saved controls.xml
         //    (OptionsMenu::ReapplyControllerLayouts invokes this on reconnect and startup init; only
-        //    explicit RebindMenu::setDefaults deletes controls.xml). Falls back to Vita L/R trigger swap
+        //    explicit RebindMenu::setDefaults deletes controls.xml). Falls back to Vita gameplay defaults
         //    when no valid controls.xml is loaded.
         MethodDefinition applyAllJoys = InjectVitaApplyAllJoysticks(module, ls, rcRef, applyJoyControls, changed, errors);
         MethodDefinition switchCtrl = ls.Methods.FirstOrDefault(
-            m => m.Name == "SwitchLayoutController" && m.Parameters.Count == 1 && m.HasBody);
+            m => m.Name == "SwitchLayoutController" && m.IsStatic && m.HasBody &&
+                 m.Parameters.Count == 1 && m.Parameters[0].ParameterType.MetadataType == MetadataType.Int32);
         if (switchCtrl != null && applyAllJoys != null)
         {
             if (AppendVitaBeforeRet(switchCtrl, isVita, il => new[]
@@ -357,9 +362,44 @@ static class VitaOpt
                 }))
             {
                 changed.Add(switchCtrl);
-                log.Add(Tag + " hooked LayoutSwitcher::SwitchLayoutController -> preserve controls.xml / Vita L/R trigger swap");
+                log.Add(Tag + " hooked LayoutSwitcher::SwitchLayoutController -> preserve controls.xml / Vita gameplay defaults");
                 hits++;
             }
+        }
+
+        // A built-in pad can connect before the game's listeners subscribe. The
+        // default layout (c == 0) also skips SwitchLayoutController at startup.
+        // Fill this gap once after the startup yield, when options and Rewired
+        // are ready, without replacing a map already applied by either path.
+        var startupMethods = new List<MethodDefinition>();
+        AddNestedMoveNextIfFound(startupMethods, module.GetType("StartupInitializer"), "<Start>d__");
+        var startup = startupMethods.FirstOrDefault();
+        var opening = startup == null ? null : startup.Body.Instructions.FirstOrDefault(i =>
+            i.OpCode == OpCodes.Ldstr && (string)i.Operand == "OpeningCard" &&
+            i.Next != null && Uses(i.Next, "NewApplication", "LoadLevel"));
+        if (opening == null || applyAllJoys == null)
+            errors.Add(Tag + ": missing StartupInitializer opening transition or joystick importer");
+        else
+        {
+            Repairs.Cleanup.LongBranches(startup.Body);
+            var il = startup.Body.GetILProcessor();
+            var ready = new MethodReference("get_isReady", module.TypeSystem.Boolean,
+                new TypeReference("Rewired", "ReInput", module, rcRef)) { HasThis = false };
+            var nextScene = il.Create(OpCodes.Ldstr, (string)opening.Operand);
+            opening.OpCode = OpCodes.Call;
+            opening.Operand = isVita;
+            Insert(startup, opening.Next,
+                il.Create(OpCodes.Brfalse, nextScene),
+                il.Create(OpCodes.Ldsfld, gameplayMapApplied),
+                il.Create(OpCodes.Brtrue, nextScene),
+                il.Create(OpCodes.Call, ready),
+                il.Create(OpCodes.Brfalse, nextScene),
+                il.Create(OpCodes.Ldc_I4_1),
+                il.Create(OpCodes.Call, applyAllJoys),
+                nextScene);
+            changed.Add(startup);
+            log.Add(Tag + " hooked StartupInitializer::Start -> apply initial Vita joystick maps");
+            hits++;
         }
 
         // 5-10. OptionsMenu Controls tab hooks (Rear Deadzone slider on Mouse Aim Sens + Remap Controls on KBLayout).
@@ -537,7 +577,7 @@ static class VitaOpt
         //        OnInputFieldClicked, OnInputMapped, OnStopped, OnIsElementAllowed, RedrawUI labels,
         //        and WaitForSeconds -> WaitForSecondsRealtime in StartListeningDelayed/checkForCancel).
         MethodDefinition saveJoyControls = InjectVitaSaveJoystickControls(module, ls, rcRef, vitaCtrlRef, changed, log, errors);
-        hits += HookRebindMenuVita(module, rm, ls, rcRef, coreRef, vitaCtrlRef, vitaRtRef, applyAllJoys, saveJoyControls, changed, log, errors);
+        hits += HookRebindMenuVita(module, rm, ls, rcRef, coreRef, vitaCtrlRef, vitaRtRef, applyAllJoys, saveJoyControls, switchCtrl, changed, log, errors);
 
         // Guard unused desktop Rewired.Data.UserDataStore_PlayerPrefs::LoadControllerMap(int, ...) on Vita
         // so Vita never routes into PlayerPrefs / Rewired XML deserialization (uses VitaControls controls.xml).
@@ -568,7 +608,7 @@ static class VitaOpt
 
     static MethodDefinition InjectVitaApplyJoystickControls(
         ModuleDefinition module, TypeDefinition ls, AssemblyNameReference rcRef, TypeReference vitaCtrlRef,
-        ISet<MethodDefinition> changed, List<string> log, List<string> errors)
+        FieldDefinition gameplayMapApplied, ISet<MethodDefinition> changed, List<string> log, List<string> errors)
     {
         AssemblyNameReference mscorlibRef = module.AssemblyReferences.FirstOrDefault(r => r.Name == "mscorlib");
         FieldDefinition fLsC = ls.Fields.FirstOrDefault(f => f.Name == "c" && f.IsStatic);
@@ -646,9 +686,9 @@ static class VitaOpt
         for (int pIdx = 0; pIdx < 6; pIdx++)
             tryLoadMap.Parameters.Add(new ParameterDefinition(intArrByRef));
 
-        var planSwap = new MethodReference("PlanVitaTriggerSwap", module.TypeSystem.Int32, vitaCtrlRef) { HasThis = false };
-        for (int pIdx = 0; pIdx < 10; pIdx++)
-            planSwap.Parameters.Add(new ParameterDefinition(intArr));
+        var planRemovals = new MethodReference("PlanVitaDefaultRemovals", module.TypeSystem.Int32, vitaCtrlRef) { HasThis = false };
+        for (int pIdx = 0; pIdx < 4; pIdx++)
+            planRemovals.Parameters.Add(new ParameterDefinition(intArr));
 
         var logApplyFail = new MethodReference("LogBindingApplyFailure", module.TypeSystem.Void, vitaCtrlRef) { HasThis = false };
         logApplyFail.Parameters.Add(new ParameterDefinition(module.TypeSystem.Int32));
@@ -693,23 +733,14 @@ static class VitaOpt
         var vIds = new VariableDefinition(intArr);
         var vActs = new VariableDefinition(intArr);
         var vEids = new VariableDefinition(intArr);
-        var vEtypes = new VariableDefinition(intArr);
-        var vRanges = new VariableDefinition(intArr);
         var vDelIds = new VariableDefinition(intArr);
-        var vCActs = new VariableDefinition(intArr);
-        var vCEids = new VariableDefinition(intArr);
-        var vCEtypes = new VariableDefinition(intArr);
-        var vCRanges = new VariableDefinition(intArr);
-        var vPacked = new VariableDefinition(module.TypeSystem.Int32);
         var vDelN = new VariableDefinition(module.TypeSystem.Int32);
-        var vCreN = new VariableDefinition(module.TypeSystem.Int32);
         foreach (var v in new[] {
             vPlayer, vMaps, vI, vMapList, vMap, vCat, vLay,
             vSActs, vSPoles, vSEids, vSEtypes, vSRanges, vSInvs,
             vOActs, vOPoles, vOEids, vOEtypes, vORanges, vOInvs, vOCnt, vCreated, vFailN,
             vAems, vCnt, vK, vAem,
-            vIds, vActs, vEids, vEtypes, vRanges, vDelIds, vCActs, vCEids, vCEtypes, vCRanges,
-            vPacked, vDelN, vCreN })
+            vIds, vActs, vEids, vDelIds, vDelN })
             m.Body.Variables.Add(v);
 
         ILProcessor il = m.Body.GetILProcessor();
@@ -725,16 +756,14 @@ static class VitaOpt
         Instruction lblRollbackLoop = il.Create(OpCodes.Nop);
         Instruction lblRollbackOk = il.Create(OpCodes.Nop);
         Instruction lblRollbackCheck = il.Create(OpCodes.Nop);
-        Instruction lblTrySwap = il.Create(OpCodes.Nop);
+        Instruction lblDefaults = il.Create(OpCodes.Nop);
         Instruction lblMapNext = il.Create(OpCodes.Nop);
         Instruction lblMapCheck = il.Create(OpCodes.Nop);
         Instruction lblFillLoop = il.Create(OpCodes.Nop);
         Instruction lblFillCheck = il.Create(OpCodes.Nop);
         Instruction lblDelLoop = il.Create(OpCodes.Nop);
         Instruction lblDelCheck = il.Create(OpCodes.Nop);
-        Instruction lblCreLoop = il.Create(OpCodes.Nop);
-        Instruction lblCreOk = il.Create(OpCodes.Nop);
-        Instruction lblCreCheck = il.Create(OpCodes.Nop);
+        Instruction lblDelOk = il.Create(OpCodes.Nop);
 
         // player = ReInput.players.GetPlayer(0); if (player == null) return; maps = player.controllers.maps;
         il.Append(il.Create(OpCodes.Call, getPlayers));
@@ -781,12 +810,14 @@ static class VitaOpt
         // If allowSavedXml: skip inactive gameplay maps (cat == 0 && lay != LayoutSwitcher.c)
         // and restore saved bindings matching exact (cat, lay) directly via ClearElementMaps + CreateElementMap.
         il.Append(il.Create(OpCodes.Ldarg_1));
-        il.Append(il.Create(OpCodes.Brfalse, lblTrySwap));
+        il.Append(il.Create(OpCodes.Brfalse, lblDefaults));
         il.Append(il.Create(OpCodes.Ldloc, vCat));
         il.Append(il.Create(OpCodes.Brtrue, lblCheckSaved));
         il.Append(il.Create(OpCodes.Ldloc, vLay));
         il.Append(il.Create(OpCodes.Ldsfld, fLsC));
         il.Append(il.Create(OpCodes.Bne_Un, lblMapNext));
+        il.Append(il.Create(OpCodes.Ldc_I4_1));
+        il.Append(il.Create(OpCodes.Stsfld, gameplayMapApplied));
 
         il.Append(lblCheckSaved);
         il.Append(il.Create(OpCodes.Ldloc, vCat));
@@ -798,10 +829,10 @@ static class VitaOpt
         il.Append(il.Create(OpCodes.Ldloca, vSRanges));
         il.Append(il.Create(OpCodes.Ldloca, vSInvs));
         il.Append(il.Create(OpCodes.Call, tryLoadMap));
-        il.Append(il.Create(OpCodes.Brfalse, lblTrySwap));
+        il.Append(il.Create(OpCodes.Brfalse, lblDefaults));
 
         // Snapshot existing map bindings before ClearElementMaps() so any CreateElementMap failure
-        // rolls back cleanly to defaults + PlanVitaTriggerSwap instead of leaving half-cleared binds.
+        // rolls back cleanly to the Vita defaults instead of leaving half-cleared binds.
         il.Append(il.Create(OpCodes.Ldc_I4_0));
         il.Append(il.Create(OpCodes.Stloc, vOCnt));
         il.Append(il.Create(OpCodes.Ldloc, vMap));
@@ -906,13 +937,13 @@ static class VitaOpt
         il.Append(il.Create(OpCodes.Br, lblMapNext));
 
         // Failure recovery: clear half-populated map, roll back original snapshot (counting/logging any
-        // CreateElementMap failures without aborting remaining bindings), and fall through to PlanVitaTriggerSwap.
+        // CreateElementMap failures without aborting remaining bindings), and fall through to the Vita defaults.
         il.Append(lblRestoreFail);
         il.Append(il.Create(OpCodes.Ldloc, vMap));
         il.Append(il.Create(OpCodes.Callvirt, mapClear));
         il.Append(il.Create(OpCodes.Ldloc, vOCnt));
         il.Append(il.Create(OpCodes.Ldc_I4_0));
-        il.Append(il.Create(OpCodes.Ble, lblTrySwap));
+        il.Append(il.Create(OpCodes.Ble, lblDefaults));
         il.Append(il.Create(OpCodes.Ldc_I4_0));
         il.Append(il.Create(OpCodes.Stloc, vFailN));
         il.Append(il.Create(OpCodes.Ldc_I4_0));
@@ -957,15 +988,15 @@ static class VitaOpt
         il.Append(il.Create(OpCodes.Blt, lblRollbackLoop));
         il.Append(il.Create(OpCodes.Ldloc, vFailN));
         il.Append(il.Create(OpCodes.Ldc_I4_0));
-        il.Append(il.Create(OpCodes.Ble, lblTrySwap));
+        il.Append(il.Create(OpCodes.Ble, lblDefaults));
         il.Append(il.Create(OpCodes.Ldloc, vCat));
         il.Append(il.Create(OpCodes.Ldloc, vLay));
         il.Append(il.Create(OpCodes.Ldloc, vFailN));
         il.Append(il.Create(OpCodes.Ldc_I4_1));
         il.Append(il.Create(OpCodes.Call, logApplyFail));
 
-        // Fallback: no saved map for this (cat, lay) (or explicit reset) -> apply Vita default L/R trigger swap on gameplay maps.
-        il.Append(lblTrySwap);
+        // Fallback: no saved map for this (cat, lay) (or explicit reset) -> remove redundant secondary bindings on gameplay maps.
+        il.Append(lblDefaults);
         il.Append(il.Create(OpCodes.Ldloc, vCat));
         il.Append(il.Create(OpCodes.Brtrue, lblMapNext));
         il.Append(il.Create(OpCodes.Ldloc, vMap));
@@ -980,18 +1011,12 @@ static class VitaOpt
         il.Append(il.Create(OpCodes.Ldc_I4_0));
         il.Append(il.Create(OpCodes.Ble, lblMapNext));
 
-        // Allocate input & output arrays.
-        foreach (var arrV in new[] { vIds, vActs, vEids, vEtypes, vRanges })
+        // Keep the live Rewired entries, including the original trigger metadata.
+        foreach (var arrV in new[] { vIds, vActs, vEids, vDelIds })
         {
             il.Append(il.Create(OpCodes.Ldloc, vCnt));
             il.Append(il.Create(OpCodes.Newarr, module.TypeSystem.Int32));
             il.Append(il.Create(OpCodes.Stloc, arrV));
-        }
-        foreach (var outV in new[] { vDelIds, vCActs, vCEids, vCEtypes, vCRanges })
-        {
-            il.Append(il.Create(OpCodes.Ldc_I4, 16));
-            il.Append(il.Create(OpCodes.Newarr, module.TypeSystem.Int32));
-            il.Append(il.Create(OpCodes.Stloc, outV));
         }
 
         // Fill input arrays from aems[0..cnt-1].
@@ -1007,8 +1032,6 @@ static class VitaOpt
             new KeyValuePair<VariableDefinition, MethodReference>(vIds, aemId),
             new KeyValuePair<VariableDefinition, MethodReference>(vActs, aemActId),
             new KeyValuePair<VariableDefinition, MethodReference>(vEids, aemElemId),
-            new KeyValuePair<VariableDefinition, MethodReference>(vEtypes, aemElemType),
-            new KeyValuePair<VariableDefinition, MethodReference>(vRanges, aemAxisRange),
         })
         {
             il.Append(il.Create(OpCodes.Ldloc, pair.Key));
@@ -1026,19 +1049,12 @@ static class VitaOpt
         il.Append(il.Create(OpCodes.Ldloc, vCnt));
         il.Append(il.Create(OpCodes.Blt, lblFillLoop));
 
-        // Call PlanVitaTriggerSwap(...).
-        foreach (var argV in new[] { vIds, vActs, vEids, vEtypes, vRanges, vDelIds, vCActs, vCEids, vCEtypes, vCRanges })
+        foreach (var argV in new[] { vIds, vActs, vEids, vDelIds })
             il.Append(il.Create(OpCodes.Ldloc, argV));
-        il.Append(il.Create(OpCodes.Call, planSwap));
-        il.Append(il.Create(OpCodes.Stloc, vPacked));
-        il.Append(il.Create(OpCodes.Ldloc, vPacked));
-        il.Append(il.Create(OpCodes.Ldc_I4, 0xFFFF));
-        il.Append(il.Create(OpCodes.And));
+        il.Append(il.Create(OpCodes.Call, planRemovals));
         il.Append(il.Create(OpCodes.Stloc, vDelN));
-        il.Append(il.Create(OpCodes.Ldloc, vPacked));
-        il.Append(il.Create(OpCodes.Ldc_I4, 16));
-        il.Append(il.Create(OpCodes.Shr_Un));
-        il.Append(il.Create(OpCodes.Stloc, vCreN));
+        il.Append(il.Create(OpCodes.Ldc_I4_0));
+        il.Append(il.Create(OpCodes.Stloc, vFailN));
 
         // Delete loop
         il.Append(il.Create(OpCodes.Ldc_I4_0));
@@ -1050,7 +1066,12 @@ static class VitaOpt
         il.Append(il.Create(OpCodes.Ldloc, vK));
         il.Append(il.Create(OpCodes.Ldelem_I4));
         il.Append(il.Create(OpCodes.Callvirt, delElemMap));
-        il.Append(il.Create(OpCodes.Pop));
+        il.Append(il.Create(OpCodes.Brtrue, lblDelOk));
+        il.Append(il.Create(OpCodes.Ldloc, vFailN));
+        il.Append(il.Create(OpCodes.Ldc_I4_1));
+        il.Append(il.Create(OpCodes.Add));
+        il.Append(il.Create(OpCodes.Stloc, vFailN));
+        il.Append(lblDelOk);
         il.Append(il.Create(OpCodes.Ldloc, vK));
         il.Append(il.Create(OpCodes.Ldc_I4_1));
         il.Append(il.Create(OpCodes.Add));
@@ -1059,44 +1080,6 @@ static class VitaOpt
         il.Append(il.Create(OpCodes.Ldloc, vK));
         il.Append(il.Create(OpCodes.Ldloc, vDelN));
         il.Append(il.Create(OpCodes.Blt, lblDelLoop));
-
-        // Create loop (counts & logs any CreateElementMap failures instead of silently popping)
-        il.Append(il.Create(OpCodes.Ldc_I4_0));
-        il.Append(il.Create(OpCodes.Stloc, vFailN));
-        il.Append(il.Create(OpCodes.Ldc_I4_0));
-        il.Append(il.Create(OpCodes.Stloc, vK));
-        il.Append(il.Create(OpCodes.Br, lblCreCheck));
-        il.Append(lblCreLoop);
-        il.Append(il.Create(OpCodes.Ldloc, vMap));
-        il.Append(il.Create(OpCodes.Ldloc, vCActs));
-        il.Append(il.Create(OpCodes.Ldloc, vK));
-        il.Append(il.Create(OpCodes.Ldelem_I4));
-        il.Append(il.Create(OpCodes.Ldc_I4_0)); // Pole.Positive
-        il.Append(il.Create(OpCodes.Ldloc, vCEids));
-        il.Append(il.Create(OpCodes.Ldloc, vK));
-        il.Append(il.Create(OpCodes.Ldelem_I4));
-        il.Append(il.Create(OpCodes.Ldloc, vCEtypes));
-        il.Append(il.Create(OpCodes.Ldloc, vK));
-        il.Append(il.Create(OpCodes.Ldelem_I4));
-        il.Append(il.Create(OpCodes.Ldloc, vCRanges));
-        il.Append(il.Create(OpCodes.Ldloc, vK));
-        il.Append(il.Create(OpCodes.Ldelem_I4));
-        il.Append(il.Create(OpCodes.Ldc_I4_0)); // invert = false
-        il.Append(il.Create(OpCodes.Callvirt, creElemMap));
-        il.Append(il.Create(OpCodes.Brtrue, lblCreOk));
-        il.Append(il.Create(OpCodes.Ldloc, vFailN));
-        il.Append(il.Create(OpCodes.Ldc_I4_1));
-        il.Append(il.Create(OpCodes.Add));
-        il.Append(il.Create(OpCodes.Stloc, vFailN));
-        il.Append(lblCreOk);
-        il.Append(il.Create(OpCodes.Ldloc, vK));
-        il.Append(il.Create(OpCodes.Ldc_I4_1));
-        il.Append(il.Create(OpCodes.Add));
-        il.Append(il.Create(OpCodes.Stloc, vK));
-        il.Append(lblCreCheck);
-        il.Append(il.Create(OpCodes.Ldloc, vK));
-        il.Append(il.Create(OpCodes.Ldloc, vCreN));
-        il.Append(il.Create(OpCodes.Blt, lblCreLoop));
         il.Append(il.Create(OpCodes.Ldloc, vFailN));
         il.Append(il.Create(OpCodes.Ldc_I4_0));
         il.Append(il.Create(OpCodes.Ble, lblMapNext));
@@ -1500,7 +1483,7 @@ static class VitaOpt
         ModuleDefinition module, TypeDefinition rm, TypeDefinition ls,
         AssemblyNameReference rcRef, AssemblyNameReference coreRef,
         TypeReference vitaCtrlRef, TypeReference vitaRtRef,
-        MethodDefinition applyAllJoys, MethodDefinition saveJoyControls,
+        MethodDefinition applyAllJoys, MethodDefinition saveJoyControls, MethodDefinition switchCtrl,
         ISet<MethodDefinition> changed, List<string> log, List<string> errors)
     {
         AssemblyNameReference mscorlibRef = module.AssemblyReferences.FirstOrDefault(r => r.Name == "mscorlib");
@@ -1961,10 +1944,22 @@ static class VitaOpt
 
         // 1. RebindMenu::OnEnable() postfix -> VitaControls.OnRebindMenuOpened(this) + this.OnControllerSelected()
         MethodDefinition rmEnable = rm.Methods.FirstOrDefault(m => m.Name == "OnEnable" && m.Parameters.Count == 0 && m.HasBody);
-        if (rmEnable != null && onCtrlSel != null)
+        if (rmEnable != null && onCtrlSel != null && fInputMapper != null)
         {
+            // Rewired otherwise lets a single button replace an entire stick axis.
+            // The separate positive and negative direction rows still accept buttons.
+            var optionsRef = new TypeReference("", "Options", module, rcRef) { DeclaringType = imRef };
+            var getOptions = new MethodReference("get_options", optionsRef, imRef) { HasThis = true };
+            var allowFullAxisButtons = new MethodReference("set_allowButtonsOnFullAxisAssignment",
+                module.TypeSystem.Void, optionsRef) { HasThis = true };
+            allowFullAxisButtons.Parameters.Add(new ParameterDefinition(module.TypeSystem.Boolean));
             if (AppendVitaBeforeRet(rmEnable, isVita, il => new[]
                 {
+                    il.Create(OpCodes.Ldarg_0),
+                    il.Create(OpCodes.Ldfld, fInputMapper),
+                    il.Create(OpCodes.Callvirt, getOptions),
+                    il.Create(OpCodes.Ldc_I4_0),
+                    il.Create(OpCodes.Callvirt, allowFullAxisButtons),
                     il.Create(OpCodes.Ldarg_0),
                     il.Create(OpCodes.Call, onOpened),
                     il.Create(OpCodes.Ldarg_0),
@@ -2050,7 +2045,7 @@ static class VitaOpt
             hits++;
         }
 
-        // 4. RebindMenu::LoadAllMaps() prefix -> load saved controls.xml (or apply Vita L/R swap) + RedrawUI()
+        // 4. RebindMenu::LoadAllMaps() prefix -> load saved controls.xml (or apply Vita gameplay defaults) + RedrawUI()
         if (loadAll != null && applyAllJoys != null && redrawUi != null)
         {
             Repairs.Cleanup.LongBranches(loadAll.Body);
@@ -2068,15 +2063,17 @@ static class VitaOpt
             hits++;
         }
 
-        // 5. RebindMenu::setDefaults() postfix -> explicit user Reset deletes saved XML, applies Vita L/R swap, saves & redraws
+        // 5. LoadDefaultMaps rebuilds the configured layout, which can differ from
+        // LayoutSwitcher.c. Reselect it before saving so Alternate and East stay editable.
+        // With the XML removed, the switch hook applies the Vita gameplay defaults.
         MethodDefinition setDef = rm.Methods.FirstOrDefault(m => m.Name == "setDefaults" && m.Parameters.Count == 0 && m.HasBody);
-        if (setDef != null && applyAllJoys != null && saveAll != null && redrawUi != null)
+        if (setDef != null && switchCtrl != null && fLsC != null && applyAllJoys != null && saveAll != null && redrawUi != null)
         {
             if (AppendVitaBeforeRet(setDef, isVita, il => new[]
                 {
                     il.Create(OpCodes.Call, delXml),
-                    il.Create(OpCodes.Ldc_I4_0),
-                    il.Create(OpCodes.Call, applyAllJoys),
+                    il.Create(OpCodes.Ldsfld, fLsC),
+                    il.Create(OpCodes.Call, switchCtrl),
                     il.Create(OpCodes.Ldarg_0),
                     il.Create(OpCodes.Call, saveAll),
                     il.Create(OpCodes.Ldarg_0),
@@ -2084,7 +2081,7 @@ static class VitaOpt
                 }))
             {
                 changed.Add(setDef);
-                log.Add(Tag + " hooked RebindMenu::setDefaults -> explicit reset + Vita L/R default swap + save");
+                log.Add(Tag + " hooked RebindMenu::setDefaults -> reselect active layout + Vita gameplay defaults + save");
                 hits++;
             }
         }
