@@ -84,10 +84,18 @@ class VitaStagingOptions(unittest.TestCase):
                   mock.patch.object(stage_data, "unpack_data_bundle", return_value=unpacked),
                   mock.patch.object(stage_data, "maybe_build_shader_catalog", return_value=None),
                   mock.patch.object(stage_data.port, "ensure_fmod_events", return_value=events) as ensure,
+                  mock.patch.object(stage_data.port, "WORK", game),
+                  mock.patch.object(stage_data.vita_first_use, "scan", return_value=[
+                      (*key, i) for i, key in enumerate(stage_data.vita_first_use.TARGETS, 1)
+                  ]) as scan,
                   mock.patch.object(stage_data, "write_stage_dir") as write):
                 stage_data.main(["--game", str(game), "--full", "--dry-run"])
             ensure.assert_called_once_with(game, game, bundle_sha=digest)
             self.assertIn((events, "StreamingAssets/events.json"), write.call_args.args[2])
+            scan.assert_called_once_with(unpacked)
+            first_use = game / "radical-first-use.txt"
+            self.assertIn((first_use, first_use.name), write.call_args.args[2])
+            self.assertIn("PEN_Wreck\tvar\t", first_use.read_text())
 
     def test_probe_requires_console_dry_run(self):
         for args in (["--probe"], ["--probe", "--dry-run"], ["--console", "test", "--probe"]):

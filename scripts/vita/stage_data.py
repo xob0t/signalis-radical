@@ -10,8 +10,8 @@ for SIGNALIS's single-bundle `SIGNALIS_Data/data.unity3d` layout (keeping the St
 3. Collects the staged `Data/` tree:
    - Default compact bundle mode: ships `data.unity3d` (581.8 MiB) + `Resources/unity default resources`
      + `radical-textures/` (39.6 MiB) + `radical-textures.required` + `radical-shaders.bin` + `StreamingAssets/*.bank`
-     + `StreamingAssets/events.json` (~921 MiB total, 22 files — over 2x smaller than loose unpacked files and faster
-     to load & FTP to `ux0:`).
+     + `radical-first-use.txt` + `StreamingAssets/events.json` (~921 MiB total,
+       over 2x smaller than loose unpacked files and faster to load & FTP to `ux0:`).
    - Loose mode (`--loose`): ships unpacked files omitting skippable `.resS` streams.
 4. Generates `2020.3.36f1.bin` + `2020.3.34f1.bin` type-tree schemas and either:
    - writes locally to `work/vita-stage/` (default),
@@ -42,6 +42,7 @@ sys.path.insert(0, str(REPO / "tools"))
 import build_vita_textures  # noqa: E402
 import locate  # noqa: E402
 import port  # noqa: E402
+import vita_first_use  # noqa: E402
 
 UNITY_VERSION = port.UNITY_VERSION
 UNPACKED_DEFAULT = port.WORK / "unpacked-data"
@@ -556,6 +557,9 @@ def main(argv=None):
             subst,
             use_bundle=not a.loose,
         )
+        first_use = port.WORK / "radical-first-use.txt"
+        first_use.write_bytes(vita_first_use.manifest(vita_first_use.scan(unpacked_dir)))
+        data_entries.append((first_use, first_use.name))
         if skipped_bytes:
             print(f"slim: omitted {skipped_bytes / 2**20:.1f} MiB of skippable .resS streams", flush=True)
 

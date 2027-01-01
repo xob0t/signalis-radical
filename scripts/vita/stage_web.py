@@ -25,6 +25,7 @@ import export_builtin_cg
 PUBLIC = port.WORK / "web-builder"
 PORT_PY = {
     "builder.py": "web/builder.py",
+    "vita_first_use.py": "tools/vita_first_use.py",
     "build_vita_textures.py": "tools/build_vita_textures.py",
     "build_vita_glyphs.py": "tools/build_vita_glyphs.py",
     "export_fmod.py": "tools/export_fmod.py",

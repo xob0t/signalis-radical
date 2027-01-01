@@ -1,0 +1,40 @@
+// Hidden/NoiseAndGrain pass 0. The outdoor camera supplies a private material
+// with an out-of-range mid-grey point. Other users keep the regular film grain.
+uniform sampler2D _MainTex;
+uniform sampler2D _NoiseTex;
+uniform float3 _NoiseAmount;
+uniform float3 _MidGrey;
+uniform float3 _NoisePerChannel;
+
+half4 main(float2 uv : TEXCOORD0) : COLOR {
+    half4 scene = (half4)tex2D(_MainTex, uv);
+    if (_MidGrey.x != -1.0) {
+        half3 grain = (half3)tex2D(_NoiseTex, frac(uv * 8.0)).rgb - half(0.5);
+        scene.rgb = saturate(scene.rgb + grain * (half)_NoiseAmount.x);
+        return scene;
+    }
+
+    // Shear three differently scaled samples of the same repeating cloud map.
+    // Keep scrolling in float so small changes survive a long pause on the path.
+    float2 p = uv - float2(0.5, 0.5);
+    float2 q = p + _NoisePerChannel.xy;
+    float t = _NoiseAmount.z;
+    float2 farUV = q * float2(0.24, 0.16) + q.yx * float2(0.04, -0.03) + t * float2(0.056, 0.009);
+    float2 midUV = q * float2(0.57, 0.66) + q.yx * float2(-0.16, 0.32) + t * float2(0.19, 0.075);
+    float2 nearUV = q * float2(2.47, 2.55) + q.yx * float2(0.89, 1.25) + t * float2(0.82, 0.33);
+    half3 clouds = half3(tex2D(_NoiseTex, farUV).r,
+                         tex2D(_NoiseTex, midUV).r,
+                         tex2D(_NoiseTex, nearUV).r);
+    half gust = dot(clouds - half(0.52), half3(0.24, 0.115, 0.049));
+    half2 d = (half2)p;
+    half light = half(1.038) - dot(d * d, half2(0.56, 0.31)) + gust;
+    half3 snow = half3(light - half(0.083), light, light + half(0.048));
+
+    // Preserve the dark silhouettes of nearby posts. The incoming scene has
+    // already been faded by ScreenOverlay, so only scale the added light.
+    half visible = (half)_NoiseAmount.y;
+    half transmission = half(0.045) - half(0.22) * gust + half(0.10) * (half)_NoisePerChannel.z;
+    half3 shadows = max(half(0.45) * visible - scene.rgb, half(0.0));
+    scene.rgb = saturate(lerp(snow * visible, scene.rgb, transmission) - half(0.56) * shadows);
+    return scene;
+}

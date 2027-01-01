@@ -71,7 +71,8 @@ async function convert(files, config, build) {
 
   const entries = new Map();
   for (const name of ['cg-jobs.bin', 'data/StreamingAssets/events.json', 'data/radical-shaders.bin',
-    'data/radical-textures.required', 'data/radical-textures/manifest.bin', 'data/radical-textures/textures.bin']) {
+    'data/radical-first-use.txt', 'data/radical-textures.required',
+    'data/radical-textures/manifest.bin', 'data/radical-textures/textures.bin']) {
     entries.set(name, fs.readFile('/out/' + name));
   }
   const calls = fs.readFile('/out/persistent-calls.tsv');

@@ -62,11 +62,13 @@ def audio():
 def shaders():
     import cg_jobs as cg
     import shader_catalog
+    import vita_first_use
     import UnityPy
     catalog = cg.load_builtin_cg(json.loads(Path("/base/builtin-cg.json").read_bytes()))
     programs = cg.load_cg_programs(Path("/base/cg/cg-programs.txt"))
     wanted = {p.shader for p in programs + catalog.programs}
     specs = []
+    shader_ids = []
 
     def scan(_dump, directory, _schemas, name):
         env = UnityPy.load(str(directory / name))
@@ -80,6 +82,7 @@ def shaders():
                 shader = tree["m_ParsedForm"]["m_Name"]
                 if shader:
                     names.append(shader)
+                    shader_ids.append((name, shader, obj.path_id))
                 spec = cg.parse_shader_object(tree, cg_shader_names=wanted)
                 if spec is not None:
                     specs.append(spec)
@@ -90,6 +93,7 @@ def shaders():
     blob = shader_catalog.generate(DATA, None, None, scanner=scan)
     (OUT / "data").mkdir(exist_ok=True)
     (OUT / "data/radical-shaders.bin").write_bytes(blob)
+    (OUT / "data/radical-first-use.txt").write_bytes(vita_first_use.manifest(shader_ids))
     jobs = cg.generate_cg_jobs(specs, game_programs=programs, builtin_cg=catalog)
     (OUT / "cg-jobs.bin").write_bytes(cg.encode_launch_jobs(jobs))
     print(f"Prepared {len(jobs)} shader keys")

@@ -177,6 +177,7 @@ namespace Signalis
             public Color AmbientColor;
             public GameObject BlizzardSnowGo;
             public GameObject BlizzardMistGo;
+            public GateWhiteout Whiteout;
         }
 
         static readonly System.Collections.Generic.List<FpFogEntry> s_FpFogCams =
@@ -4610,9 +4611,108 @@ namespace Signalis
             s_FpFogBgCam = null;
         }
 
+        // Distance fog does little to the snow underfoot. Composite wind-blown
+        // spindrift over the Gate approach only, before the separate UI camera.
+        internal sealed class GateWhiteout : MonoBehaviour
+        {
+            Material _material;
+            Behaviour _overlay;
+            Transform _gate;
+            Vector3 _origin;
+            float _seconds;
+
+            public static GateWhiteout Attach(GameObject owner)
+            {
+                // An unavailable effect must not abort registration of distance
+                // fog, the weather emitters, or any later cameras in this scene.
+                try
+                {
+                    GateWhiteout effect = owner.GetComponent<GateWhiteout>();
+                    if (effect == null) effect = owner.AddComponent<GateWhiteout>();
+                    if (effect == null) return null;
+                    effect.enabled = false;
+                    if (effect._material != null) return effect;
+                    Shader shader = Shader.Find("Hidden/NoiseAndGrain");
+                    Texture noise = Resources.Load("textures/noise1") as Texture;
+                    if (shader == null || noise == null)
+                    {
+                        Debug.LogWarning("SIGNALIS_VITA: Gate whiteout unavailable, keeping distance fog");
+                        return null;
+                    }
+                    effect.Configure(shader, noise);
+                    return effect;
+                }
+                catch (Exception error)
+                {
+                    WarnScenePhase("Gate whiteout", error);
+                    return null;
+                }
+            }
+
+            void Configure(Shader shader, Texture noise)
+            {
+                Type overlay = FindGameType("UnityStandardAssets.ImageEffects.ScreenOverlay");
+                _overlay = overlay == null ? null : gameObject.GetComponent(overlay) as Behaviour;
+                if (_overlay != null) EnsureOverlayIntensity(overlay);
+                Transform pivot = transform.parent;
+                if (pivot != null && pivot.parent != null)
+                    _gate = pivot.parent.Find("GatePosition");
+                _origin = transform.position;
+                Material material = new Material(shader);
+                try
+                {
+                    material.SetTexture("_NoiseTex", noise);
+                    // The game's mid-grey point is in [0, 1]. Only this material
+                    // opts into the storm branch, even if film grain is negative.
+                    material.SetColor("_MidGrey", new Color(-1f, 0f, 0f, 0f));
+                    _material = material;
+                }
+                finally
+                {
+                    if (_material == null) UnityEngine.Object.Destroy(material);
+                }
+            }
+
+            void Update()
+            {
+                _seconds += Time.deltaTime;
+            }
+
+            void OnRenderImage(RenderTexture source, RenderTexture destination)
+            {
+                float visibility = 1f;
+                if (_overlay != null && _overlay.enabled && s_OverlayIntensityField != null)
+                    visibility = Mathf.Clamp01(1f - (float)s_OverlayIntensityField.GetValue(_overlay));
+                if (_material == null || visibility <= 0.001f)
+                {
+                    Graphics.Blit(source, destination);
+                    return;
+                }
+
+                Vector3 position = transform.position;
+                Vector3 travel = position - _origin;
+                Vector3 view = transform.forward;
+                // The path is about 55 world units long. Let the posts resolve
+                // over the last stretch, including when the player stops.
+                float approach = _gate == null ? 0f :
+                    Mathf.Clamp01(1f - (position - _gate.position).magnitude / 32f);
+                _material.SetColor("_NoiseAmount", new Color(0f, visibility, _seconds, 0f));
+                _material.SetColor("_NoisePerChannel", new Color(
+                    view.x * 0.18f + travel.x * 0.003f,
+                    view.y * 0.12f + (travel.y + travel.z) * 0.003f, approach, 0f));
+                Graphics.Blit(source, destination, _material, 0);
+            }
+
+            void OnDestroy()
+            {
+                if (_material != null) UnityEngine.Object.Destroy(_material);
+            }
+        }
+
         static void SetFpFogBlizzardActive(FpFogEntry entry, bool active)
         {
             if (entry == null) return;
+            if (entry.Whiteout != null) entry.Whiteout.enabled = active;
             if (entry.BlizzardSnowGo != null && entry.BlizzardSnowGo.activeSelf != active)
                 entry.BlizzardSnowGo.SetActive(active);
             if (entry.BlizzardMistGo != null && entry.BlizzardMistGo.activeSelf != active)
@@ -5312,6 +5412,7 @@ namespace Signalis
                                 if (rootName == "END_Gate")
                                 {
                                     entry.OverrideAmbient = true;
+                                    entry.Whiteout = GateWhiteout.Attach(cGo);
                                     entry.AmbientColor = new Color(0.76f, 0.82f, 0.88f, 1f);
                                 }
                                 s_FpFogCams.Add(entry);
