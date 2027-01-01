@@ -3146,6 +3146,7 @@ class RoomHelpers(unittest.TestCase):
                 public class CustomImageEffect : MonoBehaviour { }
                 public class EnemyController : MonoBehaviour { }
                 public class EnemyFXOption { public static bool ComplexEnemyFX = false; }
+                public class GradientFog : MonoBehaviour { }
                 public class IrrelevantScript : MonoBehaviour { }
 
                 class CheckOptimizePostFx {
@@ -3271,6 +3272,23 @@ class RoomHelpers(unittest.TestCase):
                         var mainCam = MakeGo("Main Camera", 1).AddComponent<Camera>();
                         mainCam.cullingMask = 1;
                         mainCam.depthTextureMode = DepthTextureMode.Depth;
+                        var dish = MakeGo("Dish East", 1);
+                        dish.SetActive(false);
+                        var radar = MakeGo("Camera", 1).AddComponent<Camera>();
+                        radar.transform.parent = dish.transform;
+                        radar.targetTexture = new RenderTexture { name = "RadioStationSmall" };
+                        var radarFog = radar.gameObject.AddComponent<GradientFog>();
+                        var off = MakeGo("Camera", 1).AddComponent<Camera>();
+                        off.transform.parent = dish.transform;
+                        off.targetTexture = radar.targetTexture;
+                        var offFog = off.gameObject.AddComponent<GradientFog>();
+                        offFog.enabled = false;
+                        var other = MakeGo("Camera", 1).AddComponent<Camera>();
+                        other.transform.parent = dish.transform;
+                        other.targetTexture = new RenderTexture { name = "Other" };
+                        var otherFog = other.gameObject.AddComponent<GradientFog>();
+                        objs.Add(radarFog); objs.Add(offFog); objs.Add(otherFog);
+                        cams.Add(radar); cams.Add(off); cams.Add(other);
                         var vhsCam = MakeGo("VHS UI", 2).AddComponent<Camera>();
                         cams.Add(diagCam); cams.Add(uiOvCam); cams.Add(mainCam); cams.Add(vhsCam);
 
@@ -3324,6 +3342,10 @@ class RoomHelpers(unittest.TestCase):
                         Assert(rtEnemy.released && rtUiOv.released && rtMsaa.released && rtMsaa.antiAliasing == 1 && !rtMain.released,
                                "RenderTextures trimmed cleanly");
                         Assert(mainCam.depthTextureMode == DepthTextureMode.None && (mainCam.cullingMask & (1 << 23)) != 0, "Main Camera tightened");
+                        Assert(radarFog.enabled && radar.depthTextureMode == DepthTextureMode.Depth && !dish.activeSelf,
+                               "Dish East gets depth without activating the antenna display");
+                        Assert(!offFog.enabled && off.depthTextureMode == DepthTextureMode.None, "Disabled radar fog stays off");
+                        Assert(!otherFog.enabled && other.depthTextureMode == DepthTextureMode.None, "Other camera targets stay depth-free");
                         Assert(!uiOvCam.enabled && !vhsCam.enabled && canvas.worldCamera == diagCam && canvasGo.layer == 7, "Camera & Canvas rebind parity");
                         Assert(!klbrMask.enabled && !bodyFx.enabled && !shieldFx.enabled && prefabMask.enabled, "Enemy mask Renderers parity");
 

@@ -470,6 +470,29 @@ class PackTests(unittest.TestCase):
         self.assertIn("VLB_COLOR_GRADIENT_MATRIX_LOW", vert)
         self.assertIn("_ColorFlat", vert)
 
+    def test_dish_east_gradient_fog(self):
+        cg = ROOT / "recovered/cg"
+        rows = [row[2:] for line in (cg / "cg-programs.txt").read_text().splitlines()
+                if (row := line.split("\t"))[:2] == ["program", "Custom/ColouredFog"]]
+        self.assertEqual(rows, [["0", "-", "blit.vert.cg", "post-radar-fog.frag.cg"]])
+        fragment = cg / rows[0][3]
+        self.assertTrue(fragment.is_file())
+        compiler = os.environ.get("RADICAL_PSP2CGC") or shutil.which("psp2cgc")
+        if not compiler:
+            return
+        work = ROOT / "work"
+        work.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=work) as tmp:
+            out = Path(tmp) / "radar.gxp"
+            subprocess.run([compiler, "-W1", "-profile", "sce_fp_psp2",
+                            "-o", str(out), str(fragment)], check=True)
+            params = list(self.gxp_parameters(out.read_bytes()))
+        samplers = {name: slot for name, kind, *_, slot in params if kind & 15 == 2}
+        self.assertEqual(samplers, {b"_MainTex": 0, b"_CameraDepthTexture": 1, b"_ColorRamp": 2})
+        widths = {name: layout & 15 for name, kind, layout, *_ in params if kind == 1}
+        self.assertEqual(widths, {b"_ZBufferParams": 4, b"_FogStart": 1,
+                                  b"_FogEnd": 1, b"_FogIntensity": 1})
+
     def test_sprite_dissolve_pass(self):
         cg = ROOT / "recovered/cg"
         shader = "Sprites/Sprite Color FX/Sprite Color Dissolve Normal"

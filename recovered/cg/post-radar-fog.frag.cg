@@ -1,0 +1,20 @@
+// Dish East's small monitor. The gradient's alpha controls the tint even
+// at the near end. Reversed-Z clear pixels keep the camera background.
+uniform sampler2D _MainTex;
+uniform sampler2D _CameraDepthTexture;
+uniform sampler2D _ColorRamp;
+uniform float4 _ZBufferParams;
+uniform float _FogStart;
+uniform float _FogEnd;
+uniform float _FogIntensity;
+
+half4 main(float2 uv : TEXCOORD0) : COLOR {
+    half4 scene = (half4)tex2D(_MainTex, uv);
+    float depth = tex2D(_CameraDepthTexture, uv).r;
+    float eyeDepth = 1.0 / (depth * _ZBufferParams.z + _ZBufferParams.w);
+    // The material uses _FogEnd as the span after its start offset.
+    float u = saturate((eyeDepth - _FogStart) / max(_FogEnd, 0.001));
+    half4 tint = (half4)tex2D(_ColorRamp, float2(u, 0.5));
+    half weight = depth > 0.0 ? tint.a * (half)_FogIntensity : half(0.0);
+    return lerp(scene, tint, weight);
+}
