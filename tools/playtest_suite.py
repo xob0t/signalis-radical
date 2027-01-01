@@ -516,6 +516,8 @@ class RouteSpec:
     build_script: Callable[[], str]
     verify: Callable[[pathlib.Path, str, StateTsvData, int, bool], OracleResult]
     opt_in: bool = False
+    vita_only: bool = False
+    clear_vita_sandbox: bool = False
 
 
 def _build_title_and_firstpress_script() -> str:
@@ -1473,6 +1475,81 @@ def _verify_menus_and_graphics_modes(
     return res
 
 
+def _build_vita_rebind_script() -> str:
+    sb = ScriptBuilder("Calibration: Controls -> Remap Controls -> poll a row -> assign Square")
+    sb.tap_button(235, BTN_L)
+    for frame in range(255, 306, 10):
+        sb.tap_dpad(frame, "down")
+    sb.tap_button(322, BTN_CROSS)
+    sb.tap_dpad(355, "down").tap_dpad(365, "down")
+    sb.tap_button(375, BTN_CROSS)
+    sb.tap_button(415, BTN_SQUARE)
+    return sb.end(460).render()
+
+
+def _verify_vita_rebind(
+    run_dir: pathlib.Path, log_text: str, state: StateTsvData, exit_code: int, check_cg: bool = True
+) -> OracleResult:
+    res = OracleResult(route="vita_rebind", passed=False)
+    if exit_code:
+        res.failures.append(f"non-zero exit code: {exit_code}")
+    res.failures.extend(scan_log_for_fatals(log_text, check_cg=check_cg))
+    for line in log_text.splitlines():
+        if re.match(r"^E\s+managed\s+exception\b", line) and not scan_log_for_fatals(line):
+            res.failures.append(line[:180])
+    if "loading scene 'Calibration'" not in log_text:
+        res.failures.append("missing Calibration scene load")
+    for frame, button in ((235, BTN_L), (322, BTN_CROSS), (375, BTN_CROSS), (415, BTN_SQUARE)):
+        for f, action in ((frame, "down"), (frame + 4, "up")):
+            event = f"input-script frame {f}: button joystick1 {button} {action}"
+            if event not in log_text:
+                res.failures.append(f"missing {event}")
+
+    menu = "UI/PauseMenu/MenuOptions/"
+    if not any(k == "go" and p == menu + "Controls" for k, p, _ in state.details.get(318, [])):
+        res.failures.append("f318: missing Controls tab")
+    row = menu + "Binds/FieldGroup/Button(Clone)"
+    overlay = menu + "Binds/PollingOverlay"
+    for frame in (345, 410, 445):
+        # Active rows share a path. Keep all instances, including invisible
+        # clones left at zero world height after the popup has opened.
+        active = [(p, fields) for k, p, fields in state.details.get(frame, []) if k == "go"]
+        for path in (row, row + "/Label"):
+            items = [fields for p, fields in active if p == path]
+            if len(items) != 19:
+                res.failures.append(f"f{frame}: expected 19 active {path}, got {len(items)}")
+            collapsed = sum(not fields.get("sx") or not fields.get("sy") for fields in items)
+            if collapsed:
+                res.failures.append(f"f{frame}: {collapsed} collapsed {path}")
+        paths = {p for p, _ in active}
+        if frame == 410:
+            if overlay not in paths or not any(p == overlay + "/Label" and fields.get("sx") and fields.get("sy")
+                                               for p, fields in active):
+                res.failures.append("f410: missing active polling prompt")
+        elif overlay in paths:
+            res.failures.append(f"f{frame}: unexpected polling overlay")
+
+    # Check the one-map file emitted by CommitVitaControlsSave on this clean
+    # route. The game's line reader rejects even well-formed inline XML.
+    try:
+        saved = (run_dir / "saves/save/controls.xml").read_text(encoding="utf-8-sig")
+        lines = [line.strip() for line in saved.split("\n") if line.strip()]
+        binds = lines[2:-2]
+        row_format = re.compile(r'<Bind action="([0-9]{1,10})" pole="[01]" elem="([0-9]{1,10})" '
+                                r'type="[01]" range="[012]" invert="[01]" />')
+        if (lines[:2] != ['<VitaControls version="1">', '<Map categoryId="0" layoutId="0">']
+                or lines[-2:] != ['</Map>', '</VitaControls>'] or not binds
+                or any(not (m := row_format.fullmatch(line)) or max(map(int, m.groups())) > 2147483647
+                       for line in binds)):
+            res.failures.append("controls.xml: malformed Vita controller map")
+        elif '<Bind action="0" pole="0" elem="8" type="1" range="1" invert="0" />' not in binds:
+            res.failures.append("controls.xml: Square was not assigned to the selected action")
+    except (OSError, UnicodeError) as exc:
+        res.failures.append(f"cannot read saved controls.xml: {exc}")
+    res.passed = not res.failures
+    return res
+
+
 def _build_metro_combat_controls_script() -> str:
     # ROT_Rotfront Metro: L (Aim Mode) + Right Stick sweep + R (Attack) + Rear L (Tool/Flashlight)
     # + Rear R (Reload) + Circle (Sprint) + Square (Inventory) + Triangle (Map) + Select (Radio).
@@ -1711,6 +1788,22 @@ ROUTES: Dict[str, RouteSpec] = {
         build_script=_build_menus_and_graphics_modes_script,
         verify=_verify_menus_and_graphics_modes,
     ),
+    "vita_rebind": RouteSpec(
+        name="vita_rebind",
+        description="Vita only - Calibration -> Controls -> Remap -> assign Square (clears test saves)",
+        frames=460,
+        bench_scene="Calibration",
+        bench_room=None,
+        bench_menu=None,
+        shots=(318, 345, 370, 410, 445),
+        detail_frames=(318, 345, 410, 445),
+        extra_env={},
+        build_script=_build_vita_rebind_script,
+        verify=_verify_vita_rebind,
+        opt_in=True,
+        vita_only=True,
+        clear_vita_sandbox=True,
+    ),
     "metro_combat_controls": RouteSpec(
         name="metro_combat_controls",
         description="ROT_Rotfront Metro - L Aim, Right Stick, R Attack, Rear L/R, Sprint, Inventory, Map, Radio",
@@ -1840,6 +1933,8 @@ def build_vita_invocation(
         cmd += ["--env", "RADICAL_RENDER_SHOT=" + ",".join(str(f) for f in route.shots)]
     if no_install:
         cmd.append("--no-install")
+    if route.clear_vita_sandbox:
+        cmd.append("--clear-saves")
     if route.bench_scene:
         cmd += ["--env", f"RADICAL_GAME_BENCH_SCENE={route.bench_scene}"]
     if route.bench_room:
@@ -2240,7 +2335,8 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     ap.add_argument("--list-routes", action="store_true", help="List available playtest routes and exit")
     ap.add_argument("--target", choices=("pc", "vita"), default="pc", help="Execution target (default: pc)")
     ap.add_argument("--routes", nargs="+", default=[name for name, spec in ROUTES.items() if not spec.opt_in],
-                    help="Route names to run, or 'all' to include optional routes")
+                    help="Route names to run, or 'all' to include optional routes for this target "
+                         "(vita_rebind clears sandbox saves)")
     ap.add_argument("--dry-run", action="store_true", help="Write/validate input.txt scripts and print commands without executing")
     ap.add_argument("--out", default=str(pathlib.Path(__file__).resolve().parent.parent / "work" / "playtest-runs"), help="Output directory for artifacts")
     ap.add_argument("--timeout", type=int, help="Per-route subprocess timeout in seconds (PC 300, Vita 900)")
@@ -2276,13 +2372,18 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             print(f"{name:26s} frames={spec.frames:<4d} {spec.description}")
         return 0
 
-    selected_names = list(ROUTES.keys()) if "all" in args.routes else args.routes
+    selected_names = ([n for n, route in ROUTES.items() if args.target == "vita" or not route.vita_only]
+                      if "all" in args.routes else args.routes)
     unknown = [n for n in selected_names if n not in ROUTES]
     if unknown:
         print(f"Unknown route(s): {', '.join(unknown)}", file=sys.stderr)
         return 2
 
     if args.target == "pc":
+        vita_only = [n for n in selected_names if ROUTES[n].vita_only]
+        if vita_only:
+            print(f"Requires --target vita: {', '.join(vita_only)}", file=sys.stderr)
+            return 2
         missing = [f for f in ("radical_exe", "game", "game_assembly", "schemas") if not getattr(args, f)]
         if missing:
             print(f"--target pc requires: {', '.join('--' + m.replace('_', '-') for m in missing)}", file=sys.stderr)

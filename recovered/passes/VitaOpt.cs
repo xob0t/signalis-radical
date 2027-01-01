@@ -1605,7 +1605,6 @@ static class VitaOpt
         onClosed.Parameters.Add(new ParameterDefinition(compRef));
         var setListening = new MethodReference("SetRebindListening", module.TypeSystem.Void, vitaRtRef) { HasThis = false };
         setListening.Parameters.Add(new ParameterDefinition(module.TypeSystem.Boolean));
-        var areNeutral = new MethodReference("AreVitaTouchZonesNeutral", module.TypeSystem.Boolean, vitaRtRef) { HasThis = false };
         var delXml = new MethodReference("DeleteVitaControlsXml", module.TypeSystem.Void, vitaCtrlRef) { HasThis = false };
         var fmtLabel = new MethodReference("FormatVitaElementLabel", module.TypeSystem.String, vitaCtrlRef) { HasThis = false };
         fmtLabel.Parameters.Add(new ParameterDefinition(module.TypeSystem.String));
@@ -2002,6 +2001,25 @@ static class VitaOpt
             }
         }
 
+        // AutomaticPopup collapses Binds vertically during OnEnable. The scene
+        // template has unit local scale but Instantiate plus SetParent preserves
+        // zero world height. Restore the row before its local layout is applied.
+        var create = rm.Methods.FirstOrDefault(m => m.Name == "CreateUIRow" && m.HasBody);
+        var sibling = create == null ? null : create.Body.Instructions.FirstOrDefault(i =>
+            Uses(i, "UnityEngine.Transform", "SetAsLastSibling"));
+        if (sibling == null || !create.Body.Instructions.TakeWhile(i => i != sibling)
+                .Any(i => Uses(i, "UnityEngine.Transform", "SetParent")))
+            errors.Add(Tag + ": missing RebindMenu::CreateUIRow parenting sequence");
+        else
+        {
+            var prepare = new MethodReference("RestoreRebindRowScale", module.TypeSystem.Void, vitaCtrlRef);
+            prepare.Parameters.Add(new ParameterDefinition(new TypeReference("UnityEngine", "Transform", module, coreRef)));
+            Repairs.Cleanup.LongBranches(create.Body);
+            Insert(create, sibling, Instruction.Create(OpCodes.Dup), Instruction.Create(OpCodes.Call, prepare));
+            changed.Add(create);
+            hits++;
+        }
+
         // 2b. RebindMenu::InitializeUI() postfix -> __VitaPruneNav()
         if (initUi != null && pruneNav != null)
         {
@@ -2087,6 +2105,10 @@ static class VitaOpt
                 {
                     il.Create(OpCodes.Call, isVita),
                     il.Create(OpCodes.Brfalse, first),
+                    // Don't reset a pending cancellation before the mapper has stopped.
+                    il.Create(OpCodes.Ldarg_0),
+                    il.Create(OpCodes.Ldfld, fCancel),
+                    il.Create(OpCodes.Brtrue, lblRetC),
                     il.Create(OpCodes.Ldarg_1),
                     il.Create(OpCodes.Ldc_I4_0),
                     il.Create(OpCodes.Blt, lblRetC),
@@ -2128,20 +2150,25 @@ static class VitaOpt
 
         // 7. RebindMenu::OnInputMapped prefix on Vita -> centralized __VitaEndListening + SaveAllMaps + RedrawUI
         MethodDefinition mapped = rm.Methods.FirstOrDefault(m => m.Name == "OnInputMapped" && m.HasBody);
-        if (mapped != null && saveAll != null && redrawUi != null && endListening != null)
+        if (mapped != null && saveAll != null && redrawUi != null && endListening != null && fCancel != null)
         {
             Repairs.Cleanup.LongBranches(mapped.Body);
             Instruction first = mapped.Body.Instructions[0];
             ILProcessor il = mapped.Body.GetILProcessor();
+            Instruction done = il.Create(OpCodes.Ret);
             il.InsertBefore(first, il.Create(OpCodes.Call, isVita));
             il.InsertBefore(first, il.Create(OpCodes.Brfalse, first));
+            // A queued callback must not save or clear cancel before checkForCancel stops the mapper.
+            il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
+            il.InsertBefore(first, il.Create(OpCodes.Ldfld, fCancel));
+            il.InsertBefore(first, il.Create(OpCodes.Brtrue, done));
             il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
             il.InsertBefore(first, il.Create(OpCodes.Call, endListening));
             il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
             il.InsertBefore(first, il.Create(OpCodes.Call, saveAll));
             il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
             il.InsertBefore(first, il.Create(OpCodes.Call, redrawUi));
-            il.InsertBefore(first, il.Create(OpCodes.Ret));
+            il.InsertBefore(first, done);
             changed.Add(mapped);
             log.Add(Tag + " hooked RebindMenu::OnInputMapped -> __VitaEndListening + SaveAllMaps + RedrawUI");
             hits++;
@@ -2178,8 +2205,14 @@ static class VitaOpt
             Repairs.Cleanup.LongBranches(allowed.Body);
             Instruction first = allowed.Body.Instructions[0];
             ILProcessor il = allowed.Body.GetILProcessor();
+            Instruction reject = il.Create(OpCodes.Ldc_I4_0);
             il.InsertBefore(first, il.Create(OpCodes.Call, isVita));
             il.InsertBefore(first, il.Create(OpCodes.Brfalse, first));
+            // Rewired keeps polling other candidates after a rejection. START vetoes
+            // the whole poll and all later polls until checkForCancel runs Stop().
+            il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
+            il.InsertBefore(first, il.Create(OpCodes.Ldfld, fCancel));
+            il.InsertBefore(first, il.Create(OpCodes.Brtrue, reject));
             il.InsertBefore(first, il.Create(OpCodes.Ldarga_S, allowed.Parameters[0]));
             il.InsertBefore(first, il.Create(OpCodes.Call, getCtrlType));
             il.InsertBefore(first, il.Create(OpCodes.Ldarga_S, allowed.Parameters[0]));
@@ -2191,7 +2224,7 @@ static class VitaOpt
             il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
             il.InsertBefore(first, il.Create(OpCodes.Ldc_I4_1));
             il.InsertBefore(first, il.Create(OpCodes.Stfld, fCancel));
-            il.InsertBefore(first, il.Create(OpCodes.Ldc_I4_0));
+            il.InsertBefore(first, reject);
             il.InsertBefore(first, il.Create(OpCodes.Ret));
             changed.Add(allowed);
             log.Add(Tag + " hooked RebindMenu::OnIsElementAllowed -> Start cancels listening on Vita");
@@ -2306,7 +2339,7 @@ static class VitaOpt
 
         // 11. RebindMenu coroutines (<StartListeningDelayed>d__60 & <checkForCancel>d__61):
         //     - Upgrade WaitForSeconds -> WaitForSecondsRealtime so paused remapping never hangs.
-        //     - In StartListeningDelayed on Vita: wait for neutral touch zones before arming InputMapper,
+        //     - In StartListeningDelayed on Vita: let VitaRuntime suppress held touches independently,
         //       guard null map, check InputMapper.Start() bool return BEFORE disabling UI maps/showing overlay,
         //       and store the returned checkForCancel() Coroutine handle in __vitaCancelCo.
         //     - In checkForCancel on Vita: centralize cancel cleanup via __VitaEndListening.
@@ -2351,6 +2384,16 @@ static class VitaOpt
                 endListening != null && getCtrlMap != null && fCancel != null && fInputMapper != null &&
                 fOverlay != null && fPollText != null && fRows != null && checkCancelM != null)
             {
+                Instruction prompt = mv.Body.Instructions.FirstOrDefault(i =>
+                    i.OpCode == OpCodes.Ldstr && (string)i.Operand == "Rebind AssignPrompt");
+                if (prompt == null || prompt.Next == null || !Uses(prompt.Next, "Localizer", "Get"))
+                    errors.Add(Tag + ": missing controller assignment prompt");
+                else
+                {
+                    var formatPrompt = new MethodReference("FormatRebindPrompt", module.TypeSystem.String, vitaCtrlRef);
+                    formatPrompt.Parameters.Add(new ParameterDefinition(module.TypeSystem.String));
+                    il.InsertAfter(prompt.Next, il.Create(OpCodes.Call, formatPrompt));
+                }
                 FieldDefinition fIdx = nt.Fields.FirstOrDefault(f => f.Name == "index");
                 FieldDefinition fRepId = nt.Fields.FirstOrDefault(f => f.Name == "actionElementMapToReplaceId");
                 // Anchor right after state-1 transition (`stfld <>1__state` just before `ldloc.1; ldfld inputMapper`).
@@ -2364,10 +2407,10 @@ static class VitaOpt
                 if (ldIm != null && ldIm.Previous != null && imStartCall != null && imStartCall.Next != null &&
                     startCoroCancel != null && startCoroCancel.Next != null && fIdx != null && fRepId != null)
                 {
-                    // 11a. Before building Context on Vita: abort if canceled/inactive, yield null until
-                    //      all 4 Vita touch zones are neutral, and abort cleanly if active controllerMap is null.
+                    // 11a. Before building Context on Vita: abort if canceled/inactive or missing a map.
+                    // VitaRuntime keeps touch neutral outside listening and masks already-held
+                    // zones while listening. Waiting here would leave no prompt or START cancel.
                     Instruction state1Start = ldIm.Previous; // ldloc.1
-                    Instruction lblWaitNeutral = il.Create(OpCodes.Nop);
                     Instruction lblAbort = il.Create(OpCodes.Nop);
                     Instruction lblProceed = il.Create(OpCodes.Nop);
 
@@ -2382,25 +2425,12 @@ static class VitaOpt
                     il.InsertBefore(state1Start, il.Create(OpCodes.Ldfld, fThis));
                     il.InsertBefore(state1Start, il.Create(OpCodes.Callvirt, getIsActive));
                     il.InsertBefore(state1Start, il.Create(OpCodes.Brfalse, lblAbort));
-                    // Require neutral touch zones before arming InputMapper so releasing a held trigger never binds
-                    il.InsertBefore(state1Start, il.Create(OpCodes.Call, areNeutral));
-                    il.InsertBefore(state1Start, il.Create(OpCodes.Brfalse, lblWaitNeutral));
                     // Guard null controllerMap before Context setup
                     il.InsertBefore(state1Start, il.Create(OpCodes.Ldarg_0));
                     il.InsertBefore(state1Start, il.Create(OpCodes.Ldfld, fThis));
                     il.InsertBefore(state1Start, il.Create(OpCodes.Callvirt, getCtrlMap));
                     il.InsertBefore(state1Start, il.Create(OpCodes.Brfalse, lblAbort));
                     il.InsertBefore(state1Start, il.Create(OpCodes.Br, lblProceed));
-
-                    il.InsertBefore(state1Start, lblWaitNeutral);
-                    il.InsertBefore(state1Start, il.Create(OpCodes.Ldarg_0));
-                    il.InsertBefore(state1Start, il.Create(OpCodes.Ldnull));
-                    il.InsertBefore(state1Start, il.Create(OpCodes.Stfld, fCurrent));
-                    il.InsertBefore(state1Start, il.Create(OpCodes.Ldarg_0));
-                    il.InsertBefore(state1Start, il.Create(OpCodes.Ldc_I4_1));
-                    il.InsertBefore(state1Start, il.Create(OpCodes.Stfld, fState));
-                    il.InsertBefore(state1Start, il.Create(OpCodes.Ldc_I4_1));
-                    il.InsertBefore(state1Start, il.Create(OpCodes.Ret));
 
                     il.InsertBefore(state1Start, lblAbort);
                     il.InsertBefore(state1Start, il.Create(OpCodes.Ldarg_0));
@@ -2492,7 +2522,7 @@ static class VitaOpt
         }
         if (wfsFixed > 0)
         {
-            log.Add(Tag + " upgraded " + wfsFixed + " WaitForSeconds -> WaitForSecondsRealtime + neutral/start-guard/handle cleanup in RebindMenu coroutines");
+            log.Add(Tag + " upgraded " + wfsFixed + " WaitForSeconds -> WaitForSecondsRealtime + start guard and handle cleanup in RebindMenu coroutines");
             hits++;
         }
 
@@ -3300,6 +3330,22 @@ static class VitaOpt
         format.Parameters.Add(new ParameterDefinition(module.TypeSystem.String));
 
         int hits = 0;
+        // The rebind panel's optional hint box has navigation but no text
+        // target. Skip its subscription and updates, leaving wired boxes intact.
+        var text = box.Fields.FirstOrDefault(f => f.Name == "text" && f.FieldType.FullName == "TMPro.TextMeshPro");
+        if (text == null) { errors.Add(Tag + ": missing OptionsHintBox::text"); return 0; }
+        foreach (string name in new[] { "OnEnable", "Update" })
+        {
+            var method = box.Methods.FirstOrDefault(m => m.Name == name && m.HasBody && !m.IsStatic);
+            if (method == null) { errors.Add(Tag + ": missing OptionsHintBox::" + name); continue; }
+            var first = method.Body.Instructions[0];
+            Insert(method, first, Instruction.Create(OpCodes.Call, MakeIsVitaRef(module)),
+                Instruction.Create(OpCodes.Brfalse, first), Instruction.Create(OpCodes.Ldarg_0),
+                Instruction.Create(OpCodes.Ldfld, text), Instruction.Create(OpCodes.Brtrue, first),
+                Instruction.Create(OpCodes.Ret));
+            changed.Add(method);
+            hits++;
+        }
         foreach (string name in new[] { "Update", "languageChanged" })
         {
             MethodDefinition method = box.Methods.FirstOrDefault(m => m.Name == name && m.HasBody && !m.IsStatic);

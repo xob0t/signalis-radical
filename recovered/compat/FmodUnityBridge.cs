@@ -52,7 +52,10 @@ namespace Radical.Fmod
             if (!string.IsNullOrEmpty(encryptionKey))
                 FmodRuntime.ApplyFsb5Key(encryptionKey);
 
-            return FmodNative.FMOD_Studio_System_Initialize(studioSystemHandle, 1024, 0u, 0u, IntPtr.Zero);
+            rc = FmodNative.FMOD_Studio_System_Initialize(studioSystemHandle, 1024, 0u, 0u, IntPtr.Zero);
+            if (rc == OK)
+                SignalisFmodSetup.PreserveIntroRelease(FmodRuntime.Events, FmodRuntime.MaxStreams);
+            return rc;
         }
 
         public static void LoadBankList(

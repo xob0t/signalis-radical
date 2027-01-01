@@ -100,6 +100,7 @@ namespace Signalis
         static bool s_FrontR;
         static bool s_RebindMenuOpen;
         static bool s_RebindListening;
+        static int s_RebindInputFrame = -1;
         static bool s_NonRebindMenuOpen;
 
         static bool s_ShadowCascadesLookedUp;
@@ -5805,6 +5806,9 @@ namespace Signalis
 
         public static void SetRebindListening(bool listening)
         {
+            // The mapper can complete before the menu's Update in the same
+            // frame. Do not interpret a newly bound button as a menu action.
+            if (s_RebindListening && !listening) s_RebindInputFrame = Time.frameCount;
             s_RebindListening = listening;
             if (listening)
             {
@@ -5828,6 +5832,11 @@ namespace Signalis
             return s_RebindListening;
         }
 
+        internal static bool RebindConsumedInput()
+        {
+            return s_RebindListening || s_RebindInputFrame == Time.frameCount;
+        }
+
         // True when all 4 Vita touch zones (Rear L/R + Front L/R) are released, so arming
         // Rewired.InputMapper captures a neutral 0 baseline and never binds on release.
         public static bool AreVitaTouchZonesNeutral()
@@ -5842,6 +5851,7 @@ namespace Signalis
 
         static bool EffectiveRearL2()
         {
+            if (s_RebindMenuOpen && !s_RebindListening) return false;
             if ((s_RebindSuppressMask & 1) != 0)
             {
                 if (!s_RearL2) s_RebindSuppressMask &= ~1;
@@ -5852,6 +5862,7 @@ namespace Signalis
 
         static bool EffectiveRearR2()
         {
+            if (s_RebindMenuOpen && !s_RebindListening) return false;
             if ((s_RebindSuppressMask & 2) != 0)
             {
                 if (!s_RearR2) s_RebindSuppressMask &= ~2;
@@ -5862,6 +5873,7 @@ namespace Signalis
 
         static bool EffectiveFrontL()
         {
+            if (s_RebindMenuOpen && !s_RebindListening) return false;
             if ((s_RebindSuppressMask & 4) != 0)
             {
                 if (!s_FrontL) s_RebindSuppressMask &= ~4;
@@ -5872,6 +5884,7 @@ namespace Signalis
 
         static bool EffectiveFrontR()
         {
+            if (s_RebindMenuOpen && !s_RebindListening) return false;
             if ((s_RebindSuppressMask & 8) != 0)
             {
                 if (!s_FrontR) s_RebindSuppressMask &= ~8;

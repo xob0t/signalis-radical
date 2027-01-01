@@ -528,6 +528,99 @@ class SidestepFootLift(unittest.TestCase):
             self.assertTrue(any(fragment in msg for msg in failures))
 
 
+class VitaRebind(unittest.TestCase):
+    def setUp(self):
+        self.route = suite.ROUTES["vita_rebind"]
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.directory = Path(tmp.name)
+        self.controls = self.directory / "saves/save/controls.xml"
+        self.controls.parent.mkdir(parents=True)
+        self.saved = ('<VitaControls version="1">\n<Map categoryId="0" layoutId="0">\n'
+                      '<Bind action="0" pole="0" elem="8" type="1" range="1" invert="0" />\n'
+                      '</Map>\n</VitaControls>\n')
+        self.controls.write_text(self.saved)
+        self.log = "I Debug SIGNALIS_BENCH: loading scene 'Calibration'\n"
+        for frame, button in ((235, 4), (322, 0), (375, 0), (415, 2)):
+            self.log += f"I input-script frame {frame}: button joystick1 {button} down\n"
+            self.log += f"I input-script frame {frame + 4}: button joystick1 {button} up\n"
+        menu = "UI/PauseMenu/MenuOptions/"
+        rows = ["Binds/FieldGroup/Button(Clone)" + suffix for _ in range(19) for suffix in ("", "/Label")]
+        prompt = ["Binds/PollingOverlay", "Binds/PollingOverlay/Label"]
+        frames = {318: ["Controls"], 345: rows, 410: rows + prompt, 445: rows}
+        self.state = suite.parse_state_tsv("\n".join(
+            f"DETAIL f={frame} s=- go id={i} sub=0 sx=1 sy=1 path={menu}{path}"
+            for frame, paths in frames.items() for i, path in enumerate(paths)))
+
+    def verify(self):
+        return self.route.verify(self.directory, self.log, self.state, 0)
+
+    def test_optional_calibration_route_uses_clean_sandbox(self):
+        self.assertNotIn(self.route.name, suite.parse_args([]).routes)
+        self.assertTrue(self.route.vita_only)
+        script = self.route.build_script()
+        self.assertFalse(suite.validate_input_script(script))
+        for frame in (255, 265, 275, 285, 295, 305, 355, 365):
+            self.assertIn(f"frame {frame} axis joystick1 6 -1.000", script)
+        for event in self.log.splitlines()[1:]:
+            self.assertIn(event.removeprefix("I input-script ").replace(":", ""), script)
+        cmd = suite.build_vita_invocation(self.route, Path("input.txt"), Path("run.py"),
+                                           Path("game.vpk"), self.directory, "192.0.2.1")
+        self.assertIn("RADICAL_GAME_BENCH_SCENE=Calibration", cmd)
+        self.assertIn("RADICAL_STATE_HASH_DETAIL=318,345,410,445", cmd)
+        self.assertIn("--clear-saves", cmd)
+        self.assertNotIn("--real-saves", cmd)
+        self.assertNotIn("--clear-real-saves", cmd)
+        result = self.verify()
+        self.assertTrue(result.passed, result.failures)
+
+    def test_collapsed_rows_and_labels_fail_even_with_valid_save(self):
+        for _, _, fields in self.state.details[345]:
+            fields["sy"] = 0
+        self.state.details[445].pop()
+        failures = self.verify().failures
+        self.assertTrue(any("f345: 19 collapsed" in f and f.endswith("/Label") for f in failures))
+        self.assertTrue(any("f445: expected 19" in f for f in failures))
+
+    def test_pc_all_excludes_vita_rebind(self):
+        args = ["--out", str(self.directory), "--target", "pc", "--dry-run",
+                "--radical-exe", "radical.exe", "--game", "game",
+                "--game-assembly", "offline/GameAssembly.dll", "--schemas", "schemas"]
+        with patch.object(suite, "ROUTES", {self.route.name: self.route}), patch("builtins.print"):
+            self.assertEqual(suite.main([*args, "--routes", self.route.name]), 2)
+            self.assertEqual(suite.main([*args, "--routes", "all"]), 0)
+        self.assertFalse((self.directory / self.route.name).exists())
+
+    def test_polling_must_start_and_stop(self):
+        self.state.details[445].extend(self.state.details[410][-2:])
+        self.state.details[410].pop()
+        failures = self.verify().failures
+        self.assertTrue(any("f410: missing active polling prompt" in f for f in failures))
+        self.assertTrue(any("f445: unexpected polling overlay" in f for f in failures))
+
+    def test_dismissing_prompt_is_insufficient(self):
+        self.controls.unlink()
+        self.assertTrue(any("controls.xml" in f for f in self.verify().failures))
+        self.controls.write_text(self.saved.replace('action="0"', 'action="6"'))
+        self.assertTrue(any("Square was not assigned" in f for f in self.verify().failures))
+
+    def test_requires_complete_loadable_square_binding(self):
+        for source, replacement in (('version="1"', 'version="2"'), (' range="1"', ''), (' invert="0"', ''),
+                                    ('range="1"', 'range="0"'), ('invert="0"', 'invert="1"'),
+                                    ('\n', ''), ('</Map>', '<Bind action="8" />\n</Map>')):
+            with self.subTest(source=source, replacement=replacement):
+                self.controls.write_text(self.saved.replace(source, replacement))
+                self.assertTrue(any("controls.xml" in f for f in self.verify().failures))
+
+    def test_managed_failures_and_missing_input(self):
+        self.log = self.log.replace("frame 415:", "frame 416:")
+        self.log += "E managed  exception in MenuButton.Update: System.NullReferenceException\n"
+        self.log += "E managed  exception in OptionsHintBox.OnEnable: System.ArgumentException\n"
+        failures = self.verify().failures
+        for fragment in ("frame 415", "MenuButton.Update", "OptionsHintBox.OnEnable"):
+            self.assertTrue(any(fragment in f for f in failures), failures)
+
+
 class PlaytestRunner(unittest.TestCase):
     def test_capture_requires_current_directory_and_exact_frame(self):
         with tempfile.TemporaryDirectory() as tmp:

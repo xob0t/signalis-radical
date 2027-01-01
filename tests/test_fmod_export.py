@@ -446,6 +446,7 @@ namespace UnityEngine
         }
         public static void Blit(Texture source, RenderTexture dest) { copies++; }
     }
+    public class RectTransform : Transform { public Vector2 sizeDelta; }
     public class Transform : Component
     {
         public Transform parent;
@@ -2992,6 +2993,64 @@ static class CompatSmokeDriver
         if (!cond) throw new Exception("ASSERT FAILED: " + msg);
     }
 
+    static void TestIntroRelease()
+    {
+        var bus = new FmodBus { Data = new FmodBusData { path = "bus:/SFX/Cutscenes" } };
+        FmodRuntime.ClassifyBus(bus);
+        var drone = new FmodEvent { Bus = bus, IsPlayerFeedback = true, Gain = 0.28f,
+            Data = new FmodEventData { path = "event:/Cutscenes/PEN/PEN_Intro_Drone", release = 30f } };
+        var pod = new FmodEvent { Bus = bus, IsPlayerFeedback = true,
+            Data = new FmodEventData { path = "event:/Cutscenes/PEN/PEN_Intro_Pod" } };
+        var events = new[] { null, new FmodEvent(), new FmodEvent { Data = drone.Data }, pod, drone };
+        var instance = new FmodInstance { Event = drone };
+        var voice = new FmodVoice { Owner = instance };
+        var buses = FmodRuntime.Buses;
+        var tick = FmodRuntime.OnTick;
+        int calls = 0;
+        try
+        {
+            FmodRuntime.Buses = new[] { bus };
+            FmodRuntime.OnTick = delegate { calls++; };
+            drone.Playing.Add(instance);
+            SignalisFmodSetup.PreserveIntroRelease(null, 6);
+            SignalisFmodSetup.PreserveIntroRelease(events, 12);
+            Assert(FmodRuntime.OnTick.GetInvocationList().Length == 1, "normal stream budget unchanged");
+            SignalisFmodSetup.PreserveIntroRelease(events, 6);
+            SignalisFmodSetup.PreserveIntroRelease(events, 6);
+            Assert(FmodRuntime.OnTick.GetInvocationList().Length == 2, "one intro hook after reinit");
+            instance.ApplyVoicePriority(voice, false);
+            Assert(voice.StealTier == FmodRuntime.TierPlayerFeedbackActive, "active drone stays below music");
+
+            typeof(FmodInstance).GetField("fading", System.Reflection.BindingFlags.Instance |
+                System.Reflection.BindingFlags.NonPublic).SetValue(instance, true);
+            FmodRuntime.LateTick();
+            instance.ApplyVoicePriority(voice, instance.IsFadingOut);
+            Assert(calls == 1 && voice.StealTier > FmodRuntime.TierMusicActive &&
+                   voice.StealTier < FmodRuntime.TierPlayerFeedbackActive, "fade outranks radio but not music");
+            bus.Fader = 0.25f;
+            FmodRuntime.UpdateBuses();
+            Assert(drone.Bus == bus && drone.Bus.Gain == 0.25f && drone.Gain == 0.28f && drone.Data.release == 30f,
+                   "SFX fader, gain and release unchanged");
+            Assert(!pod.IsMusic && pod.IsPlayerFeedback && bus.IsPlayerFeedback && !bus.IsMusic,
+                   "other cutscene feedback unchanged");
+            drone.Playing.Add(new FmodInstance { Event = drone });
+            FmodRuntime.OnTick();
+            Assert(!drone.IsMusic && drone.IsPlayerFeedback, "overlapping play keeps feedback priority");
+            drone.Playing.RemoveAt(1);
+            FmodRuntime.OnTick();
+            Assert(drone.IsMusic, "release resumes");
+            drone.Playing.Clear();
+            FmodRuntime.OnTick();
+            Assert(!drone.IsMusic && drone.IsPlayerFeedback, "restore after release");
+        }
+        finally
+        {
+            SignalisFmodSetup.PreserveIntroRelease(null, 0);
+            FmodRuntime.OnTick = tick;
+            FmodRuntime.Buses = buses;
+        }
+    }
+
     static void TestBusUpdates()
     {
         var target = typeof(FmodRuntime).GetField("isVita",
@@ -3078,6 +3137,7 @@ static class CompatSmokeDriver
         Assert(studio != IntPtr.Zero && core != IntPtr.Zero, "valid handles");
         Assert(capturedKey == "SYNTHETIC-TEST-KEY", "encryption key forwarded");
         TestBusUpdates();
+        TestIntroRelease();
 
         IntPtr desc, inst;
         Assert(FmodUnityBridge.TryGetEventDescription(studio, "event:/UI/Click", out desc), "TryGetEventDescription found");
