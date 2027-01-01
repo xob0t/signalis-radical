@@ -1384,12 +1384,23 @@ def _verify_tape_pickup(
     if exit_code:
         res.failures.append(f"non-zero exit code: {exit_code}")
     res.failures.extend(scan_log_for_fatals(log_text, check_cg=check_cg))
+    # A missing or truncated DETAIL line must never count as collecting the tape.
+    for frame in (165, 342, 545):
+        details = state.details.get(frame, [])
+        if state.counts.get(frame) != len(details) or not details:
+            res.failures.append(f"f{frame}: incomplete state capture")
+        for kind, path, fields in details:
+            if kind != "go":
+                continue
+            if not path or not all(math.isfinite(fields.get(k, math.nan)) for k in ("px", "py", "pz")):
+                res.failures.append(f"f{frame}: malformed GameObject telemetry")
+                break
     for frame, expected in ((165, True), (545, False)):
         if state.find_position(frame, (r"/PEN_PC/CameraOrigin/CameraPivot/EventCameraPC$",)) is None:
             res.failures.append(f"f{frame}: missing active Mess Hall terminal camera")
         if state.find_position(frame, (r"/PEN_PC/PEN_PC/Keyboard$",)) is None:
             res.failures.append(f"f{frame}: missing terminal keyboard telemetry")
-        present = state.find_position(frame, (r"/PEN_PC/TapePickup$",)) is not None
+        present = any(path.casefold().endswith("/pen_pc/tapepickup") for _, path, _ in state.details.get(frame, []))
         if present != expected:
             res.failures.append(f"f{frame}: TapePickup present={present}, expected {expected}")
     if np is None or Image is None:
@@ -1408,6 +1419,15 @@ def _verify_tape_pickup(
         tape = rgb[200:360, 176:310]
         y, x = np.where(tape.min(axis=2) > 100)
         if expected_y is None:
+            # The initial reticle has four white marks around the dark screen center.
+            # The Vita reference has 12 lit pixels here and ~1000 on the left monitor text.
+            center = rgb[266:279, 474:487].min(axis=2) > 100
+            if ((w, h) != (960, 544) or not 8 <= center.sum() <= 32 or
+                    not all(zone.any() for zone in (center[:5, 5:8], center[8:, 5:8],
+                                                    center[5:8, :5], center[5:8, 8:]))):
+                res.failures.append("f165: missing initial cursor at the terminal center")
+            if (rgb[200:320, 326:430].min(axis=2) > 100).sum() < 100:
+                res.failures.append("f165: blank terminal display")
             if len(y) > 16:
                 res.failures.append("cursor already on tape before horizontal input")
             continue
@@ -1424,6 +1444,8 @@ def _verify_tape_pickup(
         if abs(x2 - x1) > 0.02 or y2 - y1 < 0.015:
             res.failures.append("cursor did not move down across the tape")
     prompt = find_shot(run_dir, 342)
+    if prompt is None or _dialogue_panel(_load_rgb_array(prompt)) != "text":
+        res.failures.append("f342: missing or blank tape pickup prompt on the backbuffer")
     preview = prompt.parent / "shot-342-rt-ItemCamera.png" if prompt else None
     if preview is None or not preview.is_file():
         res.failures.append("f342: missing item preview at the tape pickup prompt")
@@ -1455,7 +1477,7 @@ def _build_cockpit_dialogue_script() -> str:
     return sb.render()
 
 
-def _cockpit_panel(rgb: Any) -> str:
+def _dialogue_panel(rgb: Any) -> str:
     """Detect the dialogue borders, then look for text strokes inside them."""
     h, w = rgb.shape[:2]
     # Both 640-wide pixel-perfect and 960-wide fitted presentations cover this strip.
@@ -1493,7 +1515,7 @@ def _verify_cockpit_dialogue(
             res.failures.append(f"f{frame}: missing cockpit backbuffer")
             continue
         rgb = _load_rgb_array(shot)
-        panel = _cockpit_panel(rgb)
+        panel = _dialogue_panel(rgb)
         if panel != expected:
             res.failures.append(f"f{frame}: cockpit panel {panel}, expected {expected}")
         if expected == "closed" and (rgb.max(axis=2) > 60).mean() < 0.03:
