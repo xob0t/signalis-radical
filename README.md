@@ -88,6 +88,8 @@ python -I scripts/vita/build.py --precompile-shaders
 
 Stage `work/vita-stage/Data` and `work/vita-stage/typetrees` under `ux0:radical-data/signalis/` on your PS Vita (or pass `--console <HOST>` / `--publish-host` to `scripts/vita/stage_data.py`), install `work/recovered-build/armv7-dn2cpp/vpk/radical_vita_game.vpk`, and ensure `libshacccg.suprx` is installed for first-launch shader compilation.
 
+When upgrading, regenerate the staged data and copy `Data/radical-first-use.txt` to the same location on the Vita. This file is separate from the VPK. It moves shader preparation, texture uploads and mesh reads into scene loading to shorten pauses during the Cryogenics opening and the snowy Gate approach. The browser builder generates the same file from your game data.
+
 ## Verification Tools
 
 - `python -I -m unittest discover -s tests -v` — pack validation, C# 5 compat/pass compilation & runtime smoke tests, trophy & LiveArea checks, texture quantization checks, and oracle/suite tests.

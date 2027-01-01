@@ -558,7 +558,7 @@ def main(argv=None):
             use_bundle=not a.loose,
         )
         first_use = port.WORK / "radical-first-use.txt"
-        first_use.write_bytes(vita_first_use.manifest(vita_first_use.scan(unpacked_dir)))
+        first_use.write_bytes(vita_first_use.manifest(*vita_first_use.scan(unpacked_dir)))
         data_entries.append((first_use, first_use.name))
         if skipped_bytes:
             print(f"slim: omitted {skipped_bytes / 2**20:.1f} MiB of skippable .resS streams", flush=True)

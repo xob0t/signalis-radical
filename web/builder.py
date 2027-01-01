@@ -69,11 +69,13 @@ def shaders():
     wanted = {p.shader for p in programs + catalog.programs}
     specs = []
     shader_ids = []
+    gate_assets = []
 
     def scan(_dump, directory, _schemas, name):
         env = UnityPy.load(str(directory / name))
         try:
             sf = next(iter(env.files.values()))
+            gate_assets.extend(vita_first_use.gate_assets(name, sf.objects.values()))
             names = []
             for obj in sf.objects.values():
                 if obj.type.value != 48:
@@ -93,7 +95,7 @@ def shaders():
     blob = shader_catalog.generate(DATA, None, None, scanner=scan)
     (OUT / "data").mkdir(exist_ok=True)
     (OUT / "data/radical-shaders.bin").write_bytes(blob)
-    (OUT / "data/radical-first-use.txt").write_bytes(vita_first_use.manifest(shader_ids))
+    (OUT / "data/radical-first-use.txt").write_bytes(vita_first_use.manifest(shader_ids, gate_assets))
     jobs = cg.generate_cg_jobs(specs, game_programs=programs, builtin_cg=catalog)
     (OUT / "cg-jobs.bin").write_bytes(cg.encode_launch_jobs(jobs))
     print(f"Prepared {len(jobs)} shader keys")
