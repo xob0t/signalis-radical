@@ -98,6 +98,13 @@ def _terrain(surface=(), *, smooth=False):
     yield 1, "ps", (*fragment, "SPOT")
 
 
+def _gate_exit():
+    # The camera switch drops fog and uses a point light for the additive pass.
+    yield from _forward(fragment=("_SPECULARHIGHLIGHTS_OFF",), lights=("POINT",), glossy_off=True)
+    yield 0, "ps", ("DIRECTIONAL", "LIGHTPROBE_SH", "_SMOOTHNESS_TEXTURE_ALBEDO_CHANNEL_A",
+                    "_SPECULARHIGHLIGHTS_OFF", "_GLOSSYREFLECTIONS_OFF")
+
+
 def manifest(shaders, assets):
     ids = {}
     for file, name, path_id in shaders:
@@ -118,6 +125,7 @@ def manifest(shaders, assets):
         ("PEN_Hole", STANDARD, _terrain(("_PARALLAXMAP",))),
         ("PEN_Hole", STANDARD, _terrain(smooth=True)),
         ("PEN_Hole", CUTOUT, fog_only),
+        ("PEN_Hole", STANDARD, _gate_exit()),
     ):
         file, name = key
         if key not in ids:

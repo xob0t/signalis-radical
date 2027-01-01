@@ -47,7 +47,7 @@ class FirstUseTests(unittest.TestCase):
         self.assertIn(("sharedassets8.assets", 33, "1", "ps", frozenset(["SPOT"])), variants)
 
     def test_gate_terrain_variants(self):
-        variants = self.variants("PEN_Hole")
+        variants = {row for row in self.variants("PEN_Hole") if "FOG_EXP2" in row[-1]}
         self.assertEqual(Counter((file, pid) for file, pid, *_ in variants), {
             ("resources.assets", 11): 17, ("sharedassets5.assets", 44): 2, ("sharedassets0.assets", 55): 2,
         })
@@ -55,13 +55,25 @@ class FirstUseTests(unittest.TestCase):
             for stage in ("vs", "ps"):
                 self.assertIn((file, pid, "0", stage, frozenset(["FOG_EXP2"])), variants)
         for _, pid, index, stage, keywords in variants:
-            self.assertIn("FOG_EXP2", keywords)
             if pid == 11:
                 self.assertIn("DIRECTIONAL" if index == "0" else "SPOT", keywords)
                 self.assertEqual("_SPECULARHIGHLIGHTS_OFF" in keywords, stage == "ps")
                 self.assertEqual("_GLOSSYREFLECTIONS_OFF" in keywords, stage == "ps" and index == "0")
         self.assertEqual(sum("_PARALLAXMAP" in row[-1] for row in variants), 7)
         self.assertEqual(sum("_SMOOTHNESS_TEXTURE_ALBEDO_CHANNEL_A" in row[-1] for row in variants), 3)
+
+    def test_gate_camera_switch_variants(self):
+        exit_rows = {row for row in self.variants("PEN_Hole") if "FOG_EXP2" not in row[-1]}
+        base = {"DIRECTIONAL", "LIGHTPROBE_SH"}
+        frag = base | {"_SPECULARHIGHLIGHTS_OFF", "_GLOSSYREFLECTIONS_OFF"}
+        self.assertEqual(exit_rows, {
+            ("resources.assets", 11, "0", "vs", frozenset(base)),
+            ("resources.assets", 11, "0", "vs", frozenset(base | {"VERTEXLIGHT_ON"})),
+            ("resources.assets", 11, "0", "ps", frozenset(frag)),
+            ("resources.assets", 11, "0", "ps", frozenset(frag | {"_SMOOTHNESS_TEXTURE_ALBEDO_CHANNEL_A"})),
+            ("resources.assets", 11, "1", "vs", frozenset(["POINT"])),
+            ("resources.assets", 11, "1", "ps", frozenset(["POINT", "_SPECULARHIGHLIGHTS_OFF"])),
+        })
 
     def test_reject_missing_or_ambiguous_shader(self):
         with self.assertRaisesRegex(ValueError, "Missing shader"):
@@ -71,7 +83,7 @@ class FirstUseTests(unittest.TestCase):
 
     def test_gate_uploads_textures_and_only_reads_mesh_bytes(self):
         rows = preload.manifest(self.shaders, self.assets).decode("ascii").splitlines()[1:]
-        self.assertEqual(len(rows), 82)
+        self.assertEqual(len(rows), 88)
         extras = [r.split("\t") for r in rows if "\tvar\t" not in r]
         self.assertEqual(Counter(row[1] for row in extras), {"tex": 6, "obj": 3})
         for row, ((file, cls, name), path_id, size) in zip(extras, self.assets, strict=True):
