@@ -72,6 +72,7 @@ jobs:
         working-directory: signalis-radical
         run: |
           python -I -B -m unittest discover -v -s tests -p test_web_site.py
+          python -I -B -m unittest discover -v -s tests -p test_vita_first_use.py
           node --check web/app.js
           node --check web/compile.js
           node --check web/assets.js
