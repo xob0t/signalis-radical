@@ -164,6 +164,7 @@ namespace Signalis
         const byte KindLightFlicker = 12;
         const byte KindEventScreen3DCam = 13;
         const byte KindHeavyFpFog = 14;
+        const byte KindGradientFog = 15;
 
         // First-person outdoor atmospheric fog fallback (replaces disabled FogVolume/VolumetricFog/Kino.Fog
         // on Vita using standard hardware FOG_EXP2 via Shader globals while an outdoor FP camera is active).
@@ -319,7 +320,6 @@ namespace Signalis
             "CRT",
             "CRTFlicker",
             "CRTEffect",
-            "GradientFog",
             "ColorSuite",
             "CommandBufferBlur",
             "DisableBlurBuffer",
@@ -5067,6 +5067,7 @@ namespace Signalis
                 map["VolumetricFogAndMist.VolumetricFogPosT"] = KindHeavyFpFog;
                 map["VolumetricFogAndMist.VolumetricFogPreT"] = KindHeavyFpFog;
                 map["Kino.Fog"] = KindHeavyFpFog;
+                map["GradientFog"] = KindGradientFog;
                 map["EventScreen3DCam"] = KindEventScreen3DCam;
                 map["NonCriticalLight"] = KindNonCriticalLight;
                 map["StylizedWater.StylizedWater"] = KindStylizedWater;
@@ -5129,6 +5130,7 @@ namespace Signalis
             System.Collections.Generic.HashSet<GameObject> screenOverlayGos = null;
             System.Collections.Generic.HashSet<GameObject> fp3DCamGos = null;
             System.Collections.Generic.HashSet<GameObject> disabledFpFogGos = null;
+            Camera radarFogCamera = null;
             int disabledCount = 0;
             int nclCount = 0;
             int waterCount = 0;
@@ -5159,6 +5161,24 @@ namespace Signalis
 
                     switch (kind)
                     {
+                        case KindGradientFog:
+                            // The antenna display is an 80x160 blit. Keep the authored
+                            // component enabled without activating its inactive hierarchy.
+                            if (b.enabled && sceneName == "ROT_Rotfront" && go.name == "Camera")
+                            {
+                                Transform parent = go.transform.parent;
+                                if (parent != null && parent.name == "Dish East")
+                                {
+                                    Camera radar = go.GetComponent<Camera>();
+                                    if (radar != null && radar.targetTexture != null &&
+                                        radar.targetTexture.name == "RadioStationSmall")
+                                    {
+                                        radarFogCamera = radar;
+                                        break;
+                                    }
+                                }
+                            }
+                            goto case KindHeavyPostFx;
                         case KindHeavyPostFx:
                             if (b.enabled)
                             {
@@ -5373,7 +5393,12 @@ namespace Signalis
                     Camera c = cams[i];
                     GameObject cGo;
                     if (!TryGetSceneGameObject(c, out cGo)) continue;
-                    if (c.depthTextureMode != DepthTextureMode.None)
+                    // Vita skips StylizedWater.EnableDepthBuffer, including on this camera.
+                    if (c == radarFogCamera)
+                    {
+                        c.depthTextureMode = DepthTextureMode.Depth;
+                    }
+                    else if (c.depthTextureMode != DepthTextureMode.None)
                     {
                         c.depthTextureMode = DepthTextureMode.None;
                         depthCleared++;

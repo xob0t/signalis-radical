@@ -27,7 +27,7 @@ Inspected from the pinned Steam build (`AppID 1262350`, build `20243420`, depot 
    - `StartupPC` -> `MainMenu` -> New Game -> `PEN_Wreck` and campaign rooms verified under `x64-dn2cpp` with Odin serialization, A* pathfinding, Timeline cutscenes, saves, CRT/post-processing, and FMOD playback.
    - Automated verification via `tests/`, `tools/audit_gameplay.py`, `tools/room_suite.py`, `tools/unity_oracle/`, and `tools/playtest_suite.py`.
 4. **Stage 4 — PS Vita (`SGNL00001`) rendering, controls & packaging — Complete**
-   - **Shaders & Textures:** 75 cleanroom FP16 Cg shader sources (`recovered/cg/cg-programs.txt`) + pre-swizzled DXT/ETC1/paletted texture substitution pack (`tools/build_vita_textures.py`) + release first-launch shader compilation (`app0:cg-jobs.bin` via `libshacccg.suprx`).
+   - **Shaders & Textures** include cleanroom Cg vertex and fragment programs (`recovered/cg/cg-programs.txt`), a pre-swizzled DXT/ETC1/paletted texture substitution pack (`tools/build_vita_textures.py`) and first-launch shader compilation for release builds (`app0:cg-jobs.bin` via `libshacccg.suprx`).
    - **Graphics & Scaling (`VitaControls.cs` / `VitaRuntime.cs` / `VitaOpt.cs`):**
      - `Fitting` (`Pixel Perfect` 640x360, `Letterboxed` 960x540 default, `Distorted` 960x544) with Sharp-Bilinear presentation.
      - `3D Resolution` (`640x360` default or `960x544 (Native)`).

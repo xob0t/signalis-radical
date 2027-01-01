@@ -82,6 +82,7 @@ program	Hidden/postVHSPro_Forth	0	-	blit.vert.cg	post-vhs-forth.frag.cg
 program	Hidden/postVHSPro_Clear	0	-	blit.vert.cg	post-copy.frag.cg
 program	Hidden/postVHSPro_Tape	0	-	blit.vert.cg	post-copy.frag.cg
 program	Custom/CRT	0	-	blit.vert.cg	post-crt.frag.cg
+program	Custom/ColouredFog	0	-	blit.vert.cg	post-radar-fog.frag.cg
 program	CRT/Blur	0	-	sharp-bilinear.vert.cg	sharp-bilinear.frag.cg
 program	CRT/Postprocess	0	-	blit.vert.cg	post-crt.frag.cg
 program	CRT/FinalPostprocess	0	-	blit.vert.cg	post-crt.frag.cg
