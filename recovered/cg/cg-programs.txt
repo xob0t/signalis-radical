@@ -124,7 +124,7 @@ program	Hidden/Kino/Glitch/Digital	0	-	blit.vert.cg	post-kino-digital.frag.cg
 program	Hidden/GlitchShader	0	-	blit.vert.cg	post-copy.frag.cg
 program	Hidden/SeparableBlur	0	-	blit.vert.cg	post-fastblur.frag.cg
 program	Hidden/SeparableGlassBlur	0	-	blit.vert.cg	post-fastblur.frag.cg
-program	Hidden/NoiseAndGrain	0	-	blit.vert.cg	post-noise-grain.frag.cg
+program	Hidden/NoiseAndGrain	0	-	blit.vert.cg	post-blizzard.frag.cg
 program	Hidden/NoiseAndGrain	1	-	blit.vert.cg	post-noise-grain.frag.cg
 program	Hidden/NoiseAndGrain	2	-	blit.vert.cg	post-noise-grain.frag.cg
 program	Hidden/NoiseAndGrainDX11	0	-	blit.vert.cg	post-noise-grain.frag.cg

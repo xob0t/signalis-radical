@@ -412,6 +412,10 @@ namespace UnityEngine
             }
         }
         public Color fog;
+        public readonly System.Collections.Generic.Dictionary<string, Color> colors =
+            new System.Collections.Generic.Dictionary<string, Color>();
+        public readonly System.Collections.Generic.Dictionary<string, Texture> textures =
+            new System.Collections.Generic.Dictionary<string, Texture>();
         public bool IsKeywordEnabled(string key)
         {
             return (key == "_ALPHATEST_ON" && alphaTest) ||
@@ -426,10 +430,15 @@ namespace UnityEngine
             return key != null && floats.TryGetValue(key, out v) ? v : 0f;
         }
         public Texture GetTexture(string key) { return key == "_MainTex" ? mainTexture : null; }
-        public void SetTexture(string key, Texture value) { if (key == "_MainTex") mainTexture = value; }
+        public void SetTexture(string key, Texture value)
+        {
+            textures[key] = value;
+            if (key == "_MainTex") mainTexture = value;
+        }
         public Color GetColor(string key) { return key == "_Color" ? color : fog; }
         public void SetColor(string key, Color value)
         {
+            colors[key] = value;
             if (key == "_Color") color = value;
             if (key == "_FogColor") fog = value;
         }
@@ -706,7 +715,13 @@ namespace UnityEngine
     public class TextAsset : Object { public string text = ""; }
     public static class Resources
     {
-        public static Object Load(string path) { return null; }
+        public static readonly System.Collections.Generic.Dictionary<string, Object> assets =
+            new System.Collections.Generic.Dictionary<string, Object>();
+        public static Object Load(string path)
+        {
+            Object obj;
+            return assets.TryGetValue(path, out obj) ? obj : null;
+        }
         public static T Load<T>(string path) where T : Object { return null; }
         public static Object[] sceneObjects = new Object[0];
         public static Object[] FindObjectsOfTypeAll(Type type)
