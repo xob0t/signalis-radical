@@ -66,7 +66,19 @@ class RebindMenu(unittest.TestCase):
         self.assertRegex(pause, r"(?s)CharacterAction::Pause.*?::WasReleased.*?VitaControls::FilterRebindPause\("
                                 r"System.Boolean\).*?PauseMenu::togglePause\(")
 
+    def test_full_axis_picker_disallows_single_buttons_on_vita(self):
+        enable, = self.menu_methods("RebindMenu::OnEnable(")
+        self.assertRegex(enable, r"(?s)VitaRuntime::IsVita\(\).*?brfalse .*?ldc.i4.0\s+"
+                                 r"IL_\w+: callvirt System.Void Rewired.InputMapper/Options::"
+                                 r"set_allowButtonsOnFullAxisAssignment\(System.Boolean\)")
+
     def test_collapsed_template_and_polling_prompt(self):
+        self.run_probe("vita", "win")
+
+    def test_saved_movement_bindings(self):
+        self.run_probe("movement")
+
+    def run_probe(self, *targets):
         csc = _find_csc()
         if not csc or (os.name != "nt" and not shutil.which("mono")):
             self.skipTest("requires a C# compiler and runtime")
@@ -82,20 +94,63 @@ class RebindMenu(unittest.TestCase):
             command = [str(tmp / "Probe.exe")]
             if os.name != "nt":
                 command.insert(0, "mono")
-            for target in ("vita", "win"):
+            for target in targets:
                 subprocess.run([*command, target], cwd=tmp, check=True, timeout=15)
 
 
 PROBE = r"""
 using System;
+using System.IO;
+using System.Linq;
 using UnityEngine;
 using Signalis;
 namespace Radical {
     public static class Runtime {
-        public static string Target() { return Environment.GetCommandLineArgs()[1]; }
+        public static string Target() { return Environment.GetCommandLineArgs()[1] == "win" ? "win" : "vita"; }
     }
 }
 class Probe {
+    static void CheckMovement(string[] saved, string[] expected, int category = 0) {
+        const string path = "bindings.xml";
+        VitaControls.SetControlsPathOverrideForTest(Path.GetFullPath(path));
+        string xml = "<VitaControls version=\"1\">\n<Map categoryId=\"" + category + "\" layoutId=\"0\">\n";
+        foreach (string row in saved) {
+            xml += string.Format("<Bind action=\"{0}\" pole=\"{1}\" elem=\"{2}\" type=\"{3}\" range=\"{4}\" invert=\"{5}\" />\n",
+                                 row.Split(':'));
+        }
+        xml += "</Map>\n</VitaControls>\n";
+        File.WriteAllText(path, xml);
+        int[] action, pole, element, type, range, invert;
+        if (!VitaControls.TryLoadVitaMapBindings(category, 0, out action, out pole, out element, out type, out range, out invert))
+            throw new Exception("failed to load controls");
+        var actual = Enumerable.Range(0, action.Length).Select(i => string.Join(":",
+            action[i], pole[i], element[i], type[i], range[i], invert[i])).OrderBy(s => s);
+        if (!actual.SequenceEqual(expected.OrderBy(s => s)))
+            throw new Exception("unexpected bindings " + string.Join(", ", actual));
+        if (File.ReadAllText(path) != xml) throw new Exception("loading rewrote saved controls");
+    }
+    static void TestMovement() {
+        // Repeated positive Circle input replaced the entire horizontal stick axis.
+        const string circle = "0:0:7:1:1:0";
+        var others = new[] { "1:0:1:0:0:0", "11:0:0:0:0:0", "12:0:1:0:0:0", "2:0:6:1:0:0",
+                             "7:0:7:1:0:0", "3:0:6:1:0:0", "4:0:7:1:0:0", "27:0:2:0:0:0", "28:0:3:0:0:0" };
+        var repaired = others.Concat(new[] { "0:0:0:0:0:0" }).ToArray();
+        CheckMovement(new[] { circle }.Concat(others).Concat(new[] { circle }).ToArray(), repaired);
+        CheckMovement(repaired, repaired);
+        var extended = repaired.Concat(new[] { circle }).ToArray();
+        CheckMovement(extended, extended);
+        var inverted = others.Concat(new[] { "0:0:2:0:0:1" }).ToArray();
+        CheckMovement(inverted, inverted);
+        var split = others.Concat(new[] { circle, "0:1:6:1:2:0" }).ToArray();
+        CheckMovement(split, split);
+        var single = new[] { circle };
+        CheckMovement(single, single);
+        var duplicate = new[] { circle, circle };
+        CheckMovement(duplicate, duplicate, 1);
+        // The same mapping fault can affect vertical movement and both Peek axes.
+        var broken = new[] { "1:1:6:1:2:0", "27:0:7:1:1:0", "28:1:6:1:2:0" };
+        CheckMovement(broken.Concat(others.Skip(1).Take(6)).Concat(broken).ToArray(), others);
+    }
     static Transform Child(Transform parent, string name) {
         var go = new GameObject(name);
         go.transform.name = name;
@@ -104,6 +159,7 @@ class Probe {
         return go.transform;
     }
     static void Main(string[] args) {
+        if (args[0] == "movement") { TestMovement(); return; }
         bool vita = args[0] == "vita";
         var options = Child(null, "MenuOptions");
         var controls = Child(options, "Controls");

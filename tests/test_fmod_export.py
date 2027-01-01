@@ -1521,50 +1521,25 @@ static class CompatSmokeDriver
 
     static void TestVitaControlsAndRemap()
     {
-        // 1. Default L/R <-> Rear trigger swap planner (Layout 0 exact structure, zero hardcoded element IDs).
-        //    Element IDs here simulate MicrosoftXbox360 runtime IDs (LB=10, LT=11, RB=12, RT=13, A=4, B=5, R3=17).
+        // 1. Preserve stock Tool/Reload on L/R and Aim/Attack on rear L/R.
+        // Deliberately use non-Vita element IDs. Only redundant Sprint@RT and Reload@R3 disappear.
         int[] ids =     new int[] { 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110 };
         int[] acts =    new int[] {  17,  29,  16,  10,   5,   9,   7,   3,   9,   7,  10 };
         int[] elems =   new int[] {  10,  10,  12,  12,  11,  13,  13,   4,   4,   5,  17 };
-        int[] etypes =  new int[] {   1,   1,   1,   1,   0,   0,   0,   1,   1,   1,   1 };
-        int[] ranges =  new int[] {   0,   0,   0,   0,   1,   1,   1,   0,   0,   0,   0 };
         int[] delIds =  new int[16];
-        int[] cActs =   new int[16];
-        int[] cElems =  new int[16];
-        int[] cTypes =  new int[16];
-        int[] cRanges = new int[16];
-
-        int packed = Signalis.VitaControls.PlanVitaTriggerSwap(
-            ids, acts, elems, etypes, ranges, delIds, cActs, cElems, cTypes, cRanges);
-        int delN = packed & 0xFFFF;
-        int creN = packed >> 16;
-        Assert(delN == 6 && creN == 4, "expected 6 deletes and 4 creates for Vita trigger swap");
-        // Deleted: Tool@LB(101), Reload@RB(103), Aim@LT(104), Attack@RT(105), Sprint@RT(106), Reload@R3(110).
-        // Preserved: TabLeft@LB(100), TabRight@RB(102), Confirm@A(107), Attack@A(108), Sprint@B(109).
-        var delSet = new HashSet<int>();
-        for (int i = 0; i < delN; i++) delSet.Add(delIds[i]);
-        Assert(delSet.Contains(101) && delSet.Contains(103) && delSet.Contains(104) &&
-               delSet.Contains(105) && delSet.Contains(106) && delSet.Contains(110),
-               "exact gameplay trigger/bumper/R3 bindings deleted");
-        Assert(!delSet.Contains(100) && !delSet.Contains(102) && !delSet.Contains(107) &&
-               !delSet.Contains(108) && !delSet.Contains(109),
-               "TabLeft/TabRight and face-button Confirm/Attack/Sprint preserved");
-        // Created: Aim(5)->LB(10), Attack(9)->RB(12), Tool(29)->LT(11), Reload(10)->RT(13).
-        Assert(cActs[0] == 5 && cElems[0] == 10 && cTypes[0] == 1, "L (LB) -> Aim Mode");
-        Assert(cActs[1] == 9 && cElems[1] == 12 && cTypes[1] == 1, "R (RB) -> Attack");
-        Assert(cActs[2] == 29 && cElems[2] == 11 && cTypes[2] == 0 && cRanges[2] == 1, "Rear L (LT) -> Tool");
-        Assert(cActs[3] == 10 && cElems[3] == 13 && cTypes[3] == 0 && cRanges[3] == 1, "Rear R (RT) -> Reload");
-
-        // Idempotency: applying PlanVitaTriggerSwap again after Aim is already on LB returns 0.
-        int[] swappedActs =  new int[] { 17, 16,  5,  9, 29, 10,  3,  9,  7 };
-        int[] swappedElems = new int[] { 10, 12, 10, 12, 11, 13,  4,  4,  5 };
-        int[] swappedIds =   new int[] {  1,  2,  3,  4,  5,  6,  7,  8,  9 };
-        int[] swappedTypes = new int[] {  1,  1,  1,  1,  0,  0,  1,  1,  1 };
-        int[] swappedRange = new int[] {  0,  0,  0,  0,  1,  1,  0,  0,  0 };
-        int packed2 = Signalis.VitaControls.PlanVitaTriggerSwap(
-            swappedIds, swappedActs, swappedElems, swappedTypes, swappedRange,
-            delIds, cActs, cElems, cTypes, cRanges);
-        Assert(packed2 == 0, "PlanVitaTriggerSwap is idempotent once swapped");
+        int count = Signalis.VitaControls.PlanVitaDefaultRemovals(ids, acts, elems, delIds);
+        Assert(count == 2 && new HashSet<int> { delIds[0], delIds[1] }.SetEquals(new int[] { 106, 110 }),
+               "only redundant Sprint@RT and Reload@R3 removed");
+        Assert(Signalis.VitaControls.PlanVitaDefaultRemovals(
+                   new int[] { 100, 101, 102, 103, 104, 105, 107, 108, 109 },
+                   new int[] {  17,  29,  16,  10,   5,   9,   3,   9,   7 },
+                   new int[] {  10,  10,  12,  12,  11,  13,   4,   4,   5 }, delIds) == 0,
+               "applying defaults twice preserves the same buttons and axes");
+        Assert(Signalis.VitaControls.PlanVitaDefaultRemovals(
+                   new int[] { 100, 101, 102, 104, 105, 106, 107, 108, 110 },
+                   new int[] {  17,  29,  16,   5,   9,   7,   3,   9,  10 },
+                   new int[] {  10,  10,  12,  11,  13,  13,   4,   4,  17 }, delIds) == 0,
+               "never remove the only available Sprint or Reload binding");
 
         // 2. Rear Deadzone steps (Off / 10% / 15% default / 20%..40%), PlayerPrefs persistence, Defaults & Revert.
         PlayerPrefs.DeleteAll();
@@ -2525,6 +2500,12 @@ static class CompatSmokeDriver
         Assert(bind("", false, 1, true) == "DUp", "Diagnostics");
         Assert(bind("Left Trigger", false, 5, true) == "L2", "Aim");
         Assert(bind("Right Trigger", false, 9, true) == "R2", "Shoot");
+        Assert(bind("", false, 5, true) == "L2" && bind("", false, 9, true) == "R2",
+               "default Aim and Attack prompts use rear touch");
+        Assert(bind("", false, 29, true) == "L1" && bind("", false, 10, true) == "R1",
+               "default Tool and Reload prompts use shoulder buttons");
+        Assert(bind("Left Bumper", false, 5, true) == "L1" && bind("Right Bumper", false, 9, true) == "R1",
+               "custom Aim and Attack prompts follow saved shoulder bindings");
         Assert(bind("Y", false, 2, true) == "Y", "custom layout");
         foreach (int action in new int[] { 2, 3, 4, 5, 6, 7, 8, 9, 10, 14, 16, 17, 21, 29 })
             Assert(!String.IsNullOrEmpty(bind("", false, action, true)), "missing action " + action);

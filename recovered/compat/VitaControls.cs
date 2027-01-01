@@ -119,127 +119,54 @@ namespace Signalis
             SceneManager.sceneLoaded += OnSceneLoaded;
         }
 
-        // Pure C# Vita default L/R <-> Rear trigger swap planner (zero reflection, 100% idempotent).
-        // Operates on live element IDs extracted from a loaded Rewired ControllerMap so it works across
-        // Xbox 360 / DualAnalog / PS4 maps without hardcoding hardware element IDs:
-        //   Physical L (LB, from TabLeft=17)  -> Aim Mode (5)  [keeps TabLeft=17]
-        //   Physical R (RB, from TabRight=16) -> Attack (9)    [keeps TabRight=16]
-        //   Rear L (LT, from Aim Mode=5)      -> Tool (29)
-        //   Rear R (RT, from Attack!=Confirm) -> Reload (10)   [removes secondary Sprint=7 on RT]
-        //   Front R (R3, secondary Reload)    -> unbound by default (freely remappable)
-        // Returns packed counts: (deleteCount & 0xFFFF) | (createCount << 16).
-        public static int PlanVitaTriggerSwap(
-            int[] ids, int[] actionIds, int[] elemIds, int[] elemTypes, int[] axisRanges,
-            int[] outDeleteIds, int[] outCreateActionIds, int[] outCreateElemIds,
-            int[] outCreateElemTypes, int[] outCreateAxisRanges)
+        // The stock layouts already put Tool/Reload on L/R and Aim/Attack on
+        // Rear L/R. Keep their native element types, axis ranges and tab bindings.
+        // Only discard redundant Sprint on the Attack trigger and Reload on R3.
+        // Saved per-layout remaps bypass this planner.
+        public static int PlanVitaDefaultRemovals(
+            int[] ids, int[] actionIds, int[] elemIds, int[] outDeleteIds)
         {
-            if (ids == null || actionIds == null || elemIds == null || elemTypes == null || axisRanges == null)
-                return 0;
-            int n = ids.Length;
-            if (n <= 0 || outDeleteIds == null || outCreateActionIds == null ||
-                outCreateElemIds == null || outCreateElemTypes == null || outCreateAxisRanges == null)
+            if (ids == null || actionIds == null || elemIds == null || outDeleteIds == null ||
+                ids.Length != actionIds.Length || ids.Length != elemIds.Length)
                 return 0;
 
-            const int ActConfirm = 3;
-            const int ActAimMode = 5;
-            const int ActSprint = 7;
-            const int ActAttack = 9;
-            const int ActReload = 10;
-            const int ActTabRight = 16;
-            const int ActTabLeft = 17;
-            const int ActTool = 29;
-
-            int lbElem = -1, lbType = 1, lbRange = 0;
-            int rbElem = -1, rbType = 1, rbRange = 0;
-            int ltElem = -1, ltType = 0, ltRange = 0;
-            int rtElem = -1, rtType = 0, rtRange = 0;
-            int confirmElem = -1;
-            int r3Elem = -1;
-
-            for (int i = 0; i < n; i++)
+            const int Confirm = 3, Sprint = 7, Attack = 9, Reload = 10, TabRight = 16;
+            int confirm = -1, rightBumper = -1;
+            for (int i = 0; i < ids.Length; i++)
             {
-                int a = actionIds[i];
-                if (a == ActTabLeft && lbElem < 0) { lbElem = elemIds[i]; lbType = elemTypes[i]; lbRange = axisRanges[i]; }
-                else if (a == ActTabRight && rbElem < 0) { rbElem = elemIds[i]; rbType = elemTypes[i]; rbRange = axisRanges[i]; }
-                else if (a == ActConfirm && confirmElem < 0) { confirmElem = elemIds[i]; }
-                else if (a == ActAimMode && ltElem < 0) { ltElem = elemIds[i]; ltType = elemTypes[i]; ltRange = axisRanges[i]; }
+                if (actionIds[i] == Confirm) confirm = elemIds[i];
+                if (actionIds[i] == TabRight) rightBumper = elemIds[i];
             }
+            if (confirm < 0 || rightBumper < 0) return 0;
 
-            if (lbElem < 0 || rbElem < 0 || ltElem < 0)
-                return 0;
-
-            // Idempotency: Aim Mode already mapped to physical L (LB).
-            if (ltElem == lbElem)
-                return 0;
-
-            for (int i = 0; i < n; i++)
+            // The secondary Attack button follows Confirm across Default, Alternate and East.
+            int rightTrigger = -1;
+            bool bumperReload = false;
+            for (int i = 0; i < ids.Length; i++)
             {
-                int a = actionIds[i];
-                int e = elemIds[i];
-                if (a == ActAttack && rtElem < 0 && e != confirmElem && e != rbElem)
+                if (actionIds[i] == Attack && elemIds[i] != confirm && elemIds[i] != rightBumper)
+                    rightTrigger = elemIds[i];
+                if (actionIds[i] == Reload && elemIds[i] == rightBumper)
+                    bumperReload = true;
+            }
+            if (rightTrigger < 0) return 0;
+
+            bool otherSprint = false;
+            for (int i = 0; i < ids.Length; i++)
+                if (actionIds[i] == Sprint && elemIds[i] != rightTrigger)
+                    otherSprint = true;
+
+            int count = 0;
+            for (int i = 0; i < ids.Length; i++)
+            {
+                if ((otherSprint && actionIds[i] == Sprint && elemIds[i] == rightTrigger) ||
+                    (bumperReload && actionIds[i] == Reload && elemIds[i] != rightBumper))
                 {
-                    rtElem = e;
-                    rtType = elemTypes[i];
-                    rtRange = axisRanges[i];
-                }
-                else if (a == ActReload && r3Elem < 0 && e != rbElem && e != rtElem)
-                {
-                    r3Elem = e;
+                    if (count == outDeleteIds.Length) return 0;
+                    outDeleteIds[count++] = ids[i];
                 }
             }
-
-            if (rtElem < 0)
-                return 0;
-
-            int delCount = 0;
-            for (int i = 0; i < n && delCount < outDeleteIds.Length; i++)
-            {
-                int a = actionIds[i];
-                int e = elemIds[i];
-                bool remove =
-                    (a == ActTool && e == lbElem) ||
-                    (a == ActReload && e == rbElem) ||
-                    (a == ActAimMode && e == ltElem) ||
-                    (a == ActAttack && e == rtElem) ||
-                    (a == ActSprint && e == rtElem) ||
-                    (r3Elem >= 0 && a == ActReload && e == r3Elem);
-                if (remove)
-                    outDeleteIds[delCount++] = ids[i];
-            }
-
-            int creCount = 0;
-            if (creCount + 4 <= outCreateActionIds.Length)
-            {
-                // Physical L (LB) -> Aim Mode (5)
-                outCreateActionIds[creCount] = ActAimMode;
-                outCreateElemIds[creCount] = lbElem;
-                outCreateElemTypes[creCount] = lbType;
-                outCreateAxisRanges[creCount] = lbRange;
-                creCount++;
-
-                // Physical R (RB) -> Attack / Fire (9)
-                outCreateActionIds[creCount] = ActAttack;
-                outCreateElemIds[creCount] = rbElem;
-                outCreateElemTypes[creCount] = rbType;
-                outCreateAxisRanges[creCount] = rbRange;
-                creCount++;
-
-                // Rear Touch L (LT) -> Tool (29)
-                outCreateActionIds[creCount] = ActTool;
-                outCreateElemIds[creCount] = ltElem;
-                outCreateElemTypes[creCount] = ltType;
-                outCreateAxisRanges[creCount] = ltRange;
-                creCount++;
-
-                // Rear Touch R (RT) -> Reload (10)
-                outCreateActionIds[creCount] = ActReload;
-                outCreateElemIds[creCount] = rtElem;
-                outCreateElemTypes[creCount] = rtType;
-                outCreateAxisRanges[creCount] = rtRange;
-                creCount++;
-            }
-
-            return (delCount & 0xFFFF) | (creCount << 16);
+            return count;
         }
 
         sealed class VitaMapRecord
@@ -508,8 +435,8 @@ namespace Signalis
         public static void LogBindingApplyFailure(int categoryId, int layoutId, int failedCount, bool isRollback)
         {
             if (failedCount <= 0) return;
-            SafeLogWarning("SIGNALIS_VITA: " + (isRollback ? "rollback" : "default-swap") +
-                " CreateElementMap failed for " + failedCount + " binding(s) on cat=" + categoryId + " layout=" + layoutId);
+            SafeLogWarning("SIGNALIS_VITA: " + (isRollback ? "rollback CreateElementMap" : "default DeleteElementMap") +
+                " failed for " + failedCount + " binding(s) on cat=" + categoryId + " layout=" + layoutId);
         }
 
         // Resolves controls.xml or recovers an orphaned controls.xml.bak left behind if an atomic
@@ -721,6 +648,46 @@ namespace Signalis
             }
         }
 
+        static int[] WithoutBinding(int[] values, int index)
+        {
+            var result = new int[values.Length - 1];
+            for (int i = 0; i < result.Length; i++)
+                result[i] = values[i < index ? i : i + 1];
+            return result;
+        }
+
+        // Older maps could replace the only stick axis with two identical
+        // buttons. Keeping either would still move the stick on e.g. Cancel.
+        // Leave split directions, custom axes and all other bindings intact.
+        static void RestoreDuplicateStickBinding(VitaMapRecord rec, int action, int axis)
+        {
+            int first = -1, second = -1;
+            for (int i = 0; i < rec.ActionIds.Length; i++)
+            {
+                if (rec.ActionIds[i] != action) continue;
+                if (rec.ElemTypes[i] != 1 || second >= 0) return;
+                if (first < 0) first = i;
+                else second = i;
+            }
+            if (second < 0 || rec.ElemIds[first] != rec.ElemIds[second] ||
+                rec.Poles[first] != rec.Poles[second] ||
+                rec.AxisRanges[first] != rec.AxisRanges[second] ||
+                rec.Inverts[first] != rec.Inverts[second])
+                return;
+
+            rec.ElemIds[second] = axis;
+            rec.ElemTypes[second] = 0;
+            rec.Poles[second] = 0;
+            rec.AxisRanges[second] = 0;
+            rec.Inverts[second] = 0;
+            rec.ActionIds = WithoutBinding(rec.ActionIds, first);
+            rec.Poles = WithoutBinding(rec.Poles, first);
+            rec.ElemIds = WithoutBinding(rec.ElemIds, first);
+            rec.ElemTypes = WithoutBinding(rec.ElemTypes, first);
+            rec.AxisRanges = WithoutBinding(rec.AxisRanges, first);
+            rec.Inverts = WithoutBinding(rec.Inverts, first);
+        }
+
         public static bool TryLoadVitaMapBindings(
             int categoryId, int layoutId,
             out int[] actionIds, out int[] poles, out int[] elemIds,
@@ -744,6 +711,14 @@ namespace Signalis
                 if (!maps.TryGetValue(MakeMapKey(categoryId, layoutId), out rec) ||
                     rec == null || rec.ActionIds == null || rec.ActionIds.Length == 0)
                     return false;
+                if (categoryId == 0)
+                {
+                    // All shipped joystick layouts share the Move and Peek stick axes.
+                    RestoreDuplicateStickBinding(rec, 0, 0);
+                    RestoreDuplicateStickBinding(rec, 1, 1);
+                    RestoreDuplicateStickBinding(rec, 27, 2);
+                    RestoreDuplicateStickBinding(rec, 28, 3);
+                }
                 actionIds = rec.ActionIds;
                 poles = rec.Poles;
                 elemIds = rec.ElemIds;
@@ -1633,16 +1608,16 @@ namespace Signalis
             {
                 case 2: case 3: return layout == 1 ? "X" : layout == 2 ? "B" : "A";
                 case 4: return layout == 0 ? "B" : "A";
-                case 5: return "L1";
+                case 5: return "L2";
                 case 6: case 25: return layout == 1 ? "Y" : "X";
                 case 7: return layout == 0 ? "B" : "A";
                 case 8: return "Start";
-                case 9: return "R1";
-                case 10: return "R2";
+                case 9: return "R2";
+                case 10: return "R1";
                 case 16: return "R1";
                 case 14: return layout == 1 ? "B" : "Y";
                 case 17: return "L1";
-                case 29: return "L2";
+                case 29: return "L1";
                 case 21: return "R3";
                 default: return element;
             }

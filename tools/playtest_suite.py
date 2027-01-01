@@ -4,6 +4,17 @@
 Supports both offline PC (`x64-dn2cpp`, hidden, muted, BELOW_NORMAL priority)
 and PS Vita (`tools/vita-console/run.py --screen off` under host lock), plus
 `--dry-run` and `--self-test` with zero game launch or console access.
+
+For the Mess Hall tape pickup, use `--target vita --routes tape_pickup` with
+stock controls. To test a broken saved mapping, add `--tape-remap --dry-run`
+to generate `<out>/tape_pickup/controls.xml`. Under the device lock, stage that
+file at `<test sandbox>/SIGNALIS/save/controls.xml` in a disposable sandbox
+using Alternate (layout 1) with no existing controls file. To check startup
+import with the default layout, use `--tape-layout 0` and select layout 0
+in that sandbox. Run the same command without `--dry-run`, then remove
+only the staged fixture. The runner never
+uploads it. The duplicate Circle entries should become a full horizontal axis.
+Vertical movement uses the right stick so skipping the import fails the test.
 """
 
 from __future__ import annotations
@@ -54,7 +65,8 @@ AXIS_RS_X = 3  # -1 left, +1 right
 AXIS_RS_Y = 4  # -1 up,   +1 down
 AXIS_DPAD_X = 5  # -1 left, +1 right
 AXIS_DPAD_Y = 6  # +1 up,   -1 down
-AXIS_LT = 8      # PC Xbox 360 Left Trigger (Aim Mode); paired with BTN_L for Vita
+AXIS_LT = 8      # PC Xbox 360 Left Trigger (Aim Mode), paired with Rear L on Vita
+AXIS_RT = 9      # PC Xbox 360 Right Trigger (Attack), paired with Rear R on Vita
 
 # Strict fatal log patterns that fail ANY playtest route immediately.
 FATAL_LOG_PATTERNS: Tuple[Tuple[str, re.Pattern[str]], ...] = (
@@ -1130,7 +1142,7 @@ def _completed_step_arcs(
 
 def _build_sidestep_foot_lift_script() -> str:
     # EXC_Mines Office (Save Room): pick up FlareGun, equip it in Inventory, move onto
-    # the open floor, hold Aim (BTN_L for Vita + AXIS_LT for PC Xbox 360 map), and
+    # the open floor, hold Aim (Rear L for Vita + AXIS_LT for PC Xbox 360 map), and
     # sidestep west then east so ikSidestepFootPlacer::LateUpdate() runs full step arcs.
     sb = ScriptBuilder("EXC_Mines Office (Save Room): equip FlareGun, aim and sidestep west/east")
     sb.comment("Approach FlareGun pickup and dismiss pickup dialogue")
@@ -1146,13 +1158,12 @@ def _build_sidestep_foot_lift_script() -> str:
     sb.comment("Walk north and west onto clear office floor")
     sb.hold_axis(400, 445, AXIS_LS_Y, -1.0)
     sb.hold_axis(450, 485, AXIS_LS_X, -1.0)
-    sb.comment("Hold Aim (BTN_L on Vita, AXIS_LT on PC) and sidestep west then east")
-    sb.button(505, BTN_L, True)
+    sb.comment("Hold Aim (Rear L on Vita, AXIS_LT on PC) and sidestep west then east")
+    sb.backtouch_tap(505, contact_id=0, x=0.20, y=0.50, hold=220)
     sb.axis(505, AXIS_LT, 1.0)
     sb.hold_axis(535, 615, AXIS_LS_X, -1.0)
     sb.hold_axis(620, 700, AXIS_LS_X, 1.0)
     sb.axis(725, AXIS_LT, 0.0)
-    sb.button(725, BTN_L, False)
     return sb.end(735).render()
 
 
@@ -1166,14 +1177,14 @@ def _verify_sidestep_foot_lift(
     if "activated room 'Office (Save Room)' (RoomComp=True)" not in log_text:
         res.failures.append("missing Office (Save Room) room activation")
     for event in (
-        f"input-script frame 505: button joystick1 {BTN_L} down",
+        "input-script frame 505: backtouch 0 down 0.200 0.500",
         f"input-script frame 505: axis joystick1 {AXIS_LT} 1",
         f"input-script frame 535: axis joystick1 {AXIS_LS_X} -1",
         f"input-script frame 615: axis joystick1 {AXIS_LS_X} 0",
         f"input-script frame 620: axis joystick1 {AXIS_LS_X} 1",
         f"input-script frame 700: axis joystick1 {AXIS_LS_X} 0",
         f"input-script frame 725: axis joystick1 {AXIS_LT} 0",
-        f"input-script frame 725: button joystick1 {BTN_L} up",
+        "input-script frame 725: backtouch 0 up",
     ):
         if not re.search(re.escape(event) + r"(?:\.0+)?(?:\s|$)", log_text):
             res.failures.append(f"missing {event}")
@@ -1334,6 +1345,120 @@ def _verify_sidestep_foot_lift(
     return res
 
 
+def _tape_controls_xml(layout: int) -> bytes:
+    # Reproduce the two identical positive Circle bindings on Move X. A valid
+    # right-stick Move Y makes silently falling back to stock controls observable.
+    buttons = ((12, 16), (22, 17), (11, 17), (2, 6), (7, 7), (6, 8), (14, 9),
+               (16, 11), (9, 6), (3, 6), (4, 7), (21, 12), (8, 13), (17, 10),
+               (25, 8), (5, 10), (9, 11))
+    rows = [(action, 0, element, 1, 0) for action, element in buttons]
+    rows.extend((action, 1, element, 1, 0) for action, element in ((12, 18), (22, 19), (11, 19)))
+    rows.extend(((0, 0, 7, 1, 1), (0, 0, 7, 1, 1), (11, 0, 0, 0, 0), (1, 0, 3, 0, 0),
+                 (12, 0, 1, 0, 0), (27, 0, 2, 0, 0), (28, 0, 1, 0, 0),
+                 (29, 0, 4, 0, 1), (10, 0, 5, 0, 1)))
+    lines = ['<VitaControls version="1">', f'<Map categoryId="0" layoutId="{layout}">']
+    for action, pole, element, kind, axis_range in rows:
+        lines.append(f'<Bind action="{action}" pole="{pole}" elem="{element}" type="{kind}" '
+                     f'range="{axis_range}" invert="0" />')
+    return "\n".join([*lines, "</Map>", "</VitaControls>", ""]).encode("ascii")
+
+
+def _build_tape_pickup_script(vertical: int = AXIS_LS_Y) -> str:
+    sb = ScriptBuilder("Mess Hall: approach the terminal and pick up Adhesive Tape")
+    sb.axis(40, vertical, -1.0)
+    sb.button(83, BTN_CROSS, True)
+    sb.axis(85, vertical, 0.0)
+    sb.button(87, BTN_CROSS, False)
+    # Test each stick axis separately. A vertical-only cursor selects the monitor.
+    sb.hold_axis(200, 233, AXIS_LS_X, -1.0)
+    sb.hold_axis(253, 260, vertical, 1.0)
+    for frame in (290, 365, 430, 495):
+        sb.tap_button(frame, BTN_CROSS, hold=6)
+    return sb.end(555).render()
+
+
+def _verify_tape_pickup(
+    run_dir: pathlib.Path, log_text: str, state: StateTsvData, exit_code: int, check_cg: bool = True
+) -> OracleResult:
+    res = OracleResult(route="tape_pickup", passed=False)
+    if exit_code:
+        res.failures.append(f"non-zero exit code: {exit_code}")
+    res.failures.extend(scan_log_for_fatals(log_text, check_cg=check_cg))
+    # A missing or truncated DETAIL line must never count as collecting the tape.
+    for frame in (165, 342, 545):
+        details = state.details.get(frame, [])
+        if state.counts.get(frame) != len(details) or not details:
+            res.failures.append(f"f{frame}: incomplete state capture")
+        for kind, path, fields in details:
+            if kind != "go":
+                continue
+            if not path or not all(math.isfinite(fields.get(k, math.nan)) for k in ("px", "py", "pz")):
+                res.failures.append(f"f{frame}: malformed GameObject telemetry")
+                break
+    for frame, expected in ((165, True), (545, False)):
+        if state.find_position(frame, (r"/PEN_PC/CameraOrigin/CameraPivot/EventCameraPC$",)) is None:
+            res.failures.append(f"f{frame}: missing active Mess Hall terminal camera")
+        if state.find_position(frame, (r"/PEN_PC/PEN_PC/Keyboard$",)) is None:
+            res.failures.append(f"f{frame}: missing terminal keyboard telemetry")
+        present = any(path.casefold().endswith("/pen_pc/tapepickup") for _, path, _ in state.details.get(frame, []))
+        if present != expected:
+            res.failures.append(f"f{frame}: TapePickup present={present}, expected {expected}")
+    if np is None or Image is None:
+        res.failures.append("tape_pickup requires NumPy and Pillow for cursor checks")
+        return res
+    # On hover the reticle becomes a white hand. Its hotspot differs from
+    # the reticle, so compare the two hand positions for vertical movement.
+    positions = []
+    for frame, expected_y in ((165, None), (236, 290), (275, 314)):
+        shot = find_shot(run_dir, frame)
+        if shot is None:
+            res.failures.append(f"f{frame}: missing terminal backbuffer")
+            continue
+        rgb = _load_rgb_array(shot)
+        h, w = rgb.shape[:2]
+        tape = rgb[200:360, 176:310]
+        y, x = np.where(tape.min(axis=2) > 100)
+        if expected_y is None:
+            # The initial reticle has four white marks around the dark screen center.
+            # The Vita reference has 12 lit pixels here and ~1000 on the left monitor text.
+            center = rgb[266:279, 474:487].min(axis=2) > 100
+            if ((w, h) != (960, 544) or not 8 <= center.sum() <= 32 or
+                    not all(zone.any() for zone in (center[:5, 5:8], center[8:, 5:8],
+                                                    center[5:8, :5], center[5:8, 8:]))):
+                res.failures.append("f165: missing initial cursor at the terminal center")
+            if (rgb[200:320, 326:430].min(axis=2) > 100).sum() < 100:
+                res.failures.append("f165: blank terminal display")
+            if len(y) > 16:
+                res.failures.append("cursor already on tape before horizontal input")
+            continue
+        # Vita backbuffers show 138 and 184 bright pixels near (261, 290)
+        # and (261, 314). Reject isolated highlights and broad white overlays.
+        if ((w, h) != (960, 544) or not 75 <= len(y) <= 260 or
+                abs(np.median(x) + 176 - 261) > 12 or abs(np.median(y) + 200 - expected_y) > 14 or
+                np.ptp(x) > 26 or np.ptp(y) > 40):
+            res.failures.append(f"f{frame}: cursor did not reach the tape left of the monitor")
+            continue
+        positions.append((np.median(x) / w, np.median(y) / h))
+    if len(positions) == 2:
+        (x1, y1), (x2, y2) = positions
+        if abs(x2 - x1) > 0.02 or y2 - y1 < 0.015:
+            res.failures.append("cursor did not move down across the tape")
+    prompt = find_shot(run_dir, 342)
+    if prompt is None or _dialogue_panel(_load_rgb_array(prompt)) != "text":
+        res.failures.append("f342: missing or blank tape pickup prompt on the backbuffer")
+    preview = prompt.parent / "shot-342-rt-ItemCamera.png" if prompt else None
+    if preview is None or not preview.is_file():
+        res.failures.append("f342: missing item preview at the tape pickup prompt")
+    else:
+        bright = (_load_rgb_array(preview).min(axis=2) > 100).mean()
+        if not 0.04 < bright < 0.30:
+            res.failures.append("f342: blank or obscured item preview")
+    if state.find_position(342, (r"/ItemCamera/3DObjHolder/Adhesive Tape\(Clone\)$",)) is None:
+        res.failures.append("f342: missing Adhesive Tape in item preview")
+    res.passed = not res.failures
+    return res
+
+
 def _build_cockpit_dialogue_script() -> str:
     # The Flight Deck event starts on door traversal. Warping there skips its camera.
     sb = ScriptBuilder("Forward Hall: enter Flight Deck, inspect the left controls and dismiss")
@@ -1352,7 +1477,7 @@ def _build_cockpit_dialogue_script() -> str:
     return sb.render()
 
 
-def _cockpit_panel(rgb: Any) -> str:
+def _dialogue_panel(rgb: Any) -> str:
     """Detect the dialogue borders, then look for text strokes inside them."""
     h, w = rgb.shape[:2]
     # Both 640-wide pixel-perfect and 960-wide fitted presentations cover this strip.
@@ -1390,7 +1515,7 @@ def _verify_cockpit_dialogue(
             res.failures.append(f"f{frame}: missing cockpit backbuffer")
             continue
         rgb = _load_rgb_array(shot)
-        panel = _cockpit_panel(rgb)
+        panel = _dialogue_panel(rgb)
         if panel != expected:
             res.failures.append(f"f{frame}: cockpit panel {panel}, expected {expected}")
         if expected == "closed" and (rgb.max(axis=2) > 60).mean() < 0.03:
@@ -1544,6 +1669,21 @@ def _verify_vita_rebind(
             res.failures.append("controls.xml: malformed Vita controller map")
         elif '<Bind action="0" pole="0" elem="8" type="1" range="1" invert="0" />' not in binds:
             res.failures.append("controls.xml: Square was not assigned to the selected action")
+        else:
+            # This route starts clean. Adding a direction must preserve the full stick
+            # axis and the four default shoulder / rear bindings in the saved map.
+            expected = (
+                ("Move Horizontal", 0, 0, 0, 0),
+                ("L Tool", 29, 10, 1, 0),
+                ("R Reload", 10, 11, 1, 0),
+                ("Rear L Aim", 5, 4, 0, 1),
+                ("Rear R Attack", 9, 5, 0, 1),
+            )
+            for label, action, elem, kind, axis_range in expected:
+                binding = (f'<Bind action="{action}" pole="0" elem="{elem}" type="{kind}" '
+                           f'range="{axis_range}" invert="0" />')
+                if binds.count(binding) != 1:
+                    res.failures.append(f"controls.xml: expected one {label} binding")
     except (OSError, UnicodeError) as exc:
         res.failures.append(f"cannot read saved controls.xml: {exc}")
     res.passed = not res.failures
@@ -1551,22 +1691,21 @@ def _verify_vita_rebind(
 
 
 def _build_metro_combat_controls_script() -> str:
-    # ROT_Rotfront Metro: L (Aim Mode) + Right Stick sweep + R (Attack) + Rear L (Tool/Flashlight)
-    # + Rear R (Reload) + Circle (Sprint) + Square (Inventory) + Triangle (Map) + Select (Radio).
     sb = ScriptBuilder("Route 4: ROT_Rotfront Metro - full combat, rear-touch, and HUD controls")
-    sb.comment("Hold L (Aim Mode), sweep Right Stick, fire R (Attack)")
-    sb.button(45, BTN_L, True)
+    sb.comment("Hold Rear L (Aim Mode), sweep Right Stick, fire Rear R (Attack)")
+    sb.backtouch_tap(45, contact_id=0, x=0.20, y=0.50, hold=39)
+    sb.hold_axis(45, 84, AXIS_LT, 1.0)
     sb.axis(50, AXIS_RS_X, 0.9)
     sb.axis(55, AXIS_RS_Y, -0.7)
-    sb.tap_button(62, BTN_R, hold=4)
+    sb.backtouch_tap(62, contact_id=1, x=0.80, y=0.50, hold=4)
+    sb.hold_axis(62, 66, AXIS_RT, 1.0)
     sb.axis(72, AXIS_RS_X, -0.9)
     sb.axis(72, AXIS_RS_Y, 0.7)
     sb.axis(82, AXIS_RS_X, 0.0)
     sb.axis(82, AXIS_RS_Y, 0.0)
-    sb.button(84, BTN_L, False)
-    sb.comment("Rear L touch (Tool / Flashlight) and Rear R touch (Reload)")
-    sb.backtouch_tap(95, contact_id=0, x=0.20, y=0.50, hold=6)
-    sb.backtouch_tap(112, contact_id=1, x=0.80, y=0.50, hold=6)
+    sb.comment("L (Tool / Flashlight) and R (Reload)")
+    sb.tap_button(95, BTN_L, hold=6)
+    sb.tap_button(112, BTN_R, hold=6)
     sb.comment("Sprint (Circle) + Left Stick movement")
     sb.button(130, BTN_CIRCLE, True)
     sb.hold_axis(132, 160, AXIS_LS_X, 1.0)
@@ -1761,6 +1900,22 @@ ROUTES: Dict[str, RouteSpec] = {
         verify=_verify_sidestep_foot_lift,
         opt_in=True,
     ),
+    "tape_pickup": RouteSpec(
+        name="tape_pickup",
+        description="Enter the Mess Hall PC, move the cursor left then down and collect Adhesive Tape",
+        frames=556,
+        bench_scene="PEN_Wreck",
+        bench_room="Mess_Hall",
+        bench_menu=None,
+        shots=(165, 236, 275, 342, 545),
+        detail_frames=(165, 342, 545),
+        extra_env={"RADICAL_GAME_BENCH_POS": "933.1,-935.2,0",
+                   "RADICAL_FIXED_DT": "60", "RADICAL_FIXED_DT_AFTER_UPDATE": "1"},
+        build_script=_build_tape_pickup_script,
+        verify=_verify_tape_pickup,
+        opt_in=True,
+        vita_only=True,
+    ),
     "cockpit_dialogue": RouteSpec(
         name="cockpit_dialogue",
         description="Forward Hall to Flight Deck, read the controls dialogue and dismiss with Cross",
@@ -1806,7 +1961,7 @@ ROUTES: Dict[str, RouteSpec] = {
     ),
     "metro_combat_controls": RouteSpec(
         name="metro_combat_controls",
-        description="ROT_Rotfront Metro - L Aim, Right Stick, R Attack, Rear L/R, Sprint, Inventory, Map, Radio",
+        description="ROT_Rotfront Metro - Rear L Aim, Right Stick, Rear R Attack, L Tool, R Reload, Sprint, Inventory, Map, Radio",
         frames=300,
         bench_scene="ROT_Rotfront",
         bench_room="Metro_Station",
@@ -1972,7 +2127,12 @@ def run_route(
     run_dir.mkdir(parents=True, exist_ok=True)
     if args.target == "pc" and any(run_dir.iterdir()):
         run_dir = pathlib.Path(tempfile.mkdtemp(prefix="pc-", dir=run_dir))
-    script_text = route.build_script()
+    remapped_tape = route.name == "tape_pickup" and getattr(args, "tape_remap", False)
+    if remapped_tape:
+        (run_dir / "controls.xml").write_bytes(_tape_controls_xml(args.tape_layout))
+        script_text = _build_tape_pickup_script(AXIS_RS_Y)
+    else:
+        script_text = route.build_script()
     errs = validate_input_script(script_text)
     if errs:
         return OracleResult(route=route.name, passed=False, failures=[f"invalid generated script: {e}" for e in errs])
@@ -2045,6 +2205,17 @@ def run_route(
         log_text += "\n" + (run_dir.parent / "console.log").read_text(encoding="utf-8", errors="ignore")
     state = _collect_state_tsv(run_dir)
     result = route.verify(run_dir, log_text, state, rc, args.target == "vita")
+    if route.name == "tape_pickup":
+        saved = run_dir / "saves/save/controls.xml"
+        settings = run_dir / "saves/save/01/settings.ini"
+        layout = args.tape_layout if remapped_tape else 0
+        if not settings.is_file() or f"clayout={layout}" not in settings.read_text(encoding="utf-8-sig").splitlines():
+            result.failures.append(f"expected controller layout {layout} in captured settings")
+        if remapped_tape and (not saved.is_file() or saved.read_bytes() != _tape_controls_xml(layout)):
+            result.failures.append("expected synthetic tape remap in the Vita sandbox")
+        if not remapped_tape and saved.exists():
+            result.failures.append("unexpected saved controls on stock tape route")
+        result.passed = not result.failures
     result.notes.append(f"elapsed={dt:.1f}s rc={rc}")
     return result
 
@@ -2337,6 +2508,9 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     ap.add_argument("--routes", nargs="+", default=[name for name, spec in ROUTES.items() if not spec.opt_in],
                     help="Route names to run, or 'all' to include optional routes for this target "
                          "(vita_rebind clears sandbox saves)")
+    ap.add_argument("--tape-remap", action="store_true",
+                    help="Generate the tape_pickup controls.xml fixture locally and require it in the Vita sandbox")
+    ap.add_argument("--tape-layout", type=int, choices=(0, 1), help="Layout for --tape-remap (default 1)")
     ap.add_argument("--dry-run", action="store_true", help="Write/validate input.txt scripts and print commands without executing")
     ap.add_argument("--out", default=str(pathlib.Path(__file__).resolve().parent.parent / "work" / "playtest-runs"), help="Output directory for artifacts")
     ap.add_argument("--timeout", type=int, help="Per-route subprocess timeout in seconds (PC 300, Vita 900)")
@@ -2356,6 +2530,12 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     ap.add_argument("--deploy", choices=("none", "auto", "full"), default="none", help="Vita deploy mode (default: none)")
     ap.add_argument("--install", action="store_true", help="Install VPK on Vita (default passes --no-install)")
     args = ap.parse_args(argv)
+    if args.tape_remap and (args.target != "vita" or args.routes != ["tape_pickup"]):
+        ap.error("--tape-remap requires --target vita --routes tape_pickup")
+    if args.tape_layout is not None and not args.tape_remap:
+        ap.error("--tape-layout requires --tape-remap")
+    if args.tape_layout is None:
+        args.tape_layout = 1
     if args.timeout is None:
         # Vita's inner game timeout is 600 s. Allow the console runner to
         # finish pulling dense state traces and close its session afterwards.
