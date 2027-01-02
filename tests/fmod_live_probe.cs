@@ -11,12 +11,12 @@ using UnityEngine;
 
 static class FmodLiveProbe
 {
-    static void Ok(int result)
+    public static void Ok(int result)
     {
         if (result != 0) throw new Exception("Managed FMOD_RESULT=" + result);
     }
 
-    static Guid EventId(FmodEvent ev)
+    public static Guid EventId(FmodEvent ev)
     {
         var bytes = new byte[16];
         Buffer.BlockCopy(ev.Data.guid, 0, bytes, 0, 16);
@@ -63,11 +63,189 @@ static class FmodLiveProbe
         {
             var p = new FmodParameterDescription201();
             Ok(FmodNative.FMOD_Studio_EventDescription_GetParameterDescriptionByIndex(desc, i, (IntPtr)(&p)));
-            parameters.Add(new object[] { Utf8(p.name), p.flags, p.type,
-                                         (double)p.minimum, (double)p.maximum, (double)p.defaultvalue });
+            parameters.Add(Fields(p));
         }
         return new { guid = id.ToString(), path, pathResult, lengthMs, IsOneshot, Is3D, IsSnapshot,
                      IsStream, HasCue, IsDopplerEnabled, parameters };
+    }
+
+    const string LabEvent = "8ccc903e-9d02-4bd8-a02d-efc65a1cf45d";
+
+    static object[] Fields(FmodParameterDescription201 p)
+    {
+        return new object[] { Utf8(p.name), p.flags, p.type,
+                              (double)p.minimum, (double)p.maximum, (double)p.defaultvalue };
+    }
+
+    // Compare the two address modes locally. The port's opaque parameter IDs
+    // need to round-trip, but have no numeric relationship to Studio's IDs.
+    static unsafe object[] Lookup(IntPtr h, bool system, FmodParameterDescription201 p)
+    {
+        var results = new List<object>();
+        var id = p.id;
+        IntPtr pid = (IntPtr)(&id);
+        foreach (bool byName in new[] { true, false })
+        {
+            var q = new FmodParameterDescription201();
+            IntPtr dest = (IntPtr)(&q);
+            int code = system
+                ? byName ? FmodNative.M_System_GetParameterDescriptionByName(h, Utf8(p.name), dest)
+                         : FmodNative.FMOD_Studio_System_GetParameterDescriptionByID(h, pid, dest)
+                : byName ? FmodNative.M_EventDescription_GetParameterDescriptionByName(h, Utf8(p.name), dest)
+                         : FmodNative.FMOD_Studio_EventDescription_GetParameterDescriptionByID(h, pid, dest);
+            results.Add(code);
+            if (code != 0) continue;
+            if (q.id.data1 != id.data1 || q.id.data2 != id.data2)
+                throw new Exception("ID mismatch for " + Utf8(p.name));
+            results.Add(Fields(q));
+        }
+        return results.ToArray();
+    }
+
+    static unsafe object[] Read(IntPtr h, bool system, FmodParameterDescription201 p)
+    {
+        var id = p.id;
+        IntPtr pid = (IntPtr)(&id);
+        float a, b, c, d;
+        string name = Utf8(p.name);
+        int named = system ? FmodNative.M_System_GetParameterByName(h, name, out a, out b)
+                           : FmodNative.M_EventInstance_GetParameterByName(h, name, out a, out b);
+        int indexed = system ? FmodNative.FMOD_Studio_System_GetParameterByID(h, pid, out c, out d)
+                             : FmodNative.FMOD_Studio_EventInstance_GetParameterByID(h, pid, out c, out d);
+        if (named != indexed || (named == 0 && (a != c || b != d)))
+            throw new Exception("Getters disagree for " + name + " (system=" + system + ")");
+        return named == 0 ? new object[] { named, (double)a, (double)b } : new object[] { named };
+    }
+
+    static unsafe int Write(IntPtr h, bool system, FmodParameterDescription201 p, bool byName, float value)
+    {
+        var id = p.id;
+        IntPtr pid = (IntPtr)(&id);
+        if (system)
+            return byName ? FmodNative.M_System_SetParameterByName(h, Utf8(p.name), value, true)
+                          : FmodNative.FMOD_Studio_System_SetParameterByID(h, pid, value, true);
+        return byName ? FmodNative.M_EventInstance_SetParameterByName(h, Utf8(p.name), value, true)
+                      : FmodNative.FMOD_Studio_EventInstance_SetParameterByID(h, pid, value, true);
+    }
+
+    static object Trace(IntPtr studio, IntPtr desc, IntPtr instance, FmodParameterDescription201 p)
+    {
+        bool system = instance == IntPtr.Zero;
+        IntPtr h = system ? studio : instance;
+        var row = new Dictionary<string, object>();
+        row["system"] = Lookup(studio, true, p);
+        row["initial"] = Read(h, system, p);
+        if (!system) row["event"] = Lookup(desc, false, p);
+        var steps = new List<object>();
+        foreach (float v in new[] { p.minimum - 1, p.maximum + 1, p.minimum, p.maximum, p.minimum + 0.75f, p.defaultvalue })
+        {
+            var step = new List<object> { Write(h, system, p, steps.Count % 2 != 0, v), Read(h, system, p) };
+            if (!system && (p.flags & 4) != 0) step.Add(Read(studio, true, p));
+            steps.Add(step);
+        }
+        row["writes"] = steps;
+        if (!system)
+        {
+            float other = p.defaultvalue == p.maximum ? p.minimum : p.maximum;
+            var cross = new List<object> { Write(studio, true, p, false, other), Read(studio, true, p), Read(h, false, p) };
+            if ((p.flags & 4) != 0)
+            {
+                IntPtr fresh;
+                Ok(FmodNative.FMOD_Studio_EventDescription_CreateInstance(desc, out fresh));
+                try { cross.Add(Read(fresh, false, p)); }
+                finally { Ok(FmodNative.FMOD_Studio_EventInstance_Release(fresh)); }
+            }
+            row["cross"] = cross;
+            row["restore"] = new object[] { Write(studio, true, p, true, p.defaultvalue), Read(studio, true, p) };
+        }
+        return row;
+    }
+
+    static unsafe object Instances(IntPtr studio)
+    {
+        var rows = new Dictionary<string, object>();
+        var globals = new Dictionary<string, object>();
+        int count;
+        Ok(FmodNative.FMOD_Studio_System_GetParameterDescriptionCount(studio, out count));
+        foreach (var param in FmodRuntime.Data.parameters)
+        {
+            if (!param.global) continue;
+            var p = new FmodParameterDescription201();
+            Ok(FmodNative.M_System_GetParameterDescriptionByName(studio, param.name, (IntPtr)(&p)));
+            globals.Add(param.name, Trace(studio, IntPtr.Zero, IntPtr.Zero, p));
+        }
+        if (globals.Count != count) throw new Exception("Wrong global count");
+        rows.Add("system", globals);
+        foreach (var ev in FmodRuntime.Events)
+        {
+            string guid = EventId(ev).ToString();
+            IntPtr desc, h;
+            if (!FmodUnityBridge.TryGetEventDescription(studio, "{" + guid + "}", out desc))
+                throw new Exception("Missing event " + guid);
+            Ok(FmodNative.FMOD_Studio_EventDescription_CreateInstance(desc, out h));
+            try
+            {
+                int position;
+                bool paused, virtualized;
+                Ok(FmodNative.FMOD_Studio_EventInstance_GetTimelinePosition(h, out position));
+                Ok(FmodNative.FMOD_Studio_EventInstance_GetPaused(h, out paused));
+                Ok(FmodNative.FMOD_Studio_EventInstance_IsVirtual(h, out virtualized));
+                var row = new Dictionary<string, object> {
+                    { "GetPlaybackState", State(h) }, { "GetTimelinePosition", position },
+                    { "GetPaused", paused ? 1 : 0 }, { "IsVirtual", virtualized ? 1 : 0 }
+                };
+                Ok(FmodNative.FMOD_Studio_EventDescription_GetParameterDescriptionCount(desc, out count));
+                for (int i = 0; i < count; ++i)
+                {
+                    var p = new FmodParameterDescription201();
+                    Ok(FmodNative.FMOD_Studio_EventDescription_GetParameterDescriptionByIndex(desc, i, (IntPtr)(&p)));
+                    row.Add(i + " " + Utf8(p.name), Trace(studio, desc, h, p));
+                }
+                if (guid == LabEvent)
+                {
+                    var p = new FmodParameterDescription201();
+                    Ok(FmodNative.M_System_GetParameterDescriptionByName(studio, "VoicePitch", (IntPtr)(&p)));
+                    row.Add("unrelated", Trace(studio, desc, h, p));
+                }
+                rows.Add(guid, row);
+            }
+            finally { Ok(FmodNative.FMOD_Studio_EventInstance_Release(h)); }
+        }
+        if (FmodSchedule.Requests != 0) throw new Exception("Unexpected playback");
+        return rows;
+    }
+
+    static object Observe(IntPtr studio, IntPtr h)
+    {
+        if (State(h) != FmodInstance.STOPPED || FmodSchedule.Requests != 0)
+            throw new Exception("Unexpected playback in parameter update");
+        float a, b, c, d, e, f;
+        Ok(FmodNative.M_System_GetParameterByName(studio, "ElsterHealth", out a, out b));
+        Ok(FmodNative.M_EventInstance_GetParameterByName(h, "ElsterHealth", out c, out d));
+        Ok(FmodNative.M_EventInstance_GetParameterByName(h, "Chimera", out e, out f));
+        return new[] { new[] { a, b }, new[] { c, d }, new[] { e, f } };
+    }
+
+    static object ParameterUpdates(IntPtr studio)
+    {
+        IntPtr h;
+        if (!FmodUnityBridge.TryCreateInstance(studio, "{" + LabEvent + "}", out h))
+            throw new Exception("Missing LAB event");
+        try
+        {
+            var steps = new List<object> { Observe(studio, h) };
+            foreach (var values in new[] { new[] { 50.75f, 0.75f }, new[] { 50f, 1f }, new[] { 100f, 0f } })
+            {
+                Ok(FmodNative.M_System_SetParameterByName(studio, "ElsterHealth", values[0], true));
+                Ok(FmodNative.M_EventInstance_SetParameterByName(h, "Chimera", values[1], true));
+                steps.Add(Observe(studio, h));
+                ++Time.frameCount;
+                Ok(FmodNative.FMOD_Studio_System_Update(studio));
+                steps.Add(Observe(studio, h));
+            }
+            return steps;
+        }
+        finally { Ok(FmodNative.FMOD_Studio_EventInstance_Release(h)); }
     }
 
     // Pin the expected categories independently of the exported placement lists.
@@ -114,7 +292,7 @@ static class FmodLiveProbe
             radio ? "RadioVol=1" : "defaults", immediate, delayed, FmodRuntime.Events.Length - immediate - delayed);
     }
 
-    static unsafe int State(IntPtr handle)
+    public static unsafe int State(IntPtr handle)
     {
         int state = -1;
         Ok(FmodNative.FMOD_Studio_EventInstance_GetPlaybackState(handle, (IntPtr)(&state)));
@@ -152,12 +330,12 @@ static class FmodLiveProbe
         catch (Exception error) { Console.Error.WriteLine(error); return 1; }
     }
 
-    static void Run(string[] args)
+    public static IntPtr Initialize(string events)
     {
         System.Threading.Thread.CurrentThread.CurrentCulture = CultureInfo.InvariantCulture;
         SignalisFmodSetup.EnsureConfigured();
         FmodConfig.GetFsb5Key = null;
-        FmodConfig.LoadEventsJson = delegate { return File.ReadAllText(args[0]); };
+        FmodConfig.LoadEventsJson = delegate { return File.ReadAllText(events); };
         FmodRuntime.TestSetSourceFiltersSink = delegate {};
         FmodRuntime.TestSetSourceThreeBandEqSink = delegate {};
         FmodRuntime.TestClearBusEffectsSink = delegate {};
@@ -176,6 +354,18 @@ static class FmodLiveProbe
         {
             var clip = FmodRuntime.Data.clips[i];
             cache[i] = new AudioClip { samples = clip.samples, frequency = clip.rate };
+        }
+        return studio;
+    }
+
+    static void Run(string[] args)
+    {
+        IntPtr studio = Initialize(args[0]);
+        if (args[1] == "--instances" || args[1] == "--updates")
+        {
+            object trace = args[1] == "--instances" ? Instances(studio) : ParameterUpdates(studio);
+            File.WriteAllText(args[2], new JavaScriptSerializer().Serialize(trace));
+            return;
         }
         if (args[1] == "--defaults" || args[1] == "--radio") { Sweep(studio, args[1] == "--radio"); return; }
         var rows = new List<object>();
