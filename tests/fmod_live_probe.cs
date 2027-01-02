@@ -114,6 +114,38 @@ static class FmodLiveProbe
             radio ? "RadioVol=1" : "defaults", immediate, delayed, FmodRuntime.Events.Length - immediate - delayed);
     }
 
+    static unsafe int State(IntPtr handle)
+    {
+        int state = -1;
+        Ok(FmodNative.FMOD_Studio_EventInstance_GetPlaybackState(handle, (IntPtr)(&state)));
+        return state;
+    }
+
+    // Frame counts are independent of the export. Stop shortly after start,
+    // past the original duration, and on both sides of the first loop edge.
+    static void CheckRelease(IntPtr studio, string path, int edge, int pastEnd)
+    {
+        foreach (int frame in new[] { 13, pastEnd, edge - 14, edge - 8, edge - 4, edge - 1, edge, edge + 1, edge + 3 })
+        {
+            string detail = " release at frame " + frame;
+            IntPtr handle = FmodSchedule.Start(studio, path, detail);
+            FmodSchedule.Tick(frame);
+            if (State(handle) != FmodInstance.PLAYING || FmodSchedule.Requests == 0)
+                throw new Exception(path + detail + ": loop ended before release");
+            Ok(FmodNative.FMOD_Studio_EventInstance_Stop(handle, 0)); // Allow the authored release.
+            int elapsed = 0;
+            // The longest release is under 112 s. Fail before the 120 s safety cutoff.
+            while (State(handle) != FmodInstance.STOPPED && elapsed < 115 * 60)
+            {
+                FmodSchedule.Tick(1);
+                ++elapsed;
+            }
+            if (elapsed == 0 || State(handle) != FmodInstance.STOPPED)
+                throw new Exception(path + detail + ": expected a finite release, elapsed frames " + elapsed);
+            FmodSchedule.Stop(handle); // Only clean up once natural completion was observed.
+        }
+    }
+
     static int Main(string[] args)
     {
         try { Run(args); return 0; }
@@ -150,5 +182,10 @@ static class FmodLiveProbe
         foreach (var ev in FmodRuntime.Events) rows.Add(Describe(studio, ev));
         File.WriteAllText(args[1], new JavaScriptSerializer().Serialize(rows));
         FmodSchedule.Check(studio);
+        CheckRelease(studio, "event:/Cutscenes/EXC/EXC_Gestade_Music", 10800, 11040);
+        CheckRelease(studio, "event:/Cutscenes/MEM/MEM_Repair", 5400, 6779);
+        CheckRelease(studio, "event:/Cutscenes/ROT/ROT_Vineta_Intro", 1248, 2219);
+        CheckRelease(studio, "event:/Puzzles/DET/Elevator/ElevatorMoving", 360, 585);
+        Console.WriteLine("Managed loop releases OK (36 stop positions)");
     }
 }
