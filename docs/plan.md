@@ -14,7 +14,7 @@ Inspected from the pinned Steam build (`AppID 1262350`, build `20243420`, depot 
   - Input: `Rewired_Core.dll`, `Rewired_Windows.dll`, `Rewired_DirectInput` (bridged to Unity legacy `Input` and PS Vita gamepad + rear/front touch zones in `recovered/passes/RewiredStub.cs`)
   - Audio: `FMODUnity.dll`, `fmodstudio` (replaced by `FmodCompat` + `tools/export_fmod.py` + `recovered/passes/SignalisFmodPass.cs`)
 
-## Comparing FMOD event metadata
+## Comparing the port with FMOD Studio
 
 The default test suite runs synthetic checks for the comparator and bank reader. To enable the live comparison, use 64-bit Python on Windows with the .NET Framework C# compiler, Steam build `20243420` and the matching Radical checkout. Set `RADICAL_ROOT` to the checkout containing both the updated FMOD exporter and managed getters. Set `SIGNALIS_GAME` if the installation is outside the default Steam library.
 
@@ -22,12 +22,19 @@ The test reads `work/fmod/events.json` by default. After changing exporter versi
 
 ```powershell
 $env:SIGNALIS_FMOD_LIVE = '1'
+$env:SIGNALIS_FMOD_UPDATE = '1'
+$env:SIGNALIS_FMOD_TRANSPORT = '1'
 python -I -m unittest discover -s tests -p test_fmod_live.py -v
+python -I -m unittest discover -s tests -p test_fmod_transport.py -v
 ```
 
-The reference uses the installed FMOD Studio 2.01.09 DLL in silent mode. Bank callbacks expose only the verified metadata range. The reference starts no events, loads no samples and performs no mixer updates. The test checks 503 listed events and two anonymous children by GUID, including path lookup results, timeline lengths in milliseconds, one-shot, stream, 3D, snapshot, cue and Doppler flags, and all 169 parameter slots. There are no allowed differences.
+Each switch enables a separate comparison against the installed FMOD Studio 2.01.09 DLL. Tests verify the DLL hash, select silent output and expose only the validated metadata prefix of each bank through file callbacks. They never supply sample bytes.
 
-Separate managed tests use numeric clip stand-ins and a fixed clock. They check dispatch for all 505 events at default settings and with `RadioVol=1`, then check individual scenarios such as pod timing, footstep layers, menu sounds and Master volume. These checks measure scheduling requests. Audible output and hardware timing need separate validation.
+- `SIGNALIS_FMOD_LIVE` compares 503 listed events and two anonymous children by GUID. It checks path results, duration, playback flags and 169 parameter slots. A fresh session checks all 505 stopped instances and 14 system parameters without starting events or advancing the mixer. The tests compare name and ID lookups, write results, clamping, user and final values, and attempts to use a parameter outside its scope. Each runtime must round-trip its own opaque IDs. Both sessions fail on a sample request.
+- `SIGNALIS_FMOD_UPDATE` advances the clock three times with a single unstarted LAB event. The test compares the discrete local `Chimera` and continuous global `ElsterHealth` before each write, immediately afterwards and after the next update. It includes fractional and integral inputs, requires successful loading without sample requests and checks that the event remains stopped.
+- `SIGNALIS_FMOD_TRANSPORT` starts three silent cutscene timelines and compares 14 release decisions at 60 Hz. It checks whether the timeline loops and compares wrap positions within one tick. MEM and ROT must reach the stopped state. EXC checks the first second after release because its final stop depends on unavailable stream data. The callbacks return end-of-file for stream requests. The test fails on a sample loading error or any real audio channel.
+
+The live suite also runs managed scheduling regressions with numeric clip stand-ins and a fixed clock. They check dispatch for all 505 events at default settings and with `RadioVol=1`, then check individual scenarios such as pod timing, footstep layers, menu sounds and Master volume. Audible output and hardware timing need separate validation.
 
 ## Bringup Milestones
 

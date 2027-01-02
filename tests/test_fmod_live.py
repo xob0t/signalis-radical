@@ -1,4 +1,5 @@
 """Opt-in differential check against the installed Studio DLL and the current managed port."""
+import ctypes as c
 import io
 import json
 import os
@@ -8,6 +9,7 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import fmod_reference
 
@@ -30,7 +32,7 @@ def differences(native, managed):
     return issues
 
 
-def managed_probe(events, scratch):
+def compile_probe(scratch, extra_sources=(), main="FmodLiveProbe"):
     import test_fmod_export as smoke
 
     compiler = os.environ.get("RADICAL_CSC") or smoke._find_csc()
@@ -66,10 +68,15 @@ def managed_probe(events, scratch):
     options = dict(cwd=scratch, env=env, timeout=60, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     exe = scratch / "Compare.exe"
     build = subprocess.run([compiler, "-nologo", "-langversion:5", "-unsafe+", "-warnaserror+",
-                            "-r:System.Web.Extensions.dll", f"-out:{exe}", "Unity.cs", "Runtime.cs", *sources,
-                            HERE / "fmod_live_probe.cs", HERE / "fmod_schedule_probe.cs"], **options)
+                            "-r:System.Web.Extensions.dll", f"-main:{main}", f"-out:{exe}", "Unity.cs", "Runtime.cs", *sources,
+                            HERE / "fmod_live_probe.cs", HERE / "fmod_schedule_probe.cs", *extra_sources], **options)
     if build.returncode:
         raise RuntimeError(build.stdout)
+    return exe, options
+
+
+def managed_probe(events, scratch):
+    exe, options = compile_probe(scratch)
     output = scratch / "descriptions.json"
     run = subprocess.run([exe, events, output], **options)
     if not output.exists():
@@ -119,10 +126,22 @@ class ComparatorTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 fmod_reference.metadata_prefix(bad, 48, 52)
 
+    def test_callback_blocks_reads_inside_the_sound_chunk(self):
+        path = mock.Mock(stem="Test")
+        with mock.patch.dict(fmod_reference.BANKS, {"Test": (4, 9)}), \
+                mock.patch.object(fmod_reference, "metadata_prefix", return_value=b"data"):
+            path.open.return_value = io.BytesIO()
+            bank = fmod_reference.MetadataBank(path)
+        count, destination = c.pointer(fmod_reference.UInt()), c.create_string_buffer(b"xxxx")
+        bank.seek(1, 2, None)
+        self.assertEqual(bank.read(1, destination, 4, count, None), 16)
+        self.assertEqual((count[0], destination.value, bank.blocked_sample_requests), (2, b"taxx", 0))
+        self.assertEqual(bank.read(1, destination, 4, count, None), 16)
+        self.assertEqual((count[0], destination.value, bank.blocked_sample_requests), (0, b"taxx", 1))
+
 
 class LiveFmodTests(unittest.TestCase):
-    @unittest.skipUnless(os.environ.get("SIGNALIS_FMOD_LIVE") == "1", "set SIGNALIS_FMOD_LIVE=1 for the installed FMOD comparison")
-    def test_installed_descriptions_and_schedule(self):
+    def inputs(self):
         import test_fmod_export as smoke
 
         if os.name != "nt":
@@ -131,9 +150,23 @@ class LiveFmodTests(unittest.TestCase):
         if not events.is_file():
             self.fail("Missing events.json. Export current metadata or set SIGNALIS_FMOD_EVENTS")
         smoke.WORK.mkdir(exist_ok=True)
-        with tempfile.TemporaryDirectory(dir=smoke.WORK) as tmp:
+        return events, smoke.WORK, smoke.locate.default_game() / "SIGNALIS_Data"
+
+    def trace(self, mode):
+        events, work, data = self.inputs()
+        with tempfile.TemporaryDirectory(dir=work) as tmp:
+            exe, options = compile_probe(Path(tmp))
+            output = Path(tmp) / "trace.json"
+            run = subprocess.run([exe, events, mode, output], **options)
+            self.assertEqual(run.returncode, 0, run.stdout)
+            return data, json.loads(output.read_bytes())
+
+    @unittest.skipUnless(os.environ.get("SIGNALIS_FMOD_LIVE") == "1", "set SIGNALIS_FMOD_LIVE=1 for the installed FMOD comparison")
+    def test_installed_descriptions_and_schedule(self):
+        events, work, data = self.inputs()
+        with tempfile.TemporaryDirectory(dir=work) as tmp:
             managed, runs = managed_probe(events, Path(tmp))
-        native = fmod_reference.descriptions(smoke.locate.default_game() / "SIGNALIS_Data")
+        native = fmod_reference.descriptions(data)
         self.assertEqual(len(native), 505)
         self.assertEqual(sum(len(row["parameters"]) for row in native.values()), 169)
         issues = differences(native, managed)
@@ -145,3 +178,24 @@ class LiveFmodTests(unittest.TestCase):
         print("505 native descriptions and 169 parameter slots agree")
         for run in runs:
             print(run.stdout.strip())
+
+    @unittest.skipUnless(os.environ.get("SIGNALIS_FMOD_LIVE") == "1", "set SIGNALIS_FMOD_LIVE=1 for the installed FMOD comparison")
+    def test_installed_instances(self):
+        data, managed = self.trace("--instances")
+        native = fmod_reference.instances(data)
+        self.assertEqual(native.keys(), managed.keys())
+        self.assertEqual(len(native), 506)  # 505 unstarted events plus system parameters
+        for guid, row in native.items():
+            self.assertEqual(row.keys(), managed[guid].keys(), guid)
+            for key, value in row.items():
+                self.assertEqual(value, managed[guid][key], f"{guid} {key}")
+        print("505 stopped events, 169 event slots and 14 globals agree before updates")
+
+    @unittest.skipUnless(os.environ.get("SIGNALIS_FMOD_UPDATE") == "1", "set SIGNALIS_FMOD_UPDATE=1 for the unstarted update test")
+    def test_installed_parameter_updates(self):
+        data, managed = self.trace("--updates")
+        native = fmod_reference.parameter_updates(data)
+        for before, after in zip(native[1::2], native[2::2]):
+            self.assertNotEqual(before, after)
+        self.assertEqual(native, managed)
+        print("Unstarted local and global user and final values agree across three Studio updates")
