@@ -7,6 +7,7 @@ only the local metadata export and runtime logs. It measures voice starts,
 not output loudness or the later transition to the next level.
 """
 import argparse
+from collections import defaultdict
 import csv
 import json
 from pathlib import Path
@@ -75,17 +76,32 @@ def check(log, frames, clips):
     if [int(r["frame"]) for r in frames if begin <= int(r["frame"]) < end] != list(range(begin, end)):
         raise ValueError("incomplete 90-second frame window")
 
-    # The pickup itself can use a clip shared by the cutscene. Ignore earlier
-    # plays and require both a decoder open and a successful mixer start.
-    starts = set(re.findall(r"audio\s+start: '([^']+)' .*? at dspTime [\d.]+: \d+ ms;", log))
-    opens = re.findall(r"audio\s+trace: frame (\d+) opens '([^']+)'", log)
-    prior = {clip for f, clip in opens if int(f) < begin}
-    eligible = clips.intersection(starts) - prior
-    matched = [(int(f), clip) for f, clip in opens if begin <= int(f) < end and clip in eligible]
+    # Mixer records arrive at shutdown. Pair each clip's opens with its plays
+    # in DSP order, retaining failed plays so repeats don't move up a slot.
+    opens = defaultdict(list)
+    starts = defaultdict(list)
+    for frame, clip in re.findall(r"audio\s+trace: frame (\d+) opens '([^']+)'", log):
+        opens[clip].append(int(frame))
+    for clip, dsp, status in re.findall(r"audio\s+start: '([^']+)' .*? at dspTime ([\d.]+): ([^;\n]+);", log):
+        starts[clip].append((float(dsp), bool(re.fullmatch(r"\d+ ms", status))))
+    plays = []
+    for clip in clips:
+        frames_opened = sorted(opens[clip])
+        # Exclude clips shared with the pickup and ambiguous decoder retries.
+        if not frames_opened or frames_opened[0] < begin or len(frames_opened) != len(starts[clip]):
+            continue
+        ordered = sorted(starts[clip], key=lambda item: item[0])
+        plays.extend((frame, dsp, clip, ok) for frame, (dsp, ok) in zip(frames_opened, ordered)
+                     if frame < end)
+    # The DSP clock advances in real time even when the fixed-step game lags.
+    # Anchor it to the opening request, including a request that never sounded.
+    origin = min((dsp for frame, dsp, _, _ in plays if frame < begin + 5 * 60), default=None)
+    matched = [(dsp - origin, clip) for _, dsp, clip, ok in plays
+               if origin is not None and ok and origin <= dsp < origin + 90]
     for lo, hi in ((0, 5), (20, 60), (60, 90)):
-        if not any(lo * 60 <= f - begin < hi * 60 for f, _ in matched):
+        if not any(lo <= elapsed < hi for elapsed, _ in matched):
             raise ValueError(f"Oddity requested at frame {begin}, no confirmed cue start in {lo}-{hi}s")
-    return f"Oddity at frame {begin}, {len(set(c for _, c in matched))} distinct fresh clips in 90s"
+    return f"Oddity at frame {begin}, {len(matched)} starts of {len(set(c for _, c in matched))} distinct fresh clips in 90s"
 
 
 def main():

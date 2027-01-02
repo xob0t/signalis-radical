@@ -19,8 +19,8 @@ class OddityTests(unittest.TestCase):
         self.clips = {"scene.bank#1", "scene.bank#2", "scene.bank#3"}
         self.positive = self.events + "".join(
             f"I audio trace: frame {f} opens 'scene.bank#{i}' at clip frame 0\n"
-            f"I audio start: 'scene.bank#{i}' first play at dspTime 1.000: 0 ms; clip read\n"
-            for i, f in enumerate((2800, 4740, 7610), 1)
+            f"I audio start: 'scene.bank#{i}' first play at dspTime {dsp}.000: 0 ms; clip read\n"
+            for i, (f, dsp) in enumerate(((2800, 78), (4740, 110), (7610, 158)), 1)
         )
 
     def test_input(self):
@@ -46,8 +46,7 @@ class OddityTests(unittest.TestCase):
             oddity.check(log, self.frames, self.clips)
 
     def test_missing_late_voice_or_frame_fails(self):
-        silent = self.positive.replace("scene.bank#3' first play at dspTime 1.000: 0 ms;",
-                                       "scene.bank#3' first play at dspTime 1.000: never sounded;")
+        silent = self.positive.replace("158.000: 0 ms;", "158.000: never sounded;")
         with self.assertRaisesRegex(ValueError, "60-90s"):
             oddity.check(silent, self.frames, self.clips)
         with self.assertRaisesRegex(ValueError, "incomplete"):
@@ -55,6 +54,20 @@ class OddityTests(unittest.TestCase):
 
     def test_fresh_cue_starts(self):
         self.assertIn("3 distinct", oddity.check(self.positive, self.frames, self.clips))
+
+    def test_successful_opener_does_not_validate_silent_repeat(self):
+        repeat = self.positive.replace("scene.bank#2", "scene.bank#1")
+        self.assertIn("3 starts of 2 distinct", oddity.check(repeat, self.frames, self.clips))
+        for dsp, window in ((110, "20-60s"), (78, "0-5s")):
+            muted = repeat.replace(f"{dsp}.000: 0 ms;", f"{dsp}.000: never sounded;")
+            with self.assertRaisesRegex(ValueError, window):
+                oddity.check(muted, self.frames, self.clips)
+
+    def test_dsp_clock_separates_late_voice_from_middle_window(self):
+        log = self.positive.replace("frame 7610", "frame 5972")
+        self.assertIn("3 distinct", oddity.check(log, self.frames, self.clips))
+        with self.assertRaisesRegex(ValueError, "20-60s"):
+            oddity.check(log.replace("110.000: 0 ms;", "110.000: never sounded;"), self.frames, self.clips)
 
 
 if __name__ == "__main__":
