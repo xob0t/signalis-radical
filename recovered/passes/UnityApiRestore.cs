@@ -86,7 +86,130 @@ static class UnityApiRestore
         //    Radical's runtime/bindings/light.cpp already implements set_ambientLight_Injected).
         n += RestoreRenderSettingsAmbientLightSetter(mod, errors);
 
+        // 6. Light.renderMode + LightRenderMode enum (used by VitaRuntime to force SavePoint lights
+        //    per-pixel; Radical's runtime/bindings/light.cpp already implements get/set_renderMode_Injected).
+        n += RestoreLightRenderMode(mod, errors);
+
         if (n > 0) log.Add(Tag + " restored " + n + " stripped UnityEngine.CoreModule member(s)");
+        return n;
+    }
+
+    static int RestoreLightRenderMode(ModuleDefinition mod, List<string> errors)
+    {
+        TypeDefinition light = mod.GetType("UnityEngine.Light");
+        TypeDefinition objType = mod.GetType("UnityEngine.Object");
+        if (light == null || objType == null) return 0;
+
+        MethodDefinition getCachedPtr = objType.Methods.FirstOrDefault(
+            m => m.Name == "GetCachedPtr" && !m.IsStatic && m.Parameters.Count == 0);
+        if (getCachedPtr == null) return 0;
+
+        int n = 0;
+        if ((getCachedPtr.Attributes & MethodAttributes.MemberAccessMask) != MethodAttributes.Assembly &&
+            (getCachedPtr.Attributes & MethodAttributes.MemberAccessMask) != MethodAttributes.Public &&
+            (getCachedPtr.Attributes & MethodAttributes.MemberAccessMask) != MethodAttributes.Family)
+        {
+            getCachedPtr.Attributes = (getCachedPtr.Attributes & ~MethodAttributes.MemberAccessMask) |
+                                      MethodAttributes.Assembly;
+        }
+
+        TypeDefinition modeEnum = mod.GetType("UnityEngine.LightRenderMode");
+        if (modeEnum == null)
+        {
+            TypeReference sysEnum = new TypeReference("System", "Enum", mod, mod.TypeSystem.CoreLibrary);
+            modeEnum = new TypeDefinition(
+                "UnityEngine", "LightRenderMode",
+                TypeAttributes.Public | TypeAttributes.Sealed,
+                sysEnum);
+            modeEnum.Fields.Add(new FieldDefinition(
+                "value__",
+                FieldAttributes.Public | FieldAttributes.SpecialName | FieldAttributes.RTSpecialName,
+                mod.TypeSystem.Int32));
+            string[] names = { "Auto", "ForcePixel", "ForceVertex" };
+            for (int i = 0; i < names.Length; i++)
+            {
+                modeEnum.Fields.Add(new FieldDefinition(
+                    names[i],
+                    FieldAttributes.Public | FieldAttributes.Static | FieldAttributes.Literal | FieldAttributes.HasDefault,
+                    modeEnum) { Constant = i });
+            }
+            mod.Types.Add(modeEnum);
+            n++;
+        }
+
+        MethodDefinition getInj = light.Methods.FirstOrDefault(
+            m => m.Name == "get_renderMode_Injected" && m.IsStatic && m.Parameters.Count == 1);
+        if (getInj == null)
+        {
+            getInj = MakeInternalCall(
+                "get_renderMode_Injected",
+                MethodAttributes.Private | MethodAttributes.Static | MethodAttributes.HideBySig,
+                modeEnum);
+            getInj.Parameters.Add(new ParameterDefinition("_unity_self", ParameterAttributes.None, mod.TypeSystem.IntPtr));
+            light.Methods.Add(getInj);
+            n++;
+        }
+
+        MethodDefinition setInj = light.Methods.FirstOrDefault(
+            m => m.Name == "set_renderMode_Injected" && m.IsStatic && m.Parameters.Count == 2);
+        if (setInj == null)
+        {
+            setInj = MakeInternalCall(
+                "set_renderMode_Injected",
+                MethodAttributes.Private | MethodAttributes.Static | MethodAttributes.HideBySig,
+                mod.TypeSystem.Void);
+            setInj.Parameters.Add(new ParameterDefinition("_unity_self", ParameterAttributes.None, mod.TypeSystem.IntPtr));
+            setInj.Parameters.Add(new ParameterDefinition("value", ParameterAttributes.None, modeEnum));
+            light.Methods.Add(setInj);
+            n++;
+        }
+
+        MethodDefinition getter = light.Methods.FirstOrDefault(
+            m => m.Name == "get_renderMode" && !m.IsStatic && m.Parameters.Count == 0);
+        if (getter == null)
+        {
+            getter = new MethodDefinition(
+                "get_renderMode",
+                MethodAttributes.Public | MethodAttributes.HideBySig | MethodAttributes.SpecialName,
+                modeEnum) { HasThis = true };
+            getter.Body = new MethodBody(getter) { InitLocals = true };
+            ILProcessor il = getter.Body.GetILProcessor();
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Call, getCachedPtr);
+            il.Emit(OpCodes.Call, getInj);
+            il.Emit(OpCodes.Ret);
+            light.Methods.Add(getter);
+            n++;
+        }
+
+        MethodDefinition setter = light.Methods.FirstOrDefault(
+            m => m.Name == "set_renderMode" && !m.IsStatic && m.Parameters.Count == 1);
+        if (setter == null)
+        {
+            setter = new MethodDefinition(
+                "set_renderMode",
+                MethodAttributes.Public | MethodAttributes.HideBySig | MethodAttributes.SpecialName,
+                mod.TypeSystem.Void) { HasThis = true };
+            setter.Parameters.Add(new ParameterDefinition("value", ParameterAttributes.None, modeEnum));
+            setter.Body = new MethodBody(setter) { InitLocals = true };
+            ILProcessor il = setter.Body.GetILProcessor();
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Call, getCachedPtr);
+            il.Emit(OpCodes.Ldarg_1);
+            il.Emit(OpCodes.Call, setInj);
+            il.Emit(OpCodes.Ret);
+            light.Methods.Add(setter);
+            n++;
+        }
+
+        PropertyDefinition prop = light.Properties.FirstOrDefault(p => p.Name == "renderMode");
+        if (prop == null)
+        {
+            prop = new PropertyDefinition("renderMode", PropertyAttributes.None, modeEnum);
+            light.Properties.Add(prop);
+        }
+        if (prop.GetMethod == null) prop.GetMethod = getter;
+        if (prop.SetMethod == null) prop.SetMethod = setter;
         return n;
     }
 

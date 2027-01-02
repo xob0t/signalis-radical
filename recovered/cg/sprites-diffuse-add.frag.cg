@@ -1,0 +1,81 @@
+// Cleanroom Sprites/Diffuse pass 1 (ForwardAdd) FP16 fragment program for PS Vita GXM.
+// Evaluates analytic Unity point/spot/directional lighting and premultiplies RGB by alpha
+// to match Unity's Blend One One pass state.
+#if defined(SPOT) || defined(DIRECTIONAL_COOKIE)
+uniform sampler2D _LightTexture0;
+#endif
+uniform sampler2D _MainTex;
+#ifdef ETC1_EXTERNAL_ALPHA
+uniform sampler2D _AlphaTex;
+#ifdef HAS__EnableExternalAlpha
+uniform float _EnableExternalAlpha;
+#else
+#define _EnableExternalAlpha 0.0
+#endif
+#endif
+#ifdef HAS__Color
+uniform float4 _Color;
+#endif
+#ifdef HAS__LightColor0
+uniform float4 _LightColor0;
+#else
+#define _LightColor0 float4(0.0, 0.0, 0.0, 1.0)
+#endif
+#if (defined(FOG_LINEAR) || defined(FOG_EXP) || defined(FOG_EXP2)) && defined(HAS_unity_FogParams)
+uniform float4 unity_FogParams;
+#endif
+
+half4 main(float2 uv0 : TEXCOORD0,
+#ifdef SPOT
+           float4 cookie_proj : TEXCOORD1,
+#endif
+           half4 wnormal : TEXCOORD2,
+           float4 wpos : TEXCOORD3,
+           float4 lcoord : TEXCOORD4,
+           float3 lvec : TEXCOORD5,
+           half4 color : COLOR0) : COLOR {
+    half4 t = (half4)tex2D(_MainTex, uv0);
+#ifdef ETC1_EXTERNAL_ALPHA
+    t.a = lerp(t.a, (half)tex2D(_AlphaTex, uv0).r, (half)_EnableExternalAlpha);
+#endif
+    half4 c = t * color;
+#ifdef HAS__Color
+    c *= (half4)_Color;
+#endif
+#ifdef SPOT
+    float safe_w = (cookie_proj.w > 0.0) ? cookie_proj.w : 1.0;
+    float3 safe_cookie_proj = float3(cookie_proj.xy, safe_w);
+    half cookie = (half)tex2Dproj(_LightTexture0, safe_cookie_proj).a;
+#elif defined(DIRECTIONAL_COOKIE)
+    half cookie = (half)tex2D(_LightTexture0, lcoord.xy).a;
+#endif
+    float3 ldir = lvec * rsqrt(max(dot(lvec, lvec), 1e-12));
+    half ndl = saturate(dot(wnormal.xyz, (half3)ldir));
+
+    half atten = half(1.0);
+#if defined(SPOT) || defined(POINT) || defined(POINT_COOKIE)
+    half d2 = (half)min(dot(lcoord.xyz, lcoord.xyz), 1.0);
+    half fade = saturate((half(1.0) - d2) * half(2.7777778));
+    atten = (half(1.0) / (half(1.0) + half(25.0) * d2)) * fade;
+#ifdef SPOT
+    half in_w = (lcoord.w > 0.0) ? cookie : half(0.0);
+    float edge = max(abs(lcoord.x), abs(lcoord.y));
+    atten *= (edge <= 0.5 * lcoord.w) ? in_w : half(0.0);
+#endif
+#elif defined(DIRECTIONAL_COOKIE)
+    atten = cookie;
+#endif
+
+    half fog = wnormal.w;
+#if defined(FOG_LINEAR) && defined(HAS_unity_FogParams)
+    fog = (half)saturate(wpos.w * unity_FogParams.z + unity_FogParams.w);
+#elif defined(FOG_EXP) && defined(HAS_unity_FogParams)
+    fog = (half)saturate(exp2(-max(0.0, wpos.w * unity_FogParams.y)));
+#elif defined(FOG_EXP2) && defined(HAS_unity_FogParams)
+    float fz = max(0.0, wpos.w * unity_FogParams.x);
+    fog = (half)saturate(exp2(-(fz * fz)));
+#endif
+
+    half3 col = c.rgb * ((half3)_LightColor0.rgb * (ndl * atten * fog * c.a));
+    return half4(saturate(col), half(0.0));
+}

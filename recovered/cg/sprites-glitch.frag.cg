@@ -58,6 +58,15 @@ half4 main(half4 color : COLOR0, float2 uv : TEXCOORD0) : COLOR {
         t.b = (half)tex2D(_MainTex, float2(saturate(suv.x - off), suv.y)).b;
     }
     half4 c = t * color;
+#if defined(HAS__ColorGlitchOn) && defined(HAS__ColorIntensity) && defined(HAS__DispProbability)
+    // InteractionOverlayGlitch (Layer-23 interaction prompts): authored white and tinted orange
+    // by postVHSPro on PC (feedbackColor = (1.0, 0.5, 0.0, 1.0)). Since postVHSPro is bypassed
+    // on Vita, apply the warm orange CRT phosphor tint to InteractionOverlayGlitch prompts while
+    // keeping red crosshairs pure red and leaving menu/cutscene/visor materials untouched.
+    if (_ColorGlitchOn > 0.5 && abs(_ColorIntensity - 0.10) < 0.02 && abs(_DispProbability - 0.08) < 0.02) {
+        c.rgb *= half3(1.0, 0.52, 0.08);
+    }
+#endif
     c.rgb *= c.a;
     return c;
 }

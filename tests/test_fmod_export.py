@@ -64,6 +64,11 @@ def _find_cecil():
 UNITY_STUBS_CS = r"""
 using System;
 
+namespace UnityEngine.Rendering
+{
+    public enum ShadowCastingMode { Off = 0, On = 1, TwoSided = 2, ShadowsOnly = 3 }
+}
+
 namespace UnityEngine
 {
     public enum AudioDataLoadState { Unloaded, Loading, Loaded, Failed }
@@ -270,7 +275,8 @@ namespace UnityEngine
         public Bounds bounds;
         public bool enabled = true;
         public bool isPartOfStaticBatch;
-        public int sortingLayerID, sortingOrder, shadowCastingMode;
+        public int sortingLayerID, sortingOrder;
+        public UnityEngine.Rendering.ShadowCastingMode shadowCastingMode;
         public bool receiveShadows;
         public Material material;
         public Material sharedMaterial;
@@ -288,6 +294,7 @@ namespace UnityEngine
     public class Sprite : Object { }
     public class SpriteRenderer : Renderer { public Sprite sprite; public Color color = Color.white; }
     public class MeshRenderer : Renderer { }
+    public class SkinnedMeshRenderer : Renderer { }
     public class MeshFilter : Component
     {
         public Mesh mesh = new Mesh();
@@ -336,6 +343,7 @@ namespace UnityEngine
     }
     public class RenderTexture : Texture
     {
+        public static RenderTexture active;
         public int antiAliasing = 1;
         public int depth;
         public bool created;
@@ -541,10 +549,12 @@ namespace UnityEngine
     }
     public enum LightType { Spot = 0, Directional = 1, Point = 2, Area = 3 }
     public enum LightShadows { None = 0, Hard = 1, Soft = 2 }
+    public enum LightRenderMode { Auto = 0, ForcePixel = 1, ForceVertex = 2 }
     public class Light : Behaviour
     {
         public LightType type;
         public LightShadows shadows;
+        public LightRenderMode renderMode;
         public float range;
         public float intensity;
     }
@@ -652,7 +662,19 @@ namespace UnityEngine
         public CollisionModule collision { get { return new CollisionModule(this); } }
         public void Emit(int count) { emitCalls++; lastEmitCount = count; totalEmitted += count; }
     }
-    public static class GL { public static bool invertCulling; }
+    public static class GL
+    {
+        public static bool invertCulling;
+        public static int clearCalls;
+        public static Color lastClearColor;
+        public static RenderTexture lastClearTarget;
+        public static void Clear(bool clearDepth, bool clearColor, Color backgroundColor)
+        {
+            clearCalls++;
+            lastClearColor = backgroundColor;
+            lastClearTarget = RenderTexture.active;
+        }
+    }
     public partial class Camera : Behaviour
     {
         public Action renderOverride;
@@ -1874,8 +1896,11 @@ static class CompatSmokeDriver
         Color color = tint.GetColor("_Color");
         Assert(tint != source && tint.shader == source.shader && tint.IsKeywordEnabled("_ALPHABLEND_ON"),
                "height fog clones the original fade material");
-        Assert(color.r == 0.25f * 0.18f && color.g == 0.5f * 0.18f && color.b == 0.18f,
-               "height fog scales scattered light by 0.18");
+        float scatter = Signalis.VitaRuntime.HeightFogScatter(layers);
+        Assert(Math.Abs(color.r - 0.25f * scatter) < 1e-6f &&
+               Math.Abs(color.g - 0.5f * scatter) < 1e-6f &&
+               Math.Abs(color.b - scatter) < 1e-6f,
+               "height fog scales scattered light by layer-calibrated scatter");
         Assert(Math.Abs(Math.Pow(1 - color.a, layers) - Math.Pow(1 - 6.0 / 255, 35)) < 0.00001,
                "height fog preserves transmission through the stack");
         Assert(source.GetColor("_Color").Equals(new Color(0.25f, 0.5f, 1f, 6f / 255f)),
@@ -1945,7 +1970,7 @@ static class CompatSmokeDriver
         renderer.isPartOfStaticBatch = true;
         renderer.sortingLayerID = 7;
         renderer.sortingOrder = -3;
-        renderer.shadowCastingMode = 2;
+        renderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.TwoSided;
         renderer.receiveShadows = true;
         // Half a turn around Y reverses the world X and Z corners of this local box.
         go.transform.position = new Vector3(20, -10, 40);

@@ -59,6 +59,12 @@ uniform float4 _WorldSpaceLightPos0;
 #else
 #define _WorldSpaceLightPos0 float4(0.0, 1.0, 0.0, 0.0)
 #endif
+#if (defined(FOG_LINEAR) || defined(FOG_EXP) || defined(FOG_EXP2)) && defined(HAS__ProjectionParams)
+uniform float4 _ProjectionParams;
+#endif
+#if (defined(FOG_LINEAR) || defined(FOG_EXP) || defined(FOG_EXP2)) && defined(HAS_glstate_matrix_mvp) && defined(HAS_unity_OrthoParams)
+uniform float4 unity_OrthoParams;
+#endif
 
 #ifndef RADICAL_RIGID_VS
 // Radical GXM skinning. The largest skinned renderer uses 59 three-row poses.
@@ -158,6 +164,25 @@ void main(float3 position : POSITION, float3 normal : NORMAL, float2 uv0 : TEXCO
                unity_MatrixVP[2] * w.z + unity_MatrixVP[3] * w.w;
 #endif
     o_position = c;
+#if defined(FOG_LINEAR) || defined(FOG_EXP) || defined(FOG_EXP2)
+    // o_position already holds clip-space c; for orthographic cameras (c.w == 1.0),
+    // replace c.w with true view-space depth for vertex and fragment fog evaluation.
+#if !defined(HAS_glstate_matrix_mvp)
+    float3 vp_r3 = float3(unity_MatrixVP[0].w, unity_MatrixVP[1].w, unity_MatrixVP[2].w);
+    if (dot(vp_r3, vp_r3) < 1e-6) {
+        float3 vp_r2 = float3(unity_MatrixVP[0].z, unity_MatrixVP[1].z, unity_MatrixVP[2].z);
+        float ortho_z = (1.0 - c.z) * rsqrt(max(dot(vp_r2, vp_r2), 1e-12));
+#ifdef HAS__ProjectionParams
+        ortho_z += _ProjectionParams.y;
+#endif
+        c.w = ortho_z;
+    }
+#elif defined(HAS_unity_OrthoParams) && defined(HAS__ProjectionParams)
+    if (unity_OrthoParams.w > 0.5) {
+        c.w = lerp(_ProjectionParams.y, _ProjectionParams.z, 1.0 - c.z);
+    }
+#endif
+#endif
 
 #ifdef HAS__MainTex_ST
     o_uv0 = uv0 * _MainTex_ST.xy + _MainTex_ST.zw;

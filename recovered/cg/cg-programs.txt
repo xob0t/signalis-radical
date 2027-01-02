@@ -266,8 +266,8 @@ program	GradualBurnIsa	1	-	forward-add.vert.cg	forward-add.frag.cg
 program	Unlit/UnlitFadeableShader	0	-	unlit-tex-vcolor.vert.cg	unlit-kelp.frag.cg
 program	Unlit/UnlitFadeableShader	1	-	pos-only.vert.cg	transparent-zero.frag.cg
 program	Sprites/DodgeTest	0	-	unlit-tex-vcolor.vert.cg	sprites-dodge.frag.cg
-program	Sprites/Diffuse	0	-	unlit-tex-vcolor.vert.cg	unlit-tex-vcolor.frag.cg
-program	Sprites/Diffuse	1	-	pos-only.vert.cg	transparent-zero.frag.cg
+program	Sprites/Diffuse	0	-	forward-lit.vert.cg	sprites-diffuse.frag.cg
+program	Sprites/Diffuse	1	-	forward-add.vert.cg	sprites-diffuse-add.frag.cg
 program	EXCTriplanar	0	-	standard-fwd.vert.cg	standard-fwd.frag.cg
 program	EXCTriplanar	1	-	forward-add.vert.cg	forward-add.frag.cg
 program	EXCTriplanar_NoPara	0	-	standard-fwd.vert.cg	standard-fwd.frag.cg

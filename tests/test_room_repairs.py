@@ -3289,7 +3289,9 @@ class RoomHelpers(unittest.TestCase):
                         uiOvCamGo.transform.parent = diagCamGo.transform;
                         var uiOvCam = uiOvCamGo.AddComponent<Camera>();
                         var mainCam = MakeGo("Main Camera", 1).AddComponent<Camera>();
-                        mainCam.cullingMask = 1;
+                        mainCam.cullingMask = 1 | (1 << 23);
+                        mainCam.targetTexture = rtMain;
+                        mainCam.depth = 0f;
                         mainCam.depthTextureMode = DepthTextureMode.Depth;
                         var dish = MakeGo("Dish East", 1);
                         dish.SetActive(false);
@@ -3360,12 +3362,17 @@ class RoomHelpers(unittest.TestCase):
                         Assert(prefabPs.mainState.maxParticles == 1000 && prefabPs.collState.enabled, "Prefab ParticleSystem untouched");
                         Assert(rtEnemy.released && rtUiOv.released && rtMsaa.released && rtMsaa.antiAliasing == 1 && !rtMain.released,
                                "RenderTextures trimmed cleanly");
-                        Assert(mainCam.depthTextureMode == DepthTextureMode.None && (mainCam.cullingMask & (1 << 23)) != 0, "Main Camera tightened");
+                        Assert(mainCam.depthTextureMode == DepthTextureMode.None && (mainCam.cullingMask & (1 << 23)) == 0,
+                               "Main Camera tightened with Layer 23 excluded so door icons never depth-clip walls");
                         Assert(radarFog.enabled && radar.depthTextureMode == DepthTextureMode.Depth && !dish.activeSelf,
                                "Dish East gets depth without activating the antenna display");
                         Assert(!offFog.enabled && off.depthTextureMode == DepthTextureMode.None, "Disabled radar fog stays off");
                         Assert(!otherFog.enabled && other.depthTextureMode == DepthTextureMode.None, "Other camera targets stay depth-free");
-                        Assert(!uiOvCam.enabled && !vhsCam.enabled && canvas.worldCamera == diagCam && canvasGo.layer == 7, "Camera & Canvas rebind parity");
+                        Assert(!uiOvCam.enabled && vhsCam.enabled && vhsCam.cullingMask == (1 << 23) &&
+                               vhsCam.clearFlags == CameraClearFlags.Depth && vhsCam.targetTexture == rtMain &&
+                               Math.Abs(vhsCam.depth - 0.01f) < 0.001f &&
+                               canvas.worldCamera == diagCam && canvasGo.layer == 7,
+                               "VHS UI preserved as Depth-clear Layer 23 overlay on MainScreen while UI Overlay Camera stays disabled");
                         Assert(!klbrMask.enabled && !bodyFx.enabled && !shieldFx.enabled && prefabMask.enabled, "Enemy mask Renderers parity");
 
                         // 2. Massive icall reduction assertions (>97% reduction vs unoptimized 12,000+ get_gameObject / 5,300+ IsValid):
@@ -3436,3 +3443,226 @@ class RoomHelpers(unittest.TestCase):
             )
             self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
             self.assertIn("OPTIMIZE_POSTFX_OK", run.stdout)
+
+    def test_vita_playtest_fixes_vhs_ui_savepoint_and_shadow_casters(self):
+        csc = _find_csc()
+        if not csc:
+            self.skipTest("requires csc")
+        with tempfile.TemporaryDirectory() as tmp_name:
+            tmp = Path(tmp_name)
+            (tmp / "UnityStubs.cs").write_text(UNITY_STUBS_CS, encoding="utf-8")
+            (tmp / "CheckPlaytestFixes.cs").write_text("""
+                using System;
+                using System.Collections.Generic;
+                using System.Reflection;
+                using Signalis;
+                using UnityEngine;
+                using UnityEngine.Rendering;
+                using UnityEngine.SceneManagement;
+
+                namespace Radical { public static class Runtime { public static string Target() { return "vita"; } } }
+                public class SavePoint : MonoBehaviour { }
+
+                class CheckPlaytestFixes {
+                    static void Assert(bool c, string m) { if (!c) throw new Exception("FAIL: " + m); }
+                    static GameObject MakeGo(string name, int sceneHandle) {
+                        var go = new GameObject(name);
+                        go.scene = new Scene { handle = sceneHandle, name = "SUR_Surface" };
+                        return go;
+                    }
+
+                    static int Main() {
+                        var objs = new List<UnityEngine.Object>();
+                        var cams = new List<Camera>();
+
+                        // 1. SavePoint TV: empty solid-color red camera targeting TinyPCScreen + Spotlight/PointLight ForcePixel.
+                        var tinyPcRt = new RenderTexture { name = "TinyPCScreen", width = 64, height = 64 };
+                        var spGo = MakeGo("SavePoint", 1);
+                        var sp = spGo.AddComponent<SavePoint>();
+                        objs.Add(sp);
+                        var spCamGo = MakeGo("Camera", 1);
+                        spCamGo.transform.SetParent(spGo.transform, false);
+                        var spCam = spCamGo.AddComponent<Camera>();
+                        spCam.cullingMask = 0;
+                        spCam.clearFlags = CameraClearFlags.SolidColor;
+                        spCam.backgroundColor = new Color(1f, 0f, 0f, 0f);
+                        spCam.targetTexture = tinyPcRt;
+                        cams.Add(spCam);
+
+                        var spModel = MakeGo("Model", 1);
+                        spModel.transform.SetParent(spGo.transform, false);
+                        var spSpot = MakeGo("Spotlight", 1).AddComponent<Light>();
+                        spSpot.gameObject.transform.SetParent(spModel.transform, false);
+                        spSpot.type = LightType.Spot;
+                        spSpot.range = 10f;
+                        spSpot.renderMode = LightRenderMode.Auto;
+                        var spPoint = MakeGo("PointLight", 1).AddComponent<Light>();
+                        spPoint.gameObject.transform.SetParent(spModel.transform, false);
+                        spPoint.type = LightType.Point;
+                        spPoint.range = 6f;
+                        spPoint.renderMode = LightRenderMode.Auto;
+                        var otherLight = MakeGo("AmbientLamp", 1).AddComponent<Light>();
+                        otherLight.type = LightType.Point;
+                        otherLight.renderMode = LightRenderMode.Auto;
+                        objs.Add(spSpot); objs.Add(spPoint); objs.Add(otherLight);
+
+                        // 2. Selective shadow caster pruning.
+                        var elsterSkinned = MakeGo("ElsterBody", 1).AddComponent<SkinnedMeshRenderer>();
+                        elsterSkinned.shadowCastingMode = ShadowCastingMode.On;
+                        elsterSkinned.bounds = new Bounds(Vector3.zero, new Vector3(0.6f, 1.7f, 0.5f));
+                        var doorGrate = MakeGo("EXC_DoorN", 1).AddComponent<MeshRenderer>();
+                        doorGrate.gameObject.layer = 24; // Doors
+                        doorGrate.shadowCastingMode = ShadowCastingMode.On;
+                        doorGrate.bounds = new Bounds(Vector3.zero, new Vector3(2f, 2.5f, 0.2f));
+                        var interactable = MakeGo("Terminal", 1).AddComponent<MeshRenderer>();
+                        interactable.gameObject.layer = 19; // Interactables
+                        interactable.shadowCastingMode = ShadowCastingMode.On;
+                        interactable.bounds = new Bounds(Vector3.zero, new Vector3(0.5f, 0.5f, 0.5f));
+                        var pillar = MakeGo("SupportPillar", 1).AddComponent<MeshRenderer>();
+                        pillar.shadowCastingMode = ShadowCastingMode.On;
+                        pillar.bounds = new Bounds(Vector3.zero, new Vector3(0.8f, 3.2f, 0.8f));
+                        var flatFloor = MakeGo("HallFloorTile", 1).AddComponent<MeshRenderer>();
+                        flatFloor.shadowCastingMode = ShadowCastingMode.On;
+                        flatFloor.bounds = new Bounds(Vector3.zero, new Vector3(4f, 0.1f, 4f));
+                        var rotorzChunk = MakeGo("chunk_0_0", 1).AddComponent<MeshRenderer>();
+                        rotorzChunk.shadowCastingMode = ShadowCastingMode.On;
+                        rotorzChunk.bounds = new Bounds(Vector3.zero, new Vector3(12f, 3.5f, 12f));
+                        var tinyMug = MakeGo("CoffeeMug", 1).AddComponent<MeshRenderer>();
+                        tinyMug.shadowCastingMode = ShadowCastingMode.On;
+                        tinyMug.bounds = new Bounds(Vector3.zero, new Vector3(0.2f, 0.25f, 0.2f));
+                        var bigBatch = MakeGo("RoomShell", 1).AddComponent<MeshRenderer>();
+                        bigBatch.isPartOfStaticBatch = true;
+                        bigBatch.shadowCastingMode = ShadowCastingMode.On;
+                        bigBatch.bounds = new Bounds(Vector3.zero, new Vector3(24f, 4f, 24f));
+                        var shadowBlocker = MakeGo("Cube (1)", 1).AddComponent<MeshRenderer>();
+                        shadowBlocker.shadowCastingMode = ShadowCastingMode.ShadowsOnly;
+                        shadowBlocker.bounds = new Bounds(Vector3.zero, new Vector3(0.3f, 0.2f, 0.3f));
+                        objs.Add(elsterSkinned); objs.Add(doorGrate); objs.Add(interactable);
+                        objs.Add(pillar); objs.Add(flatFloor); objs.Add(rotorzChunk);
+                        objs.Add(tinyMug); objs.Add(bigBatch); objs.Add(shadowBlocker);
+
+                        // 3. Main Camera + VHS UI + Diag/Effects Camera + RenderCam for Native Split Mode sync.
+                        var mainScreenRt = new RenderTexture { name = "MainScreen", width = 640, height = 360 };
+                        var uiOvRt = new RenderTexture { name = "UI Overlay", width = 640, height = 360 };
+                        objs.Add(mainScreenRt); objs.Add(uiOvRt);
+
+                        var rig = MakeGo("Angled Camera Rig", 1);
+                        var localSpace = MakeGo("LocalSpace", 1);
+                        localSpace.transform.SetParent(rig.transform, false);
+                        var mainCamGo = MakeGo("Main Camera", 1);
+                        mainCamGo.transform.SetParent(localSpace.transform, false);
+                        var mainCam = mainCamGo.AddComponent<Camera>();
+                        mainCam.targetTexture = mainScreenRt;
+                        mainCam.cullingMask = -1;
+                        mainCam.depth = 0f;
+
+                        var vhsCamGo = MakeGo("VHS UI", 1);
+                        vhsCamGo.transform.SetParent(mainCamGo.transform, false);
+                        var vhsCam = vhsCamGo.AddComponent<Camera>();
+                        vhsCam.targetTexture = uiOvRt;
+                        vhsCam.cullingMask = 1 << 23;
+                        vhsCam.clearFlags = CameraClearFlags.SolidColor;
+                        vhsCam.depth = 10f;
+
+                        var uiRoot = MakeGo("UI", 2);
+                        var diagCamGo = MakeGo("Diag/Effects Camera", 2);
+                        diagCamGo.transform.SetParent(uiRoot.transform, false);
+                        var diagCam = diagCamGo.AddComponent<Camera>();
+                        diagCam.targetTexture = mainScreenRt;
+                        diagCam.depth = 50f;
+
+                        var renderRoot = MakeGo("RenderCam", 2);
+                        var renderCamGo = MakeGo("Camera", 2);
+                        renderCamGo.transform.SetParent(renderRoot.transform, false);
+                        var renderCam = renderCamGo.AddComponent<Camera>();
+
+                        cams.Add(mainCam); cams.Add(vhsCam); cams.Add(diagCam); cams.Add(renderCam);
+                        Camera.liveCameras = cams.ToArray();
+                        Resources.sceneObjects = objs.ToArray();
+                        Resources.cameras = cams.ToArray();
+
+                        GL.clearCalls = 0;
+                        GL.lastClearTarget = null;
+                        VitaRuntime.OptimizeScenePostFx("SUR_Surface");
+
+                        // Verify Fix 3: SavePoint TV cleared to red & lights forced per-pixel.
+                        Assert(!spCam.enabled, "SavePoint/Camera disabled after one-shot red clear");
+                        Assert(GL.clearCalls == 1 && GL.lastClearTarget == tinyPcRt &&
+                               Math.Abs(GL.lastClearColor.r - 1f) < 0.001f &&
+                               Math.Abs(GL.lastClearColor.g) < 0.001f &&
+                               Math.Abs(GL.lastClearColor.b) < 0.001f &&
+                               Math.Abs(GL.lastClearColor.a - 1f) < 0.001f,
+                               "TinyPCScreen cleared once to solid red (1,0,0,1)");
+                        Assert(spSpot.renderMode == LightRenderMode.ForcePixel &&
+                               spPoint.renderMode == LightRenderMode.ForcePixel,
+                               "SavePoint Spotlight and PointLight forced to LightRenderMode.ForcePixel");
+                        Assert(otherLight.renderMode == LightRenderMode.Auto, "Unrelated lights keep Auto renderMode");
+
+                        // Verify Fix 4: HeightFogScatter calibration & selective shadow caster pruning.
+                        Assert(Math.Abs(VitaRuntime.HeightFogScatter(1) - 0.32f) < 1e-6f &&
+                               Math.Abs(VitaRuntime.HeightFogScatter(3) - 0.24f) < 1e-6f &&
+                               VitaRuntime.HeightFogScatter(1) > VitaRuntime.HeightFogScatter(3),
+                               "HeightFogScatter calibrated (Low=0.32 > High=0.24)");
+                        Assert(elsterSkinned.shadowCastingMode == ShadowCastingMode.On, "SkinnedMeshRenderer kept");
+                        Assert(doorGrate.shadowCastingMode == ShadowCastingMode.On, "Doors layer kept");
+                        Assert(interactable.shadowCastingMode == ShadowCastingMode.On, "Interactables layer kept");
+                        Assert(pillar.shadowCastingMode == ShadowCastingMode.On, "Tall architectural pillar kept");
+                        Assert(flatFloor.shadowCastingMode == ShadowCastingMode.Off, "Flat floor pruned");
+                        Assert(rotorzChunk.shadowCastingMode == ShadowCastingMode.Off, "Rotorz tile chunk pruned");
+                        Assert(tinyMug.shadowCastingMode == ShadowCastingMode.Off, "Tiny decorative prop pruned");
+                        Assert(bigBatch.shadowCastingMode == ShadowCastingMode.Off, "Giant static room batch pruned");
+                        Assert(shadowBlocker.shadowCastingMode == ShadowCastingMode.ShadowsOnly && shadowBlocker.enabled,
+                               "ShadowsOnly invisible shadow-blocker cube NEVER turned into visible ShadowCastingMode.Off");
+
+                        // Even under aggressive casterMode=2, ShadowsOnly must NEVER become Off (disables enabled instead).
+                        Environment.SetEnvironmentVariable("RADICAL_GAME_VITA_SHADOW_CASTERS", "2");
+                        try {
+                            VitaRuntime.OptimizeScenePostFx("SUR_Surface");
+                            Assert(shadowBlocker.shadowCastingMode == ShadowCastingMode.ShadowsOnly && !shadowBlocker.enabled,
+                                   "casterMode=2 disables ShadowsOnly renderer without exposing it via ShadowCastingMode.Off");
+                        } finally {
+                            Environment.SetEnvironmentVariable("RADICAL_GAME_VITA_SHADOW_CASTERS", null);
+                        }
+
+                        // Verify Fix 2: Main Camera excludes Layer 23; VHS UI stays enabled on MainScreen with Depth clear,
+                        // AND Native Split Mode syncs VHS UI to backbuffer and restores it cleanly on rollback!
+                        Assert((mainCam.cullingMask & (1 << 23)) == 0, "Main Camera excludes Layer 23");
+                        Assert(vhsCam.enabled && vhsCam.targetTexture == mainScreenRt &&
+                               vhsCam.cullingMask == (1 << 23) &&
+                               vhsCam.clearFlags == CameraClearFlags.Depth &&
+                               Math.Abs(vhsCam.depth - 0.01f) < 0.001f,
+                               "VHS UI renders Layer 23 directly to MainScreen with Depth clear");
+
+                        Type monType = typeof(VitaRuntime).GetNestedType("VitaCameraMonitor", BindingFlags.NonPublic);
+                        object mon = Activator.CreateInstance(monType, true);
+                        const BindingFlags anyInst = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance;
+                        monType.GetMethod("Rescan", anyInst).Invoke(mon, null);
+                        // Ensure VHS UI targeting MainScreen does NOT block Native Split Mode!
+                        bool canSplit = (bool)monType.GetMethod("ShouldUseSplitMode", anyInst).Invoke(mon, new object[] { VitaRuntime.NativeRenderMode, false });
+                        Assert(canSplit, "VHS UI on MainScreen must not block Native Split Mode");
+                        monType.GetMethod("EnterSplitMode", anyInst).Invoke(mon, null);
+                        Assert(mainCam.targetTexture == null && vhsCam.targetTexture == null &&
+                               vhsCam.clearFlags == CameraClearFlags.Depth &&
+                               Math.Abs(vhsCam.depth - (mainCam.depth + 0.01f)) < 0.001f,
+                               "EnterSplitMode retargets both Main Camera and VHS UI to backbuffer");
+                        monType.GetMethod("RollbackSplitMutations", anyInst).Invoke(mon, null);
+                        Assert(mainCam.targetTexture == mainScreenRt && vhsCam.targetTexture == mainScreenRt,
+                               "RollbackSplitMutations restores both Main Camera and VHS UI to MainScreen");
+
+                        Console.WriteLine("PLAYTEST_FIXES_OK");
+                        return 0;
+                    }
+                }
+            """, encoding="utf-8")
+            build = subprocess.run(
+                [str(csc), "-nologo", "-langversion:5", "-warnaserror+", "-out:CheckPlaytestFixes.exe",
+                 "UnityStubs.cs", str(ROOT / "recovered/compat/VitaRuntime.cs"), "CheckPlaytestFixes.cs"],
+                cwd=tmp, capture_output=True, text=True,
+            )
+            self.assertEqual(build.returncode, 0, build.stdout + build.stderr)
+            run = subprocess.run(
+                [str(tmp / "CheckPlaytestFixes.exe")] if os.name == "nt" else ["mono", str(tmp / "CheckPlaytestFixes.exe")],
+                cwd=tmp, capture_output=True, text=True,
+            )
+            self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+            self.assertIn("PLAYTEST_FIXES_OK", run.stdout)

@@ -36,19 +36,47 @@ uniform float4 _LightColor0;
 #else
 #define _LightColor0 float4(0.8, 0.8, 0.8, 1.0)
 #endif
+#if (defined(FOG_LINEAR) || defined(FOG_EXP) || defined(FOG_EXP2)) && defined(HAS_unity_FogColor)
+uniform float4 unity_FogColor;
+#endif
+#if (defined(FOG_LINEAR) || defined(FOG_EXP) || defined(FOG_EXP2)) && defined(HAS_unity_FogParams)
+uniform float4 unity_FogParams;
+#endif
 
 half4 main(float2 uv0 : TEXCOORD0,
            half4 wnormal : TEXCOORD2,
            float4 wpos : TEXCOORD3,
            half4 sh : TEXCOORD4) : COLOR {
-    half4 base = (half4)tex2D(_MainTex, uv0) * (half4)_Color;
+    half4 refl_tex = (half4)tex2D(_MainTex, uv0);
     half4 detail = (half4)tex2D(_DetailTex, uv0);
     float3 to_eye = _WorldSpaceCameraPos - wpos.xyz;
     half3 v = (half3)(to_eye * rsqrt(max(dot(to_eye, to_eye), 1e-6)));
     half fresnel = pow(saturate(half(1.0) - abs(dot(wnormal.xyz, v))), half(2.0));
     half3 ldir = (half3)(_WorldSpaceLightPos0.xyz * rsqrt(max(dot(_WorldSpaceLightPos0.xyz, _WorldSpaceLightPos0.xyz), 1e-12)));
     half ndl = saturate(dot(wnormal.xyz, ldir));
-    half3 col = base.rgb * detail.rgb * ((half3)_LightColor0.rgb * ndl + sh.xyz + half3(0.15, 0.15, 0.18));
-    col += (half3)_ReflectionColor.rgb * (half(0.25) + fresnel * half(0.5)) * (half3)_SpecColor.rgb;
-    return half4(saturate(col), saturate(base.a * (half)_Transparency));
+    half3 diffuse = detail.rgb * (half3)_Color.rgb * ((half3)_LightColor0.rgb * ndl + sh.xyz + half3(0.15, 0.15, 0.18));
+    half3 refl = refl_tex.rgb * (half3)_ReflectionColor.rgb;
+    // When the mirror camera is disabled on Vita (_MainTex is black/unpopulated), supply a subtle
+    // Fresnel/ambient glass sheen modulated by _ReflectionColor (e.g. MED_ReceptionWindow which
+    // authors _Color=(0,0,0,1) and _SpecColor=(0,0,0,1)) without altering active reflections.
+    half refl_luma = dot(refl, half3(0.299, 0.587, 0.114));
+    half fallback = saturate(half(1.0) - refl_luma * half(25.0));
+    half3 env_glass = max(sh.xyz + (half3)_LightColor0.rgb * (ndl * half(0.35)), half3(0.16, 0.19, 0.22));
+    half3 glass_sheen = (half3)_ReflectionColor.rgb * detail.rgb * env_glass * (half(0.28) + fresnel * half(0.65));
+    half3 spec = (half3)_ReflectionColor.rgb * (half(0.25) + fresnel * half(0.5)) * (half3)_SpecColor.rgb;
+    half3 col = diffuse + refl + lerp(spec, max(spec, glass_sheen), fallback);
+#if (defined(FOG_LINEAR) || defined(FOG_EXP) || defined(FOG_EXP2)) && defined(HAS_unity_FogColor)
+    half fog = wnormal.w;
+#if defined(FOG_LINEAR) && defined(HAS_unity_FogParams)
+    fog = (half)saturate(wpos.w * unity_FogParams.z + unity_FogParams.w);
+#elif defined(FOG_EXP) && defined(HAS_unity_FogParams)
+    fog = (half)saturate(exp2(-max(0.0, wpos.w * unity_FogParams.y)));
+#elif defined(FOG_EXP2) && defined(HAS_unity_FogParams)
+    float fz = max(0.0, wpos.w * unity_FogParams.x);
+    fog = (half)saturate(exp2(-(fz * fz)));
+#endif
+    col = lerp((half3)unity_FogColor.rgb, col, fog);
+#endif
+    half alpha = saturate(detail.a * (half)_Color.a * (half)_Transparency);
+    return half4(saturate(col), alpha);
 }

@@ -165,6 +165,7 @@ namespace Signalis
         const byte KindEventScreen3DCam = 13;
         const byte KindHeavyFpFog = 14;
         const byte KindGradientFog = 15;
+        const byte KindSavePoint = 16;
 
         // First-person outdoor atmospheric fog fallback (replaces disabled FogVolume/VolumetricFog/Kino.Fog
         // on Vita using standard hardware FOG_EXP2 via Shader globals while an outdoor FP camera is active).
@@ -178,7 +179,6 @@ namespace Signalis
             public Color AmbientColor;
             public GameObject BlizzardSnowGo;
             public GameObject BlizzardMistGo;
-            public GateWhiteout Whiteout;
         }
 
         static readonly System.Collections.Generic.List<FpFogEntry> s_FpFogCams =
@@ -1061,6 +1061,16 @@ namespace Signalis
             return null;
         }
 
+        internal static float HeightFogScatter(int layers)
+        {
+            // Calibrated so Low (1 slice) remains clearly visible in rooms like Surface Access
+            // and Cryogenics while High (3 slices) scales smoothly without blowing out highlights.
+            if (layers <= 1) return 0.32f;
+            if (layers == 2) return 0.28f;
+            if (layers == 3) return 0.24f;
+            return 0.22f;
+        }
+
         static bool PrepareHeightFog(GameObject go, int layers)
         {
             var renderer = go.GetComponent<MeshRenderer>();
@@ -1146,10 +1156,9 @@ namespace Signalis
             // Preserve transmission through the entire stack for SrcAlpha,
             // OneMinusSrcAlpha. Opaque scenery can still occlude each slice.
             color.a = 1f - (float)Math.Pow(1.0 - color.a, (double)planes / layers);
-            // A single midpoint samples the spotlights near their peak. Scale
-            // the scattered light separately from transmission, calibrated
-            // against the upper wall and doorway in Cryogenics.
-            const float scatter = 0.18f;
+            // Scale scattered light by layer count so Low (1 slice) stays visible
+            // while High (3 slices) avoids blowing out bright spotlight cones.
+            float scatter = HeightFogScatter(layers);
             color.r *= scatter;
             color.g *= scatter;
             color.b *= scatter;
@@ -1332,6 +1341,7 @@ namespace Signalis
 
             // Native resolution renders the world and UI directly to the backbuffer.
             Camera _mainCam;
+            Camera _vhsUiCam;
             Camera _uiCam;
             Camera _renderCam;
             RenderTexture _mainScreenRt;
@@ -1343,6 +1353,8 @@ namespace Signalis
             // Restore partially applied changes even if native setup fails.
             bool _mutatedMainTarget;
             RenderTexture _savedMainTarget;
+            bool _mutatedVhsUiTarget;
+            RenderTexture _savedVhsUiTarget;
             bool _mutatedUiTarget;
             RenderTexture _savedUiTarget;
             bool _mutatedUiDepth;
@@ -1610,7 +1622,7 @@ namespace Signalis
                         {
                             Camera c = _activeCamBuf[i];
                             _activeCamBuf[i] = null;
-                            if (c == null || c == _mainCam || c == _uiCam || c == _renderCam) continue;
+                            if (c == null || c == _mainCam || c == _vhsUiCam || c == _uiCam || c == _renderCam) continue;
                             if (c.enabled && c.gameObject.activeInHierarchy && c.targetTexture == _mainScreenRt)
                                 return true;
                         }
@@ -1635,7 +1647,7 @@ namespace Signalis
 
             void RollbackSplitMutations()
             {
-                bool hadChanges = _splitActive || _mutatedMainTarget || _mutatedUiTarget ||
+                bool hadChanges = _splitActive || _mutatedMainTarget || _mutatedVhsUiTarget || _mutatedUiTarget ||
                                   _mutatedUiDepth || _mutatedUiClearFlags || _renderCamSuppressed || _uiCanvasesScaled;
                 _splitActive = false;
                 if (_mutatedMainTarget)
@@ -1644,6 +1656,13 @@ namespace Signalis
                     catch { }
                     _mutatedMainTarget = false;
                     _savedMainTarget = null;
+                }
+                if (_mutatedVhsUiTarget)
+                {
+                    try { if (_vhsUiCam != null) _vhsUiCam.targetTexture = _savedVhsUiTarget; }
+                    catch { }
+                    _mutatedVhsUiTarget = false;
+                    _savedVhsUiTarget = null;
                 }
                 if (_mutatedUiTarget)
                 {
@@ -1685,6 +1704,14 @@ namespace Signalis
                     _savedMainTarget = _mainCam.targetTexture;
                     _mutatedMainTarget = true;
                     _mainCam.targetTexture = null;
+                    if (_vhsUiCam != null)
+                    {
+                        _savedVhsUiTarget = _vhsUiCam.targetTexture;
+                        _mutatedVhsUiTarget = true;
+                        _vhsUiCam.targetTexture = null;
+                        _vhsUiCam.depth = _mainCam.depth + 0.01f;
+                        _vhsUiCam.clearFlags = CameraClearFlags.Depth;
+                    }
                     if (_renderCam.enabled)
                     {
                         _renderCam.enabled = false;
@@ -2063,12 +2090,13 @@ namespace Signalis
                 _mapRequested = _mapMoved = false;
                 _pause = null;
                 _mainCam = null;
+                _vhsUiCam = null;
                 _uiCam = null;
                 _renderCam = null;
                 _mainScreenRt = null;
                 _otherMainScreenCams = null;
                 _saveUiGroup = _saveUiPanel = _saveConfirmPanel = null;
-                Camera main = null, ui = null, renderCam = null;
+                Camera main = null, vhsUi = null, ui = null, renderCam = null;
                 if (_atmosphere != null) _atmosphere.enabled = false;
                 _roomCamera = null;
                 _atmosphere = null;
@@ -2119,10 +2147,19 @@ namespace Signalis
                         }
                         if (n == "Inventory Camera") _invCam = c;
                         else if (n == "EKGCam") _ekgCam = c;
+                        else if (mergeVhsUi && n == "VHS UI")
+                        {
+                            // Keep VHS UI enabled as a Depth-clear Layer 23 overlay on MainScreen so
+                            // world-space door/interaction indicators never depth-clip against 3D walls.
+                            Transform par = c.transform.parent;
+                            bool underMain = par != null && par.name == "Main Camera";
+                            if (vhsUi == null || underMain)
+                                vhsUi = c;
+                            world.Add(c);
+                        }
                         else if (n == "DistortionCam" ||
                                  (mergeVhsUi && n == "UI Overlay Camera" &&
                                   c.transform.parent != null && c.transform.parent.name == "Diag/Effects Camera") ||
-                                 (mergeVhsUi && n == "VHS UI") ||
                                  (n == "UICamera" && c.transform.parent != null && c.transform.parent.name == "Kolibri"))
                         {
                             c.cullingMask = 0;
@@ -2147,12 +2184,22 @@ namespace Signalis
                         _mainScreenRt = main.targetTexture;
                     else if (ui != null && ui.targetTexture != null && ui.targetTexture.name == "MainScreen")
                         _mainScreenRt = ui.targetTexture;
+                    if (mergeVhsUi && vhsUi != null)
+                    {
+                        RenderTexture vhsTarget = (main != null && main.targetTexture != null)
+                            ? main.targetTexture
+                            : _mainScreenRt;
+                        if (vhsTarget != null) vhsUi.targetTexture = vhsTarget;
+                        vhsUi.cullingMask = 1 << 23;
+                        SetCameraClearFlagsDepth(vhsUi);
+                        if (main != null) vhsUi.depth = main.depth + 0.01f;
+                    }
                     if (_mainScreenRt != null && allCams != null)
                     {
                         for (int i = 0; i < allCams.Length; i++)
                         {
                             Camera c = allCams[i];
-                            if (c == null || c == main || c == ui || c == renderCam || killList.Contains(c)) continue;
+                            if (c == null || c == main || c == vhsUi || c == ui || c == renderCam || killList.Contains(c)) continue;
                             if (c.gameObject == null || !c.gameObject.scene.IsValid()) continue;
                             if (c.targetTexture == _mainScreenRt)
                                 otherMainScreenList.Add(c);
@@ -2167,6 +2214,7 @@ namespace Signalis
                 catch { }
 
                 _mainCam = main;
+                _vhsUiCam = vhsUi;
                 _uiCam = ui;
                 _renderCam = renderCam;
                 _otherMainScreenCams = otherMainScreenList.ToArray();
@@ -3826,7 +3874,9 @@ namespace Signalis
                 VitaFlickerConfig cfg = s_FlickerConfigScratch;
                 if (!TryReadFlickerConfig(source, cfg)) continue;
                 Light light = cfg.Lamp;
-                if (light == null || light.shadows != LightShadows.None || light.intensity <= 0f) continue;
+                // Spot light intensity modulation incurs zero shadow-map cost on Vita (only uniforms change),
+                // so allow shadowed Spot lights (e.g. Surface Access reception booth Spotlight) to flicker.
+                if (light == null || (light.shadows != LightShadows.None && light.type != LightType.Spot) || light.intensity <= 0f) continue;
                 GameObject lampGo = light.gameObject;
                 if (lampGo == null || !lampGo.scene.IsValid()) continue;
                 if (cfg.Modifier <= 0f) continue;
@@ -3889,7 +3939,7 @@ namespace Signalis
             if (f == null || f.Abandoned) return false;
             if (f.Source == null || f.Lamp == null || f.SourceGo == null || f.LampGo == null) return false;
             if (!f.SourceGo.activeInHierarchy || !f.Lamp.enabled || !f.LampGo.activeInHierarchy) return false;
-            if (f.Lamp.shadows != LightShadows.None) return false;
+            if (f.Lamp.shadows != LightShadows.None && f.Lamp.type != LightType.Spot) return false;
             return true;
         }
 
@@ -4111,8 +4161,8 @@ namespace Signalis
                     s_FlickerNeedsRefresh = true;
                     continue;
                 }
-                // If shadows are enabled externally, restore owned intensity before abandoning.
-                if (light.shadows != LightShadows.None)
+                // If non-Spot shadows are enabled externally, restore owned intensity before abandoning.
+                if (light.shadows != LightShadows.None && light.type != LightType.Spot)
                 {
                     RestoreOwnedIntensity(f);
                     f.Abandoned = true;
@@ -4175,10 +4225,10 @@ namespace Signalis
             }
         }
 
-        static int s_PixelLights = 2;
+        static int s_PixelLights = 4;
         static void ApplyPixelLightLimit()
         {
-            s_PixelLights = Math.Max(0, Math.Min(3, ReadEnvInt("RADICAL_GAME_VITA_PIXEL_LIGHTS", 2)));
+            s_PixelLights = Math.Max(0, Math.Min(6, ReadEnvInt("RADICAL_GAME_VITA_PIXEL_LIGHTS", 4)));
             QualitySettings.pixelLightCount = s_PixelLights;
         }
 
@@ -4605,15 +4655,15 @@ namespace Signalis
             if (!knownOutdoor && lumaSum <= 0.05f) return false;
             if (rootName == "END_Gate")
             {
-                // Match PC FogVolume whiteout: luminous icy-white sky haze + near-zero visibility
-                // (~99.9% fogged at 73u start, ghostly stele at 35u, looming Gate at 18u).
-                fogColor = new Color(0.82f, 0.88f, 0.93f, 1f);
-                fogDensity = 0.035f;
+                // Match retail PC blizzard: bright icy-white 3D horizon haze with readable foreground
+                // snow dunes and smooth EXP2 distance falloff into the whiteout for mid/far pillars.
+                fogColor = new Color(0.86f, 0.92f, 0.96f, 1f);
+                fogDensity = 0.024f;
                 return true;
             }
             if (lumaSum <= 0.05f)
             {
-                if (sceneName == "PEN_Hole") fogColor = new Color(0.82f, 0.88f, 0.93f, 1f);
+                if (sceneName == "PEN_Hole") fogColor = new Color(0.86f, 0.92f, 0.96f, 1f);
                 else if (rootName == "EXC_Gestade") fogColor = new Color(0.194f, 0.206f, 0.213f, 1f);
                 else fogColor = new Color(0.25f, 0.28f, 0.30f, 1f);
             }
@@ -4703,10 +4753,9 @@ namespace Signalis
                         mat.shader = stdShader;
                         if (string.Equals(mat.name, "Snowground", StringComparison.OrdinalIgnoreCase))
                         {
-                            // UBER's Snowground relies on _DiffuseScatteringColor + FogVolume on PC
-                            // while _Color is dark charcoal (0.274). Standard drops diffuse scatter,
-                            // so lift albedo to bright snow white to prevent dark foreground ground.
-                            mat.SetColor("_Color", new Color(0.95f, 0.97f, 1.0f, 1f));
+                            // Lift UBER's charcoal albedo while keeping subtle contrast so snow dunes,
+                            // terrain undulations, and sparkle remain readable under 3D EXP2 fog.
+                            mat.SetColor("_Color", new Color(0.82f, 0.87f, 0.92f, 1f));
                         }
                         swapped++;
                     }
@@ -4723,108 +4772,9 @@ namespace Signalis
             s_FpFogBgCam = null;
         }
 
-        // Distance fog does little to the snow underfoot. Composite wind-blown
-        // spindrift over the Gate approach only, before the separate UI camera.
-        internal sealed class GateWhiteout : MonoBehaviour
-        {
-            Material _material;
-            Behaviour _overlay;
-            Transform _gate;
-            Vector3 _origin;
-            float _seconds;
-
-            public static GateWhiteout Attach(GameObject owner)
-            {
-                // An unavailable effect must not abort registration of distance
-                // fog, the weather emitters, or any later cameras in this scene.
-                try
-                {
-                    GateWhiteout effect = owner.GetComponent<GateWhiteout>();
-                    if (effect == null) effect = owner.AddComponent<GateWhiteout>();
-                    if (effect == null) return null;
-                    effect.enabled = false;
-                    if (effect._material != null) return effect;
-                    Shader shader = Shader.Find("Hidden/NoiseAndGrain");
-                    Texture noise = Resources.Load("textures/noise1") as Texture;
-                    if (shader == null || noise == null)
-                    {
-                        Debug.LogWarning("SIGNALIS_VITA: Gate whiteout unavailable, keeping distance fog");
-                        return null;
-                    }
-                    effect.Configure(shader, noise);
-                    return effect;
-                }
-                catch (Exception error)
-                {
-                    WarnScenePhase("Gate whiteout", error);
-                    return null;
-                }
-            }
-
-            void Configure(Shader shader, Texture noise)
-            {
-                Type overlay = FindGameType("UnityStandardAssets.ImageEffects.ScreenOverlay");
-                _overlay = overlay == null ? null : gameObject.GetComponent(overlay) as Behaviour;
-                if (_overlay != null) EnsureOverlayIntensity(overlay);
-                Transform pivot = transform.parent;
-                if (pivot != null && pivot.parent != null)
-                    _gate = pivot.parent.Find("GatePosition");
-                _origin = transform.position;
-                Material material = new Material(shader);
-                try
-                {
-                    material.SetTexture("_NoiseTex", noise);
-                    // The game's mid-grey point is in [0, 1]. Only this material
-                    // opts into the storm branch, even if film grain is negative.
-                    material.SetColor("_MidGrey", new Color(-1f, 0f, 0f, 0f));
-                    _material = material;
-                }
-                finally
-                {
-                    if (_material == null) UnityEngine.Object.Destroy(material);
-                }
-            }
-
-            void Update()
-            {
-                _seconds += Time.deltaTime;
-            }
-
-            void OnRenderImage(RenderTexture source, RenderTexture destination)
-            {
-                float visibility = 1f;
-                if (_overlay != null && _overlay.enabled && s_OverlayIntensityField != null)
-                    visibility = Mathf.Clamp01(1f - (float)s_OverlayIntensityField.GetValue(_overlay));
-                if (_material == null || visibility <= 0.001f)
-                {
-                    Graphics.Blit(source, destination);
-                    return;
-                }
-
-                Vector3 position = transform.position;
-                Vector3 travel = position - _origin;
-                Vector3 view = transform.forward;
-                // The path is about 55 world units long. Let the posts resolve
-                // over the last stretch, including when the player stops.
-                float approach = _gate == null ? 0f :
-                    Mathf.Clamp01(1f - (position - _gate.position).magnitude / 32f);
-                _material.SetColor("_NoiseAmount", new Color(0f, visibility, _seconds, 0f));
-                _material.SetColor("_NoisePerChannel", new Color(
-                    view.x * 0.18f + travel.x * 0.003f,
-                    view.y * 0.12f + (travel.y + travel.z) * 0.003f, approach, 0f));
-                Graphics.Blit(source, destination, _material, 0);
-            }
-
-            void OnDestroy()
-            {
-                if (_material != null) UnityEngine.Object.Destroy(_material);
-            }
-        }
-
         static void SetFpFogBlizzardActive(FpFogEntry entry, bool active)
         {
             if (entry == null) return;
-            if (entry.Whiteout != null) entry.Whiteout.enabled = active;
             if (entry.BlizzardSnowGo != null && entry.BlizzardSnowGo.activeSelf != active)
                 entry.BlizzardSnowGo.SetActive(active);
             if (entry.BlizzardMistGo != null && entry.BlizzardMistGo.activeSelf != active)
@@ -5193,6 +5143,7 @@ namespace Signalis
                 map["RootMotion.FinalIK.AimIK"] = KindEnemyIk;
                 map["RootMotion.FinalIK.LimbIK"] = KindEnemyIk;
                 map["LightFlicker"] = KindLightFlicker;
+                map["SavePoint"] = KindSavePoint;
                 s_BehaviourKindByName = map;
             }
 
@@ -5234,11 +5185,74 @@ namespace Signalis
             }
         }
 
+        internal static void ClearEmptySolidColorTarget(Camera c)
+        {
+            if (c == null) return;
+            RenderTexture rt = c.targetTexture;
+            if (rt == null || c.clearFlags != CameraClearFlags.SolidColor) return;
+            RenderTexture prev = RenderTexture.active;
+            try
+            {
+                if (!rt.IsCreated()) rt.Create();
+                RenderTexture.active = rt;
+                Color bg = c.backgroundColor;
+                bg.a = 1f;
+                GL.Clear(true, true, bg);
+            }
+            catch { }
+            finally
+            {
+                RenderTexture.active = prev;
+            }
+        }
+
+        // Zero-Update helper attached to disabled solid-color empty cameras (e.g. SavePoint/Camera -> TinyPCScreen)
+        // so re-entering a save room after another PC overwrote TinyPCScreen restores the solid red TV screen once.
+        sealed class EmptySolidColorClearer : MonoBehaviour
+        {
+            public Camera SourceCamera;
+            void OnEnable()
+            {
+                if (SourceCamera != null)
+                    ClearEmptySolidColorTarget(SourceCamera);
+            }
+        }
+
+        internal static bool ShouldKeepVitaShadowCaster(
+            string name, int layer, Vector3 size, bool isSkinned, bool isStaticBatch)
+        {
+            if (isSkinned) return true;
+            // Always preserve Doors (24), Interactables (19), Player (17), and Enemies (18).
+            if (layer == 24 || layer == 19 || layer == 17 || layer == 18) return true;
+            if (!string.IsNullOrEmpty(name))
+            {
+                if (name.StartsWith("Chunk", StringComparison.OrdinalIgnoreCase) ||
+                    name.StartsWith("Combined Mesh", StringComparison.OrdinalIgnoreCase) ||
+                    name.IndexOf("TileChunk", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                    name.IndexOf("Floor", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                    name.IndexOf("Ceiling", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                    name.IndexOf("Carpet", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                    name.IndexOf("Decal", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                    name.IndexOf("Rug", StringComparison.OrdinalIgnoreCase) >= 0)
+                    return false;
+            }
+            // Giant statically-batched room shells are merged tile chunks, not individual occluders.
+            if (isStaticBatch && size.x > 14f && size.z > 14f) return false;
+            // Flat horizontal geometry (floors, ceilings, papers, cables, floor grates).
+            if (size.y < 0.45f) return false;
+            // Tiny decorative clutter props.
+            float horiz = size.x > size.z ? size.x : size.z;
+            if (size.y < 1.2f && horiz < 1.0f) return false;
+            // Keep major vertical/architectural occluders (pillars, walls, shutter grates, cabinets).
+            return true;
+        }
+
         internal static void OptimizeScenePostFx(string sceneName)
         {
             MonoBehaviour[] monoBehaviours = null;
             System.Collections.Generic.List<MonoBehaviour> ikSolvers = null;
             System.Collections.Generic.List<MonoBehaviour> flickerSources = null;
+            System.Collections.Generic.List<MonoBehaviour> savePoints = null;
             System.Collections.Generic.HashSet<GameObject> screenOverlayGos = null;
             System.Collections.Generic.HashSet<GameObject> fp3DCamGos = null;
             System.Collections.Generic.HashSet<GameObject> disabledFpFogGos = null;
@@ -5325,6 +5339,12 @@ namespace Signalis
                                     flickerSources = new System.Collections.Generic.List<MonoBehaviour>();
                                 flickerSources.Add(b);
                             }
+                            break;
+
+                        case KindSavePoint:
+                            if (savePoints == null)
+                                savePoints = new System.Collections.Generic.List<MonoBehaviour>();
+                            savePoints.Add(b);
                             break;
 
                         case KindNonCriticalLight:
@@ -5477,11 +5497,13 @@ namespace Signalis
             int camsTightened = 0;
             int camsDisabled = 0;
             int pointShadowsOff = 0;
+            int shadowCastersOff = 0;
             int rtsTrimmed = 0, enemyIkOff = 0, masksOff = 0;
             const int kRenderCamLayer = 6;
             const int kDiagCamLayer = 7;
             bool mergeVhsUi = ReadEnvInt("RADICAL_GAME_VITA_MERGE_VHS_UI", 1) != 0;
             Camera diagCam = null;
+            Camera sceneMainCam = null;
             RenderTexture[] allRts = null;
             try
             {
@@ -5495,6 +5517,15 @@ namespace Signalis
                         if (allRts[ri] != null && allRts[ri].name == "MainScreen")
                         {
                             mainScreenRt = allRts[ri];
+                            break;
+                        }
+                    }
+                    for (int mi = 0; mi < cams.Length; mi++)
+                    {
+                        Camera mc = cams[mi];
+                        if (mc != null && mc.name == "Main Camera" && mc.gameObject != null && mc.gameObject.scene.IsValid())
+                        {
+                            sceneMainCam = mc;
                             break;
                         }
                     }
@@ -5518,6 +5549,15 @@ namespace Signalis
                     bool hasOverlay = screenOverlayGos != null && screenOverlayGos.Contains(cGo);
                     if (ShouldDisableEmptyCamera(c.cullingMask, c.enabled, hasOverlay))
                     {
+                        if (c.targetTexture != null && c.clearFlags == CameraClearFlags.SolidColor)
+                        {
+                            // Preserve solid-color target fills (e.g. SavePoint/Camera red TinyPCScreen)
+                            // with a one-shot clear and zero ongoing per-frame camera cost.
+                            ClearEmptySolidColorTarget(c);
+                            EmptySolidColorClearer clearer = cGo.GetComponent<EmptySolidColorClearer>();
+                            if (clearer == null) clearer = cGo.AddComponent<EmptySolidColorClearer>();
+                            if (clearer != null) clearer.SourceCamera = c;
+                        }
                         c.enabled = false;
                         camsDisabled++;
                         continue;
@@ -5549,8 +5589,8 @@ namespace Signalis
                                 if (rootName == "END_Gate")
                                 {
                                     entry.OverrideAmbient = true;
-                                    entry.Whiteout = GateWhiteout.Attach(cGo);
-                                    entry.AmbientColor = new Color(0.76f, 0.82f, 0.88f, 1f);
+                                    // Authentic 3D hardware FOG_EXP2 + Snowground + particles (no opaque 2D cloud wash).
+                                    entry.AmbientColor = new Color(0.58f, 0.65f, 0.74f, 1f);
                                 }
                                 s_FpFogCams.Add(entry);
                                 fpFogCamsRegistered++;
@@ -5568,9 +5608,26 @@ namespace Signalis
                     {
                         if (mergeVhsUi)
                         {
-                            c.cullingMask |= (1 << 23);
+                            // Keep Layer 23 excluded from Main Camera; VHS UI renders Layer 23 with a
+                            // Depth-only clear so East/West door icons never clip into 3D walls.
+                            c.cullingMask &= ~(1 << 23);
                             camsTightened++;
                         }
+                    }
+                    else if (mergeVhsUi && cname == "VHS UI")
+                    {
+                        Camera pairMain = (cpar != null && cparName == "Main Camera")
+                            ? cpar.GetComponent<Camera>()
+                            : null;
+                        if (pairMain == null) pairMain = sceneMainCam;
+                        RenderTexture vhsTarget = (pairMain != null && pairMain.targetTexture != null)
+                            ? pairMain.targetTexture
+                            : mainScreenRt;
+                        if (vhsTarget != null) c.targetTexture = vhsTarget;
+                        c.cullingMask = 1 << 23;
+                        SetCameraClearFlagsDepth(c);
+                        c.depth = (pairMain != null ? pairMain.depth : 0f) + 0.01f;
+                        camsTightened++;
                     }
                     else if (cname == "Camera" && cparName == "RenderCam")
                     {
@@ -5644,7 +5701,6 @@ namespace Signalis
                         camsTightened++;
                     }
                     else if (isDiagOverlayCam ||
-                             (mergeVhsUi && cname == "VHS UI") ||
                              cname == "EKGCam" || cname == "DistortionCam" ||
                              (cname == "UICamera" && cparName == "Kolibri"))
                     {
@@ -5726,6 +5782,23 @@ namespace Signalis
                         if (!TryGetSceneGameObject(l, out lGo)) continue;
                         l.shadows = LightShadows.None;
                         pointShadowsOff++;
+                    }
+                }
+                // Force SavePoint TV Spotlight/PointLight per-pixel so the iconic red save-room glow
+                // is never demoted to vertex/SH lighting under Vita's pixelLightCount budget.
+                if (savePoints != null)
+                {
+                    for (int si = 0; si < savePoints.Count; si++)
+                    {
+                        MonoBehaviour sp = savePoints[si];
+                        if (sp == null) continue;
+                        Light[] spLights = sp.GetComponentsInChildren<Light>(true);
+                        if (spLights == null) continue;
+                        for (int li = 0; li < spLights.Length; li++)
+                        {
+                            Light sl = spLights[li];
+                            if (sl != null) sl.renderMode = LightRenderMode.ForcePixel;
+                        }
                     }
                 }
             }
@@ -5819,13 +5892,14 @@ namespace Signalis
             }
             catch (Exception e) { WarnScenePhase("render textures", e); }
 
+            Renderer[] allRenderers = null;
             try
             {
                 bool simple = s_ComplexEnemyFxField != null && !(bool)s_ComplexEnemyFxField.GetValue(null);
-                Renderer[] renderers = Resources.FindObjectsOfTypeAll<Renderer>();
-                for (int i = 0; i < renderers.Length; i++)
+                allRenderers = Resources.FindObjectsOfTypeAll<Renderer>();
+                for (int i = 0; i < allRenderers.Length; i++)
                 {
-                    Renderer renderer = renderers[i];
+                    Renderer renderer = allRenderers[i];
                     if (renderer == null) continue;
                     string name = renderer.name;
                     if (string.IsNullOrEmpty(name) || name.Length < 6) continue;
@@ -5842,22 +5916,71 @@ namespace Signalis
             }
             catch (Exception e) { WarnScenePhase("enemy masks", e); }
 
+            try
+            {
+                int casterMode = ReadEnvInt("RADICAL_GAME_VITA_SHADOW_CASTERS", 1);
+                if (casterMode != 0)
+                {
+                    Renderer[] renderers = allRenderers ?? Resources.FindObjectsOfTypeAll<Renderer>();
+                    for (int i = 0; i < renderers.Length; i++)
+                    {
+                        Renderer renderer = renderers[i];
+                        if (renderer == null || renderer is SkinnedMeshRenderer) continue;
+                        MeshRenderer mr = renderer as MeshRenderer;
+                        if (mr == null) continue;
+                        UnityEngine.Rendering.ShadowCastingMode castMode = mr.shadowCastingMode;
+                        if (castMode == UnityEngine.Rendering.ShadowCastingMode.Off) continue;
+                        if (castMode == UnityEngine.Rendering.ShadowCastingMode.ShadowsOnly)
+                        {
+                            // Never switch ShadowsOnly (3) -> Off (0), which would expose invisible
+                            // authored shadow-blocker geometry (e.g. PEN_Wreck light blocker cubes).
+                            if (casterMode == 2)
+                            {
+                                GameObject sGo;
+                                if (TryGetSceneGameObject(mr, out sGo) && mr.enabled)
+                                {
+                                    mr.enabled = false;
+                                    shadowCastersOff++;
+                                }
+                            }
+                            continue;
+                        }
+                        GameObject rGo;
+                        if (!TryGetSceneGameObject(mr, out rGo)) continue;
+                        if (casterMode == 2)
+                        {
+                            mr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+                            shadowCastersOff++;
+                            continue;
+                        }
+                        Bounds b = mr.bounds;
+                        Vector3 sz = b.max - b.min;
+                        if (!ShouldKeepVitaShadowCaster(mr.name, rGo.layer, sz, false, mr.isPartOfStaticBatch))
+                        {
+                            mr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+                            shadowCastersOff++;
+                        }
+                    }
+                }
+            }
+            catch (Exception e) { WarnScenePhase("shadow casters", e); }
+
             try { if (fpFogCamsRegistered > 0) SyncFpFog(); }
             catch (Exception e) { WarnScenePhase("fp fog", e); }
 
             if (disabledCount > 0 || nclCount > 0 || waterCount > 0 || overlayIdleCount > 0 ||
                 bakedDecalCount > 0 || tunedCount > 0 || depthCleared > 0 || camsTightened > 0 ||
-                camsDisabled > 0 || pointShadowsOff > 0 || rtsTrimmed > 0 || enemyIkOff > 0 ||
-                masksOff > 0 || flickerRegistered > 0 || fpFogCamsRegistered > 0)
+                camsDisabled > 0 || pointShadowsOff > 0 || shadowCastersOff > 0 || rtsTrimmed > 0 ||
+                enemyIkOff > 0 || masksOff > 0 || flickerRegistered > 0 || fpFogCamsRegistered > 0)
             {
                 Debug.Log("SIGNALIS_VITA [" + (sceneName ?? "") + "]: disabled " + disabledCount +
                           " heavy FX, " + overlayIdleCount + " idle ScreenOverlay(s), " +
                           bakedDecalCount + " baked EasyDecal(s), " + nclCount + " NonCriticalLight(s), " +
                           waterCount + " water, tuned " + tunedCount + " AI/RVO, cams tightened=" +
                           camsTightened + " disabled=" + camsDisabled + " depthCleared=" + depthCleared +
-                          " ptShadowsOff=" + pointShadowsOff + " enemyIkOff=" + enemyIkOff +
-                          " masksOff=" + masksOff + " rtsTrim=" + rtsTrimmed +
-                          " flickerLamps=" + flickerRegistered +
+                          " ptShadowsOff=" + pointShadowsOff + " shadowCastersOff=" + shadowCastersOff +
+                          " enemyIkOff=" + enemyIkOff + " masksOff=" + masksOff +
+                          " rtsTrim=" + rtsTrimmed + " flickerLamps=" + flickerRegistered +
                           " fpFogCams=" + fpFogCamsRegistered + " fpFogMats=" + fpFogMatsUpgraded);
             }
         }
