@@ -93,8 +93,10 @@ def ensure_fmod_events(engine, game, *, bundle_sha=None, launching=False):
     quick = digest.copy()
     quick.update(json.dumps(stats).encode())
     stamp = FMOD_EVENTS.with_suffix(".exporter.sha256")
-    previous = stamp.read_text(encoding="ascii").splitlines() if stamp.is_file() else []
-    cached = FMOD_EVENTS.is_file() and len(previous) == 2
+    previous = stamp.read_text(encoding="ascii", errors="replace").splitlines() if stamp.is_file() else []
+    # Direct exports can replace the small JSON without changing the inputs or stamp.
+    cached = (len(previous) == 3 and FMOD_EVENTS.is_file()
+              and previous[2] == hashlib.sha256(FMOD_EVENTS.read_bytes()).hexdigest())
     if launching and cached and previous[0] == quick.hexdigest():
         return FMOD_EVENTS
 
@@ -108,9 +110,11 @@ def ensure_fmod_events(engine, game, *, bundle_sha=None, launching=False):
                 digest.update(hashlib.file_digest(stream, "sha256").digest())
 
     fingerprints = [quick.hexdigest(), digest.hexdigest()]
-    if cached and previous == fingerprints:
+    if cached and previous[:2] == fingerprints:
         return FMOD_EVENTS
-    if not cached or previous[1] != fingerprints[1]:
+    if cached and previous[1] == fingerprints[1]:
+        output_sha = previous[2]
+    else:
         FMOD_EVENTS.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(dir=FMOD_EVENTS.parent) as tmp:
             output = Path(tmp) / FMOD_EVENTS.name
@@ -119,9 +123,10 @@ def ensure_fmod_events(engine, game, *, bundle_sha=None, launching=False):
                 env=dict(os.environ, RADICAL_ROOT=str(engine)),
                 check=True,
             )
+            output_sha = hashlib.sha256(output.read_bytes()).hexdigest()
             stamp.unlink(missing_ok=True)
             output.replace(FMOD_EVENTS)
-    stamp.write_text("\n".join(fingerprints), encoding="ascii")
+    stamp.write_text("\n".join([*fingerprints, output_sha]), encoding="ascii")
     return FMOD_EVENTS
 
 
