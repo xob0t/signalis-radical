@@ -652,8 +652,11 @@ namespace UnityEngine
         public CollisionModule collision { get { return new CollisionModule(this); } }
         public void Emit(int count) { emitCalls++; lastEmitCount = count; totalEmitted += count; }
     }
+    public static class GL { public static bool invertCulling; }
     public partial class Camera : Behaviour
     {
+        public Action renderOverride;
+        public void Render() { if (renderOverride != null) renderOverride(); }
         public bool orthographic;
         public float orthographicSize, aspect;
         public float depth { get; set; }
@@ -2989,6 +2992,50 @@ static class CompatSmokeDriver
         if (!cond) throw new Exception("ASSERT FAILED: " + msg);
     }
 
+    static void TestCodeRoomPan(IntPtr studio)
+    {
+        // Both synthetic events carry the same legacy spatial metadata. Only
+        // the stereo cutscene cue should survive a listener far from origin.
+        var previousPosition = FmodRuntime.ListenerPosition;
+        bool previousSet = FmodRuntime.ListenerSet;
+        const string guid = "{00000004-0000-0000-0000-000000000000}";
+        IntPtr desc, handle = IntPtr.Zero;
+        bool is3D;
+        var spatial = new FmodInstance();
+        try
+        {
+            FmodRuntime.ListenerSet = true;
+            FmodRuntime.ListenerPosition = new Vector3(3862f, 19f, 0f);
+            Assert(FmodUnityBridge.TryGetEventDescription(studio, guid, out desc) &&
+                   FmodNative.FMOD_Studio_EventDescription_Is3D(desc, out is3D) == 0 && !is3D,
+                   "legacy stereo cue resolves by GUID as 2D");
+            Assert(FmodUnityBridge.TryCreateInstance(studio, guid, out handle), "create Nachricht by GUID");
+            FmodUnityBridge.SetVolumeAndStart(handle, 0.625f);
+            FmodRuntime.LateTick();
+            var playing = FmodRuntime.Events[1].Playing;
+            Assert(playing.Count == 1 && playing[0].State == FmodInstance.PLAYING && !playing[0].PendingStart,
+                   "unpositioned stereo cue started");
+            var cue = playing[0];
+            spatial.Reset(FmodRuntime.Events[2]);
+            spatial.StartAt(0, 0);
+            Assert(cue.ChildAudibleGain == 0.625f && cue.ChildPan == 0f,
+                   "unpositioned Nachricht stereo cue stays centered and audible");
+            Assert(spatial.Event.Data.is3D && spatial.ChildAudibleGain == 0f,
+                   "unrelated out-of-range emitter still attenuates");
+        }
+        finally
+        {
+            if (handle != IntPtr.Zero)
+            {
+                FmodNative.FMOD_Studio_EventInstance_Stop(handle, 1);
+                FmodNative.FMOD_Studio_EventInstance_Release(handle);
+            }
+            spatial.Stop(true);
+            FmodRuntime.ListenerPosition = previousPosition;
+            FmodRuntime.ListenerSet = previousSet;
+        }
+    }
+
     static void TestIntroRelease()
     {
         var bus = new FmodBus { Data = new FmodBusData { path = "bus:/SFX/Cutscenes" } };
@@ -3124,7 +3171,9 @@ static class CompatSmokeDriver
             return "{\"banks\":[\"Master\"],\"buses\":[{\"path\":\"bus:/\",\"guid\":[1,0,0,0],\"parent\":-1,\"volume\":0,\"fader\":0,\"dynamics\":[],\"reverbs\":[],\"sends\":[],\"sidechainSender\":false}]," +
                    "\"vcas\":[],\"parameters\":[{\"name\":\"TestGlobal\",\"guid\":[2,0,0,0],\"minimum\":0,\"maximum\":10,\"defaultValue\":1,\"global\":true,\"discrete\":false,\"labeled\":false,\"distance\":false,\"labels\":[]}]," +
                    "\"snapshots\":[],\"instruments\":[],\"clips\":[]," +
-                   "\"events\":[{\"path\":\"event:/UI/Click\",\"guid\":[3,0,0,0],\"banks\":[0],\"bus\":0,\"volume\":0,\"pitch\":0,\"volumeRandom\":0,\"pitchRandom\":0,\"attack\":0,\"release\":0,\"is3D\":false,\"rolloff\":0,\"minDistance\":1,\"maxDistance\":20,\"maxInstances\":0,\"cooldown\":0,\"priority\":0,\"oneshot\":true,\"length\":100,\"snapshot\":-1,\"parameters\":[],\"placements\":[],\"markers\":[],\"transitions\":[],\"tempos\":[],\"automation\":[],\"dynamics\":[],\"sends\":[],\"trackDynamics\":[]}]}";
+                   "\"events\":[{\"path\":\"event:/UI/Click\",\"guid\":[3,0,0,0],\"banks\":[0],\"bus\":0,\"volume\":0,\"pitch\":0,\"volumeRandom\":0,\"pitchRandom\":0,\"attack\":0,\"release\":0,\"is3D\":false,\"rolloff\":0,\"minDistance\":1,\"maxDistance\":20,\"maxInstances\":0,\"cooldown\":0,\"priority\":0,\"oneshot\":true,\"length\":100,\"snapshot\":-1,\"parameters\":[],\"placements\":[],\"markers\":[],\"transitions\":[],\"tempos\":[],\"automation\":[],\"dynamics\":[],\"sends\":[],\"trackDynamics\":[]}," +
+                   "{\"path\":\"event:/Cutscenes/PEN/PEN_Nachricht_Oddity\",\"guid\":[4,0,0,0],\"banks\":[0],\"bus\":0,\"is3D\":true,\"minDistance\":1,\"maxDistance\":20,\"length\":90000,\"snapshot\":-1}," +
+                   "{\"path\":\"event:/Cutscenes/PEN/PEN_Nachricht_Oddity_Spatial\",\"guid\":[5,0,0,0],\"banks\":[0],\"bus\":0,\"is3D\":true,\"minDistance\":1,\"maxDistance\":20,\"length\":90000,\"snapshot\":-1}]}";
         };
 
         IntPtr studio, core;
@@ -3132,6 +3181,7 @@ static class CompatSmokeDriver
         Assert(rc == 0, "InitializeStudioSystem OK");
         Assert(studio != IntPtr.Zero && core != IntPtr.Zero, "valid handles");
         Assert(capturedKey == "SYNTHETIC-TEST-KEY", "encryption key forwarded");
+        TestCodeRoomPan(studio);
         TestBusUpdates();
         TestIntroRelease();
 

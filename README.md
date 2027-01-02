@@ -121,6 +121,22 @@ The optional `school_visibility` route enters the first-person `RES_School` sequ
 
 The optional `sidestep_foot_lift` route picks up and equips the flare gun in `EXC_Mines` (`Office (Save Room)`), holds aim (Vita `Rear L` and PC left trigger), and sidesteps west and east to verify `ikSidestepFootPlacer::LateUpdate()` lifts and grounds both feet in bounded sine arcs while Elster moves horizontally.
 
+### Checking the code room cutscene audio
+
+Run `python -I tools/check_oddity.py --prepare work/oddity.txt` to create a gamepad script and print the arguments for Radical's sandboxed Vita game runner. Use the default controller layout and hold the device lock while running it. Afterward, run `python -I tools/check_oddity.py --check <run-directory>` with the directory containing `radical.log` and `frames.tsv`. Pass `--events <events.json>` if the matching FMOD export is outside `work/fmod`.
+
+The check confirms the book pickup and fresh clip starts across the first 90 seconds of the cutscene. Listen on the console to check the mix and the transition into the next room.
+
+### Checking the bathroom mirrors
+
+Use NumPy, Pillow and a disposable Vita sandbox with default controls and fitting. With the device lock held, run
+
+```sh
+python -I tools/playtest_suite.py --target vita --routes overlook_mirror --host <console> --vita-run-py ../radical/tools/vita-console/run.py --vpk <installed-vpk> --out work/mirror-check
+```
+
+The route steps left and right in front of the Overlook bathroom sinks. It measures movement and the reflected red chest panel in three 960×544 backbuffer captures. The unlit panes provide a control for flicker and dust.
+
 ### Checking the Mess Hall tape pickup
 
 Use a disposable Vita test sandbox with layout 0 (Default) and no `controls.xml`. Run this command under [Radical's device lock](https://github.com/xob0t/radical/blob/main/docs/vita-console.md) with NumPy and Pillow installed. Replace the placeholders with the locked console and the local VPK matching its installed build.

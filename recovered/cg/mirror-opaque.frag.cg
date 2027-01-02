@@ -1,0 +1,42 @@
+// Custom/Mirror ForwardBase. The material defaults to a black reflection and white detail.
+uniform sampler2D _DetailTex;
+uniform sampler2D _MainTex;
+uniform float4 _Color;
+uniform float4 _ReflectionColor;
+uniform float4 _LightColor0;
+uniform float4 _SpecColor;
+uniform float _SpecularIntensity;
+uniform float _SpecularArea;
+uniform float3 _WorldSpaceCameraPos;
+uniform float4 _WorldSpaceLightPos0;
+#ifdef HAS_unity_FogColor
+uniform float4 unity_FogColor;
+#endif
+
+half4 main(float2 detailUV : TEXCOORD0,
+#ifndef MIRROR_RECURSION
+           float3 reflectionUV : TEXCOORD1,
+#endif
+           float3 world : TEXCOORD2, float3 n : TEXCOORD3, half4 ambientFog : TEXCOORD4) : COLOR {
+    half3 detail = (half3)tex2D(_DetailTex, detailUV).rgb * (half3)_Color.rgb;
+#ifdef MIRROR_RECURSION
+    half3 reflection = (half3)tex2D(_MainTex, detailUV).rgb;
+#else
+    half3 reflection = (half3)tex2Dproj(_MainTex, reflectionUV).rgb;
+#endif
+    reflection *= (half3)_ReflectionColor.rgb;
+
+    // Keep the half-vector and narrow highlight in float to avoid visible stepping.
+    float3 eye = _WorldSpaceCameraPos - world;
+    float3 light = _WorldSpaceLightPos0.xyz;
+    float3 h = light + eye * rsqrt(max(dot(eye, eye), 1e-12));
+    h *= rsqrt(max(dot(h, h), 1e-12));
+    half diffuse = (half)saturate(dot(n, light));
+    half specular = (half)(_SpecularIntensity * pow(saturate(dot(n, h)), 128.0 * (1.0 - _SpecularArea)));
+    half3 direct = (detail * diffuse + (half3)_SpecColor.rgb * specular) * (half3)_LightColor0.rgb;
+    half3 color = reflection + detail * ambientFog.rgb + direct;
+#ifdef HAS_unity_FogColor
+    color = lerp((half3)unity_FogColor.rgb, color, ambientFog.a);
+#endif
+    return half4(color, half(1.0));
+}

@@ -40,6 +40,24 @@ namespace Radical.Fmod
             Signalis.VitaRuntime.EnsureInitialized();
         }
 
+        internal static void ConfigureEvents(FmodEvent[] events, int streamBudget)
+        {
+            // Older exports treated every master DSP_PAN as a 3D spatializer.
+            // This stereo panner has zero 3D blend. The code room starts the
+            // cue without a position, far beyond its nominal 20-unit radius.
+            if (events != null)
+            {
+                foreach (FmodEvent ev in events)
+                {
+                    if (ev == null || ev.Data == null || !ev.Data.is3D ||
+                        ev.Data.path != "event:/Cutscenes/PEN/PEN_Nachricht_Oddity") continue;
+                    ev.Data.is3D = false;
+                    break;
+                }
+            }
+            PreserveIntroRelease(events, streamBudget);
+        }
+
         static FmodEvent introDrone;
 
         // With six streams, nearly silent radio loops can evict both layers

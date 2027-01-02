@@ -1363,6 +1363,64 @@ def _tape_controls_xml(layout: int) -> bytes:
     return "\n".join([*lines, "</Map>", "</VitaControls>", ""]).encode("ascii")
 
 
+MIRROR_FRAMES = (300, 480, 660)
+
+
+def _build_overlook_mirror_script() -> str:
+    sb = ScriptBuilder("Overlook bathroom: face the sinks, step left and turn back right")
+    sb.hold_axis(330, 350, AXIS_LS_X, -1.0)
+    sb.hold_axis(510, 530, AXIS_LS_X, 1.0)
+    return sb.end(720).render()
+
+
+def _verify_overlook_mirror(
+    run_dir: pathlib.Path, log_text: str, state: StateTsvData, exit_code: int, check_cg: bool = True
+) -> OracleResult:
+    result = OracleResult(route="overlook_mirror", passed=False)
+    result.failures.extend(scan_log_for_fatals(log_text, check_cg=check_cg))
+    if exit_code or "RESULT exit 0" not in log_text:
+        result.failures.append("missing clean run exit")
+    if "activated room 'OverlookBathroom' (RoomComp=True)" not in log_text:
+        result.failures.append("missing bathroom activation")
+    if np is None or Image is None:
+        result.failures.append("overlook_mirror requires NumPy and Pillow")
+        return result
+    shots = []
+    for frame in MIRROR_FRAMES:
+        path = find_shot(run_dir, frame)
+        image = _load_rgb_array(path) if path else None
+        if image is None or image.shape != (544, 960, 3):
+            result.failures.append(f"f{frame}: expected a 960x544 Vita backbuffer")
+            return result
+        shots.append(image)
+    # Sample above the character's head, inside the two illuminated mirror panes.
+    # The two unlit panes measure unrelated flicker and dust in the same room.
+    images = np.stack(shots)
+    lit = np.concatenate((images[:, 105:139, 369:420], images[:, 105:139, 438:488]), axis=2)
+    dark = np.concatenate((images[:, 105:139, 238:289], images[:, 105:139, 303:354]), axis=2)
+    actor = images[:, 180:236, 370:491]
+    red = [int(((im[:, :, 0] > 32) & (im[:, :, 0] - im[:, :, 1:].max(axis=2) > 10)).sum()) for im in lit]
+    result.notes.append(f"red chest pixels in reflected area {red}")
+    if max(red) < 16 or max(red) - min(red) < 10:
+        result.failures.append("expected the reflected red chest panel to change as the player turns")
+
+    def changed(region, i, j):
+        diff = region[j] - region[i]
+        diff -= np.median(diff, axis=(0, 1))
+        return int((np.abs(diff).max(axis=2) > 12).sum())
+
+    # The return reaches the same sink with a different facing. Check it
+    # directly so a static texture that blanks during the turn cannot pass.
+    for i, j in ((0, 1), (1, 2), (0, 2)):
+        body, pane, control = (changed(region, i, j) for region in (actor, lit, dark))
+        label = f"f{MIRROR_FRAMES[i]}-{MIRROR_FRAMES[j]}"
+        result.notes.append(f"{label} changed pixels in player={body}, mirror={pane}, control={control}")
+        if (j == i + 1 and body < 200) or pane < max(32, 4 * control) or pane > lit.shape[1] * lit.shape[2] // 2:
+            result.failures.append(f"{label}: missing player or localized mirror motion")
+    result.passed = not result.failures
+    return result
+
+
 def _build_tape_pickup_script(vertical: int = AXIS_LS_Y) -> str:
     sb = ScriptBuilder("Mess Hall: approach the terminal and pick up Adhesive Tape")
     sb.axis(40, vertical, -1.0)
@@ -1899,6 +1957,22 @@ ROUTES: Dict[str, RouteSpec] = {
         build_script=_build_sidestep_foot_lift_script,
         verify=_verify_sidestep_foot_lift,
         opt_in=True,
+    ),
+    "overlook_mirror": RouteSpec(
+        name="overlook_mirror",
+        description="Overlook bathroom, check that the character's reflection moves in the lit mirrors",
+        frames=720,
+        bench_scene="LOV_Reeducation",
+        bench_room="OverlookBathroom",
+        bench_menu=None,
+        shots=MIRROR_FRAMES,
+        detail_frames=MIRROR_FRAMES,
+        extra_env={"RADICAL_GAME_BENCH_POS": "-1271.75,-635.4,0",
+                   "RADICAL_FIXED_DT": "60", "RADICAL_FIXED_DT_AFTER_UPDATE": "1"},
+        build_script=_build_overlook_mirror_script,
+        verify=_verify_overlook_mirror,
+        opt_in=True,
+        vita_only=True,
     ),
     "tape_pickup": RouteSpec(
         name="tape_pickup",

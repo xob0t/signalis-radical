@@ -493,6 +493,44 @@ class PackTests(unittest.TestCase):
         self.assertEqual(widths, {b"_ZBufferParams": 4, b"_FogStart": 1,
                                   b"_FogEnd": 1, b"_FogIntensity": 1})
 
+    def test_opaque_mirror_projection(self):
+        cg = ROOT / "recovered/cg"
+        rows = [row[1:] for line in (cg / "cg-programs.txt").read_text().splitlines()
+                if (row := line.split("\t"))[0] == "program" and row[1].startswith("Custom/Mirror")]
+        self.assertCountEqual(rows, [
+            ["Custom/Mirror", "0", "-", "mirror-opaque.vert.cg", "mirror-opaque.frag.cg"],
+            ["Custom/Mirror Transparent Test", "0", "-", "forward-lit.vert.cg", "mirror-surface.frag.cg"],
+            *[[name, "1", "-", "forward-add.vert.cg", "forward-add.frag.cg"]
+              for name in ("Custom/Mirror", "Custom/Mirror Transparent Test")],
+        ])
+        vertex = cg / "mirror-opaque.vert.cg"
+        fragment = cg / "mirror-opaque.frag.cg"
+        self.assertIn("float2(1.0, _ProjectionParams.x)", vertex.read_text())
+        self.assertIn("tex2Dproj(_MainTex, reflectionUV)", fragment.read_text())
+        self.assertIn("tex2D(_DetailTex, detailUV)", fragment.read_text())
+
+        compiler = os.environ.get("RADICAL_PSP2CGC") or shutil.which("psp2cgc")
+        if not compiler:
+            return
+        work = ROOT / "work"
+        work.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=work) as tmp:
+            out = Path(tmp) / "mirror.gxp"
+            for recursive in (False, True):
+                flags = ["-DMIRROR_RECURSION"] if recursive else ["-DHAS__ProjectionParams"]
+                subprocess.run([compiler, "-W1", "-profile", "sce_vp_psp2", "-DHAS_unity_WorldToObject",
+                                *flags, "-o", str(out), str(vertex)], check=True)
+                uniforms = {name for name, kind, *_ in self.gxp_parameters(out.read_bytes()) if kind == 1}
+                self.assertIn(b"_DetailTex_ST", uniforms)
+                self.assertEqual(b"_ProjectionParams" in uniforms, not recursive)
+                subprocess.run([compiler, "-W1", "-profile", "sce_fp_psp2",
+                                *flags, "-o", str(out), str(fragment)], check=True)
+                params = list(self.gxp_parameters(out.read_bytes()))
+                samplers = {name: slot for name, kind, *_, slot in params if kind & 15 == 2}
+                self.assertEqual(samplers, {b"_DetailTex": 0, b"_MainTex": 1})
+                uniforms = {name for name, kind, *_ in params if kind == 1}
+                self.assertTrue({b"_Color", b"_ReflectionColor"} <= uniforms)
+
     def test_sprite_dissolve_pass(self):
         cg = ROOT / "recovered/cg"
         shader = "Sprites/Sprite Color FX/Sprite Color Dissolve Normal"

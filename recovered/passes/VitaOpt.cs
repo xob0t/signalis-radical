@@ -87,10 +87,7 @@ static class VitaOpt
             n += FinishSetupOnVita(module, "EnemyProceduralWalk", changed, log, errors);
             n += OptimizeInventorySlides(module, changed, log, errors);
             n += GuardVoidOnVita(module, "DamageCameraInventory", "Update", 0, changed, log, errors);
-            n += GuardVoidOnVita(module, "MirrorCameraScript", "Start", 0, changed, log, errors);
-            n += GuardVoidOnVita(module, "MirrorCameraScript", "LateUpdate", 0, changed, log, errors);
-            n += GuardVoidOnVita(module, "MirrorCameraScript", "RenderMirror", 0, changed, log, errors);
-            n += GuardVoidOnVita(module, "MirrorReflectionScript", "OnWillRenderObject", 0, changed, log, errors);
+            n += ScopeVitaMirrors(module, changed, log, errors);
             n += GuardVoidOnVita(module, "postVHSPro", "CreateTextures", 1, changed, log, errors);
             n += GuardOnRenderImagePassthroughOnVita(module, "postVHSPro", changed, log, errors);
             n += GuardOnRenderImagePassthroughOnVita(module, "GlitchEffect", changed, log, errors);
@@ -202,6 +199,158 @@ static class VitaOpt
             }
         }
         return null;
+    }
+
+    static MethodReference VitaRuntimeCall(ModuleDefinition module, string name, TypeReference result,
+        params TypeReference[] arguments)
+    {
+        var call = new MethodReference(name, result, MakeVitaRuntimeRef(module)) { HasThis = false };
+        foreach (var argument in arguments) call.Parameters.Add(new ParameterDefinition(argument));
+        return call;
+    }
+
+    // Preserve the game's visible-surface callback, reflected view, clip plane, layer mask
+    // and recursion guard. A single camera serves every pane of a multi-sink mirror.
+    static int ScopeVitaMirrors(
+        ModuleDefinition module, ISet<MethodDefinition> changed, List<string> log, List<string> errors)
+    {
+        TypeDefinition camera = module.GetType("MirrorCameraScript");
+        TypeDefinition manager = module.GetType("FogMirrorManager");
+        if (camera == null || manager == null)
+        {
+            errors.Add(Tag + ": missing mirror controller or manager");
+            return 0;
+        }
+        var start = camera.Methods.First(m => m.Name == "Start");
+        var create = camera.Methods.First(m => m.Name == "CreateRenderTexture");
+        var render = camera.Methods.First(m => m.Name == "RenderMirror");
+        var disable = camera.Methods.First(m => m.Name == "OnDisable");
+        var toggle = manager.Methods.First(m => m.Name == "setMirrors");
+        var surface = camera.Fields.First(f => f.Name == "MirrorObject");
+        var auxiliary = camera.Fields.First(f => f.Name == "cameraObject");
+        var material = camera.Fields.First(f => f.Name == "mirrorMaterial");
+        var renderer = camera.Fields.First(f => f.Name == "mirrorRenderer");
+        var texture = camera.Fields.First(f => f.Name == "reflectionTexture");
+        var setter = toggle.Body.Instructions.FirstOrDefault(i => i.OpCode == OpCodes.Callvirt &&
+            ((MethodReference)i.Operand).FullName == "System.Void UnityEngine.Behaviour::set_enabled(System.Boolean)");
+        var width = create.Body.Instructions.FirstOrDefault(i => i.OpCode == OpCodes.Ldc_I4 && (int)i.Operand == 640);
+        var current = render.Body.Instructions.FirstOrDefault(i => i.OpCode == OpCodes.Call &&
+            ((MethodReference)i.Operand).FullName == "UnityEngine.Camera UnityEngine.Camera::get_current()");
+        var recursion = render.Body.Instructions.FirstOrDefault(i => i.OpCode == OpCodes.Ldfld &&
+            ((FieldReference)i.Operand).FullName == "System.Boolean MirrorScript::MirrorRecursion");
+        var draws = render.Body.Instructions.Where(i => i.OpCode == OpCodes.Callvirt &&
+            ((MethodReference)i.Operand).FullName == "System.Void UnityEngine.Camera::Render()").ToArray();
+        var lights = render.Body.Instructions.FirstOrDefault(i => i.OpCode == OpCodes.Ldfld &&
+            ((FieldReference)i.Operand).FullName == "System.Int32 MirrorScript::MaximumPerPixelLights");
+        var enter = render.Body.Instructions.FirstOrDefault(i => i.OpCode == OpCodes.Stsfld &&
+            ((FieldReference)i.Operand).FullName == "System.Boolean MirrorCameraScript::renderingMirror");
+        var cleanup = render.Body.ExceptionHandlers.FirstOrDefault(h => h.HandlerType == ExceptionHandlerType.Finally);
+        if (setter == null || setter.Previous.OpCode != OpCodes.Ldsfld ||
+            ((FieldReference)setter.Previous.Operand).Name != "mirrorsEnabled" ||
+            width == null || width.Next.OpCode != OpCodes.Ldc_I4 || (int)width.Next.Operand != 360 ||
+            current == null || recursion == null || draws.Length != 2 || lights == null || enter == null ||
+            enter.Previous.OpCode != OpCodes.Ldc_I4_1 || cleanup == null || cleanup.TryEnd != cleanup.HandlerStart)
+        {
+            errors.Add(Tag + ": unexpected mirror switch, texture size or render path");
+            return 0;
+        }
+        foreach (var method in new[] { start, toggle, create, render, disable })
+        {
+            Repairs.Cleanup.LongBranches(method.Body);
+            changed.Add(method);
+        }
+
+        // Replace just the boolean argument of each controller's enabled setter.
+        var enabled = VitaRuntimeCall(module, "MirrorEnabled", module.TypeSystem.Boolean,
+            surface.FieldType, module.TypeSystem.Boolean);
+        ILProcessor il = toggle.Body.GetILProcessor();
+        var flag = setter.Previous;
+        il.InsertBefore(flag, il.Create(OpCodes.Dup));
+        il.InsertBefore(flag, il.Create(OpCodes.Ldfld, surface));
+        il.InsertBefore(setter, il.Create(OpCodes.Call, enabled));
+
+        // Some controllers are absent from the manager's serialized list. Filter those
+        // before Start clones a material, and prevent LateUpdate recreating the target.
+        il = start.Body.GetILProcessor();
+        var first = start.Body.Instructions[0];
+        il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
+        il.InsertBefore(first, il.Create(OpCodes.Ldfld, surface));
+        il.InsertBefore(first, il.Create(OpCodes.Ldc_I4_1));
+        il.InsertBefore(first, il.Create(OpCodes.Call, enabled));
+        il.InsertBefore(first, il.Create(OpCodes.Brtrue, first));
+        il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
+        il.InsertBefore(first, il.Create(OpCodes.Ldc_I4_0));
+        il.InsertBefore(first, il.Create(OpCodes.Callvirt, (MethodReference)setter.Operand));
+        il.InsertBefore(first, il.Create(OpCodes.Ret));
+
+        var dimension = VitaRuntimeCall(module, "MirrorDimension", module.TypeSystem.Int32, module.TypeSystem.Int32);
+        il = create.Body.GetILProcessor();
+        il.InsertAfter(width.Next, il.Create(OpCodes.Call, dimension));
+        il.InsertAfter(width, il.Create(OpCodes.Call, dimension));
+
+        il = render.Body.GetILProcessor();
+        var resume = current.Next;
+        il.InsertBefore(resume, il.Create(OpCodes.Dup));
+        il.InsertBefore(resume, il.Create(OpCodes.Ldarg_0));
+        il.InsertBefore(resume, il.Create(OpCodes.Ldfld, auxiliary));
+        il.InsertBefore(resume, il.Create(OpCodes.Ldarg_0));
+        il.InsertBefore(resume, il.Create(OpCodes.Ldfld, texture));
+        il.InsertBefore(resume, il.Create(OpCodes.Call, VitaRuntimeCall(module, "CanRenderMirror",
+            module.TypeSystem.Boolean, auxiliary.FieldType, auxiliary.FieldType, texture.FieldType)));
+        il.InsertBefore(resume, il.Create(OpCodes.Brtrue, resume));
+        il.InsertBefore(resume, il.Create(OpCodes.Pop));
+        il.InsertBefore(resume, il.Create(OpCodes.Ret));
+        il.InsertAfter(recursion, il.Create(OpCodes.Call, VitaRuntimeCall(module, "MirrorRecursion",
+            module.TypeSystem.Boolean, module.TypeSystem.Boolean)));
+        var drawMirror = VitaRuntimeCall(module, "DrawMirror", module.TypeSystem.Void,
+            auxiliary.FieldType, renderer.FieldType);
+        foreach (var draw in draws)
+        {
+            il.InsertBefore(draw, il.Create(OpCodes.Ldarg_0));
+            il.InsertBefore(draw, il.Create(OpCodes.Ldfld, renderer));
+            draw.OpCode = OpCodes.Call;
+            draw.Operand = drawMirror;
+        }
+
+        il.InsertAfter(lights, il.Create(OpCodes.Call, VitaRuntimeCall(module, "MirrorLightLimit",
+            module.TypeSystem.Int32, module.TypeSystem.Int32)));
+
+        // The stock finally resets recursion and light count. Extend it to restore the
+        // original plane position and winding even if the nested render throws.
+        var vector = render.Body.Variables.First(v => v.VariableType.FullName == "UnityEngine.Vector3").VariableType;
+        var position = new VariableDefinition(vector);
+        var inverted = new VariableDefinition(module.TypeSystem.Boolean);
+        render.Body.Variables.Add(position);
+        render.Body.Variables.Add(inverted);
+        var begin = enter.Previous;
+        il.InsertBefore(begin, il.Create(OpCodes.Ldarg_0));
+        il.InsertBefore(begin, il.Create(OpCodes.Ldfld, auxiliary));
+        il.InsertBefore(begin, il.Create(OpCodes.Ldloca, position));
+        il.InsertBefore(begin, il.Create(OpCodes.Ldloca, inverted));
+        il.InsertBefore(begin, il.Create(OpCodes.Call, VitaRuntimeCall(module, "CaptureMirrorState",
+            module.TypeSystem.Void, auxiliary.FieldType, new ByReferenceType(vector),
+            new ByReferenceType(module.TypeSystem.Boolean))));
+        var handler = cleanup.HandlerStart;
+        cleanup.HandlerStart = il.Create(OpCodes.Ldarg_0);
+        il.InsertBefore(handler, cleanup.HandlerStart);
+        il.InsertBefore(handler, il.Create(OpCodes.Ldfld, auxiliary));
+        il.InsertBefore(handler, il.Create(OpCodes.Ldloc, position));
+        il.InsertBefore(handler, il.Create(OpCodes.Ldloc, inverted));
+        il.InsertBefore(handler, il.Create(OpCodes.Call, VitaRuntimeCall(module, "RestoreMirrorState",
+            module.TypeSystem.Void, auxiliary.FieldType, vector, module.TypeSystem.Boolean)));
+        cleanup.TryEnd = cleanup.HandlerStart;
+
+        il = disable.Body.GetILProcessor();
+        first = disable.Body.Instructions[0];
+        foreach (var field in new[] { auxiliary, material, texture })
+        {
+            il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
+            il.InsertBefore(first, il.Create(OpCodes.Ldfld, field));
+        }
+        il.InsertBefore(first, il.Create(OpCodes.Call, VitaRuntimeCall(module, "UnbindMirror",
+            module.TypeSystem.Void, auxiliary.FieldType, material.FieldType, texture.FieldType)));
+        log.Add(Tag + " scoped planar reflections to opaque Vita mirrors at 320x180");
+        return 5;
     }
 
     static int HookVitaControlsAndRebind(

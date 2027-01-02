@@ -1,0 +1,94 @@
+// Opaque mirrors are rigid meshes. Match ForwardAdd's transform order for depth equality.
+uniform float4 unity_ObjectToWorld[4];
+#ifdef HAS_unity_WorldToObject
+uniform float4 unity_WorldToObject[4];
+#endif
+uniform float4 unity_MatrixVP[4];
+uniform float4 _DetailTex_ST;
+#ifndef MIRROR_RECURSION
+uniform float4 _ProjectionParams;
+#endif
+// Shadow variants expose some probe and fog uniforms only in the fragment layout.
+// Radical binds these across stages by name.
+#if defined(FOG_LINEAR) || defined(FOG_EXP) || defined(FOG_EXP2)
+uniform float4 unity_FogParams;
+#endif
+#ifdef LIGHTPROBE_SH
+uniform float4 unity_SHAr, unity_SHAg, unity_SHAb;
+uniform float4 unity_SHBr, unity_SHBg, unity_SHBb, unity_SHC;
+#endif
+#if defined(VERTEXLIGHT_ON) && defined(HAS_unity_4LightPosX0)
+uniform float4 unity_4LightPosX0, unity_4LightPosY0, unity_4LightPosZ0, unity_4LightAtten0;
+uniform float4 unity_LightColor[4];
+#endif
+
+void main(float3 position : POSITION, float3 normal : NORMAL, float2 uv : TEXCOORD0,
+          float4 inst_x : TEXCOORD4, float4 inst_y : TEXCOORD5, float4 inst_z : TEXCOORD6,
+          out float4 o_position : POSITION, out float2 detailUV : TEXCOORD0,
+#ifndef MIRROR_RECURSION
+          out float3 reflectionUV : TEXCOORD1,
+#endif
+          out float3 world : TEXCOORD2,
+          out float3 n : TEXCOORD3, out float4 ambientFog : TEXCOORD4) {
+    float4 w;
+    if (dot(inst_x.xyz, inst_x.xyz) > 0.0) {
+        w = float4(inst_x.w, inst_y.w, inst_z.w, 1.0);
+        w = float4(inst_x.z, inst_y.z, inst_z.z, 0.0) * position.z + w;
+        w = float4(inst_x.y, inst_y.y, inst_z.y, 0.0) * position.y + w;
+        w = float4(inst_x.x, inst_y.x, inst_z.x, 0.0) * position.x + w;
+        n = float3(dot(cross(inst_y.xyz, inst_z.xyz), normal),
+                   dot(cross(inst_z.xyz, inst_x.xyz), normal),
+                   dot(cross(inst_x.xyz, inst_y.xyz), normal));
+    } else {
+        w = unity_ObjectToWorld[3];
+        w = unity_ObjectToWorld[2] * position.z + w;
+        w = unity_ObjectToWorld[1] * position.y + w;
+        w = unity_ObjectToWorld[0] * position.x + w;
+#ifdef HAS_unity_WorldToObject
+        n = float3(dot(normal, unity_WorldToObject[0].xyz),
+                   dot(normal, unity_WorldToObject[1].xyz),
+                   dot(normal, unity_WorldToObject[2].xyz));
+#else
+        n = normal;
+#endif
+    }
+    n *= rsqrt(max(dot(n, n), 1e-12));
+    world = w.xyz;
+    float4 c = unity_MatrixVP[0] * w.x + unity_MatrixVP[1] * w.y +
+               unity_MatrixVP[2] * w.z + unity_MatrixVP[3] * w.w;
+    o_position = c;
+    detailUV = uv * _DetailTex_ST.xy + _DetailTex_ST.zw;
+#ifndef MIRROR_RECURSION
+    // Undo the current camera's render-target Y flip. Divide after interpolation.
+    reflectionUV = float3((c.xy * float2(1.0, _ProjectionParams.x) + c.w) * 0.5, c.w);
+#endif
+
+    float3 ambient = float3(0.0, 0.0, 0.0);
+#ifdef LIGHTPROBE_SH
+    float4 a = float4(n, 1.0);
+    float4 b = n.xyzz * n.yzzx;
+    float3 sh = float3(dot(a, unity_SHAr), dot(a, unity_SHAg), dot(a, unity_SHAb)) +
+                float3(dot(b, unity_SHBr), dot(b, unity_SHBg), dot(b, unity_SHBb)) +
+                unity_SHC.rgb * (n.x * n.x - n.y * n.y);
+    ambient = max(1.055 * pow(max(sh, 0.0), 1.0 / 2.4) - 0.055, 0.0);
+#endif
+#if defined(VERTEXLIGHT_ON) && defined(HAS_unity_4LightPosX0)
+    float4 x = unity_4LightPosX0 - w.x;
+    float4 y = unity_4LightPosY0 - w.y;
+    float4 z = unity_4LightPosZ0 - w.z;
+    float4 d2 = max(x*x + y*y + z*z, 1e-6);
+    float4 diffuse = max(x*n.x + y*n.y + z*n.z, 0.0) * rsqrt(d2) / (1.0 + d2 * unity_4LightAtten0);
+    ambient += unity_LightColor[0].rgb * diffuse.x + unity_LightColor[1].rgb * diffuse.y +
+               unity_LightColor[2].rgb * diffuse.z + unity_LightColor[3].rgb * diffuse.w;
+#endif
+    float fog = 1.0;
+#if defined(FOG_LINEAR)
+    fog = saturate(c.w * unity_FogParams.z + unity_FogParams.w);
+#elif defined(FOG_EXP)
+    fog = saturate(exp2(-c.w * unity_FogParams.y));
+#elif defined(FOG_EXP2)
+    float distance = c.w * unity_FogParams.x;
+    fog = exp2(-distance * distance);
+#endif
+    ambientFog = float4(ambient, fog);
+}
