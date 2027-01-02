@@ -3609,13 +3609,28 @@ class FmodCacheTests(unittest.TestCase):
 
     def test_legacy_stamp_and_metadata_only_changes(self):
         events = self.ensure()
-        events.with_suffix(".exporter.sha256").write_text("old-stamp")
+        stamp = events.with_suffix(".exporter.sha256")
+        # The old two-line stamp attested only to inputs.
+        stamp.write_text("\n".join(stamp.read_text().splitlines()[:2]))
+        events.write_bytes(b"X")
         self.ensure(launching=True)
+        self.assertEqual(events.read_bytes(), b"A")
         os.utime(self.bank, (1_700_000_000, 1_700_000_000))
         self.ensure(launching=True)
         with mock.patch.object(hashlib, "file_digest", side_effect=AssertionError):
             self.ensure(launching=True)
         self.assertEqual(self.export.call_count, 2)
+
+    def test_replaced_output_invalidates_launch_and_stage_even_with_same_stat(self):
+        events = self.ensure()
+        for options in ({"launching": True}, {"bundle_sha": hashlib.sha256(self.bundle.read_bytes()).hexdigest()}):
+            with self.subTest(options=options):
+                stat = events.stat()
+                events.write_bytes(b"X")
+                os.utime(events, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+                self.assertEqual(self.ensure(**options).read_bytes(), b"A")
+                self.ensure(**options)
+        self.assertEqual(self.export.call_count, 3)
 
     def test_bank_inventory_content_and_install_identity(self):
         self.assertEqual(self.ensure().read_bytes(), b"A")
