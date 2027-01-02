@@ -6,10 +6,15 @@ uniform float feedbackAmount;
 #else
 #define feedbackAmount 0.0
 #endif
+#ifdef HAS_feedbackColor
+uniform float4 feedbackColor;
+#else
+#define feedbackColor float4(1.0, 1.0, 1.0, 1.0)
+#endif
 
 half4 main(float2 uv : TEXCOORD0) : COLOR {
     half4 cur = (half4)tex2D(_MainTex, uv);
     half4 fb = (half4)tex2D(_FeedbackTex, uv);
     half amt = saturate((half)feedbackAmount) * half(0.35);
-    return half4(lerp(cur.rgb, fb.rgb, amt), cur.a);
+    return half4(lerp(cur.rgb, fb.rgb * (half3)feedbackColor.rgb, amt), cur.a);
 }

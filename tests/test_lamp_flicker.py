@@ -445,7 +445,8 @@ class VitaLampFlickerTests(unittest.TestCase):
                         // Short-range Spot with Soft shadows (range=20 <= 32) -> shadow cleared, registered!
                         var lShortSpot = AddSimpleLamp(objs, "ShortSpot", 1, new Vector3(2f, 1f, 0f), true,
                             LightType.Spot, LightShadows.Soft, 20f, 3.0f, 2f, 0.0f, 1.0f, true);
-                        // Long-range Spot with Hard shadows (range=67 > 32) -> keeps shadow, NOT registered!
+                        // Long-range Spot with Hard shadows (range=67 > 32) -> keeps shadow AND registers
+                        // because Spot intensity modulation has zero shadow-map overhead on Vita (Surface Access booth)!
                         var lLongSpot = AddSimpleLamp(objs, "LongSpot", 1, new Vector3(1f, 0f, 0f), true,
                             LightType.Spot, LightShadows.Hard, 67f, 3.5f, 2f, 0.0f, 1.0f, true);
                         // Authored disabled LightFlicker -> NOT registered!
@@ -490,8 +491,8 @@ class VitaLampFlickerTests(unittest.TestCase):
                         Assert(lPoint.lamp.shadows == LightShadows.None && lShortSpot.lamp.shadows == LightShadows.None,
                                "Point and short Spot shadows cleared by shadows phase");
                         Assert(lLongSpot.lamp.shadows == LightShadows.Hard, "Long Spot shadows preserved");
-                        Assert(VitaRuntime.FlickerSceneLampCount == 3,
-                               "expected 3 eligible lamps (PointLamp, ShortSpot, RoomB_Complex), got " + VitaRuntime.FlickerSceneLampCount);
+                        Assert(VitaRuntime.FlickerSceneLampCount == 4,
+                               "expected 4 eligible lamps (PointLamp, ShortSpot, LongSpot, RoomB_Complex), got " + VitaRuntime.FlickerSceneLampCount);
 
                         // --- 2. Throttling (12 Hz), pause/cover freeze, and dt spike clamping ---
                         // 4 frames at 60 FPS (4/60 = 0.0667s < 1/12 = 0.0833s) -> 0 ticks, 0 writes!
@@ -507,13 +508,12 @@ class VitaLampFlickerTests(unittest.TestCase):
                         Assert(VitaRuntime.FlickerTickCount == 0 && VitaRuntime.FlickerWriteCount == 0,
                                "worldCovered and timeScale=0 freeze flicker updates");
 
-                        // 5th 60 FPS frame crosses 1/12s -> 1 tick! Only 2 active lamps (Room B is inactive!).
+                        // 5th 60 FPS frame crosses 1/12s -> 1 tick! 3 active lamps (Room B is inactive!).
                         StepFrame(1f / 60f, false, cam);
                         Assert(VitaRuntime.FlickerTickCount == 1, "5th 60 FPS frame fires exactly 1 tick");
-                        Assert(VitaRuntime.FlickerActiveLampCount == 2,
-                               "only 2 active visible lamps (Room B inactive), got " + VitaRuntime.FlickerActiveLampCount);
+                        Assert(VitaRuntime.FlickerActiveLampCount == 3,
+                               "3 active visible lamps (Room B inactive), got " + VitaRuntime.FlickerActiveLampCount);
                         Assert(roomBLight.intensity == 5.0f, "inactive Room B lamp untouched");
-                        Assert(lLongSpot.lamp.intensity == 3.5f, "shadow-casting LongSpot never touched");
 
                         // dt spike clamping: single 0.5s hitch followed by 1/60s frames should NOT burst 6 ticks in a row.
                         int ticksBeforeSpike = VitaRuntime.FlickerTickCount;
@@ -553,6 +553,7 @@ class VitaLampFlickerTests(unittest.TestCase):
                         // Leave Room A (deactivate) and enter Room B (activate) + notify OnRoomEntered().
                         lPoint.gameObject.activeInHierarchy = false;
                         lShortSpot.gameObject.activeInHierarchy = false;
+                        lLongSpot.gameObject.activeInHierarchy = false;
                         roomBGo.activeInHierarchy = true;
                         VitaRuntime.OnRoomEntered();
                         StepFrame(1f / 12f, false, cam);
@@ -561,6 +562,8 @@ class VitaLampFlickerTests(unittest.TestCase):
                                "deactivated Room A lamp restored to original intensity 4.0, got " + lPoint.lamp.intensity);
                         Assert(Math.Abs(lShortSpot.lamp.intensity - 3.0f) < 0.001f,
                                "deactivated Room A short spot restored to 3.0");
+                        Assert(Math.Abs(lLongSpot.lamp.intensity - 3.5f) < 0.001f,
+                               "deactivated Room A shadowed spot restored to 3.5");
                         Assert(VitaRuntime.FlickerActiveLampCount == 1,
                                "Room B complex lamp active, got " + VitaRuntime.FlickerActiveLampCount);
                         Assert(roomBLight.intensity >= 1.0f && roomBLight.intensity <= 3.0f,
@@ -594,7 +597,7 @@ class VitaLampFlickerTests(unittest.TestCase):
                         for (int t = 0; t < 6; t++) StepFrame(1f / 12f, false, cam);
                         Assert(Math.Abs(roomBLight.intensity - 7.77f) < 0.001f,
                                "external intensity write takes ownership and is never overwritten");
-                        Assert(VitaRuntime.FlickerSceneLampCount == 2,
+                        Assert(VitaRuntime.FlickerSceneLampCount == 3,
                                "abandoned lamp pruned cleanly from scene catalog, got " + VitaRuntime.FlickerSceneLampCount);
 
                         // --- 6. Visibility gating (frustum/range + 6-lamp budget + perspective behind-camera) ---

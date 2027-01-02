@@ -9,6 +9,9 @@ uniform float4 _WaterShallowColor;
 #else
 #define _WaterShallowColor float4(0.25, 0.52, 0.58, 0.75)
 #endif
+#ifdef HAS__Transparency
+uniform float _Transparency;
+#endif
 #ifdef HAS__Time
 uniform float4 _Time;
 #else
@@ -52,5 +55,10 @@ half4 main(float2 uv0 : TEXCOORD0,
 #endif
     col = lerp((half3)unity_FogColor.rgb, col, fog);
 #endif
-    return half4(col, wc.a);
+#ifdef HAS__Transparency
+    half alpha = saturate((half)_Transparency);
+#else
+    half alpha = (wc.a > half(0.001)) ? wc.a : half(0.85);
+#endif
+    return half4(col, alpha);
 }

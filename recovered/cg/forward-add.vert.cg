@@ -41,6 +41,24 @@ uniform float4 _WorldSpaceLightPos0;
 #if defined(SPOT) || defined(POINT) || defined(POINT_COOKIE) || defined(DIRECTIONAL_COOKIE)
 uniform float4 unity_WorldToLight[4];
 #endif
+#if defined(SPOT) && defined(SHADOWS_DEPTH)
+uniform float4 unity_WorldToShadow[4];
+#endif
+#if (defined(FOG_LINEAR) || defined(FOG_EXP) || defined(FOG_EXP2)) && defined(HAS__ProjectionParams)
+uniform float4 _ProjectionParams;
+#endif
+#if (defined(FOG_LINEAR) || defined(FOG_EXP) || defined(FOG_EXP2)) && defined(HAS_glstate_matrix_mvp) && defined(HAS_unity_OrthoParams)
+uniform float4 unity_OrthoParams;
+#endif
+#ifdef HAS__RendererColor
+uniform float4 _RendererColor;
+#ifdef HAS__Color
+uniform float4 _Color;
+#endif
+#endif
+#ifdef HAS__Flip
+uniform float2 _Flip;
+#endif
 #if defined(HAS__BreathingSpeed) && defined(HAS__BreatingIntensity)
 uniform float _BreathingSpeed;
 uniform float _BreatingIntensity;
@@ -107,8 +125,15 @@ void main(float3 position : POSITION, float3 normal : NORMAL, float4 color : COL
           out float4 o_wpos : TEXCOORD3,
           out float4 o_lcoord : TEXCOORD4,
           out float3 o_light : TEXCOORD5,
+#if defined(SPOT) && defined(SHADOWS_DEPTH)
+          out float4 o_shadow : TEXCOORD6,
+#endif
           out float4 o_color : COLOR0) {
     bool instanced = dot(inst_x.xyz, inst_x.xyz) > 0.0;
+#ifdef HAS__Flip
+    position.xy *= _Flip;
+#endif
+    if (dot(normal, normal) < 1e-6) normal = float3(0.0, 0.0, -1.0);
 #if defined(HAS__BreathingSpeed) && defined(HAS__BreatingIntensity)
     // Match lab-breathing.vert.cg displacement so LabRoomTestNoTess Base and Add share identical depth.
 #ifdef HAS__Time
@@ -172,6 +197,25 @@ void main(float3 position : POSITION, float3 normal : NORMAL, float4 color : COL
                unity_MatrixVP[2] * w.z + unity_MatrixVP[3] * w.w;
 #endif
     o_position = c;
+#if defined(FOG_LINEAR) || defined(FOG_EXP) || defined(FOG_EXP2)
+    // o_position already holds clip-space c; for orthographic cameras (c.w == 1.0),
+    // replace c.w with true view-space depth for vertex and fragment fog evaluation.
+#if !defined(HAS_glstate_matrix_mvp)
+    float3 vp_r3 = float3(unity_MatrixVP[0].w, unity_MatrixVP[1].w, unity_MatrixVP[2].w);
+    if (dot(vp_r3, vp_r3) < 1e-6) {
+        float3 vp_r2 = float3(unity_MatrixVP[0].z, unity_MatrixVP[1].z, unity_MatrixVP[2].z);
+        float ortho_z = (1.0 - c.z) * rsqrt(max(dot(vp_r2, vp_r2), 1e-12));
+#ifdef HAS__ProjectionParams
+        ortho_z += _ProjectionParams.y;
+#endif
+        c.w = ortho_z;
+    }
+#elif defined(HAS_unity_OrthoParams) && defined(HAS__ProjectionParams)
+    if (unity_OrthoParams.w > 0.5) {
+        c.w = lerp(_ProjectionParams.y, _ProjectionParams.z, 1.0 - c.z);
+    }
+#endif
+#endif
 
 #ifdef HAS__MainTex_ST
     o_uv0 = uv0 * _MainTex_ST.xy + _MainTex_ST.zw;
@@ -204,8 +248,22 @@ void main(float3 position : POSITION, float3 normal : NORMAL, float4 color : COL
     o_lcoord = float4(0.0, 0.0, 0.0, 1.0);
 #endif
 
+#if defined(SPOT) && defined(SHADOWS_DEPTH)
+    float4 sc = unity_WorldToShadow[0] * w.x;
+    sc = unity_WorldToShadow[1] * w.y + sc;
+    sc = unity_WorldToShadow[2] * w.z + sc;
+    o_shadow = sc + unity_WorldToShadow[3];
+#endif
+
     o_wnormal = float4(wn, fog);
     o_wpos = float4(w.xyz, c.w);
     o_light = _WorldSpaceLightPos0.xyz - w.xyz * _WorldSpaceLightPos0.w;
-    o_color = color;
+    float4 vcol = color;
+#ifdef HAS__RendererColor
+    vcol *= _RendererColor;
+#ifdef HAS__Color
+    vcol *= _Color;
+#endif
+#endif
+    o_color = vcol;
 }

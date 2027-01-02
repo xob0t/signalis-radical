@@ -1,0 +1,62 @@
+// Cleanroom Sprites/Diffuse pass 0 (ForwardBase) FP16 fragment program for PS Vita GXM.
+// Applies Lambert diffuse + ambient SH lighting and premultiplies RGB by alpha to match
+// Unity's Blend One OneMinusSrcAlpha pass state (zeroing hidden RGB on alpha == 0 texels).
+uniform sampler2D _MainTex;
+#ifdef ETC1_EXTERNAL_ALPHA
+uniform sampler2D _AlphaTex;
+#ifdef HAS__EnableExternalAlpha
+uniform float _EnableExternalAlpha;
+#else
+#define _EnableExternalAlpha 0.0
+#endif
+#endif
+#ifdef HAS__Color
+uniform float4 _Color;
+#endif
+#ifdef HAS__WorldSpaceLightPos0
+uniform float4 _WorldSpaceLightPos0;
+#else
+#define _WorldSpaceLightPos0 float4(0.0, 0.0, 1.0, 0.0)
+#endif
+#ifdef HAS__LightColor0
+uniform float4 _LightColor0;
+#else
+#define _LightColor0 float4(0.0, 0.0, 0.0, 1.0)
+#endif
+#if (defined(FOG_LINEAR) || defined(FOG_EXP) || defined(FOG_EXP2)) && defined(HAS_unity_FogColor)
+uniform float4 unity_FogColor;
+#endif
+#if (defined(FOG_LINEAR) || defined(FOG_EXP) || defined(FOG_EXP2)) && defined(HAS_unity_FogParams)
+uniform float4 unity_FogParams;
+#endif
+
+half4 main(float2 uv0 : TEXCOORD0,
+           half4 wnormal : TEXCOORD2,
+           float4 wpos : TEXCOORD3,
+           half4 sh : TEXCOORD4,
+           half4 color : COLOR0) : COLOR {
+    half4 t = (half4)tex2D(_MainTex, uv0);
+#ifdef ETC1_EXTERNAL_ALPHA
+    t.a = lerp(t.a, (half)tex2D(_AlphaTex, uv0).r, (half)_EnableExternalAlpha);
+#endif
+    half4 c = t * color;
+#ifdef HAS__Color
+    c *= (half4)_Color;
+#endif
+    half3 ldir = (half3)(_WorldSpaceLightPos0.xyz * rsqrt(max(dot(_WorldSpaceLightPos0.xyz, _WorldSpaceLightPos0.xyz), 1e-12)));
+    half ndl = saturate(dot(wnormal.xyz, ldir));
+    half3 rgb = c.rgb * ((half3)_LightColor0.rgb * ndl + sh.xyz);
+#if (defined(FOG_LINEAR) || defined(FOG_EXP) || defined(FOG_EXP2)) && defined(HAS_unity_FogColor)
+    half fog = wnormal.w;
+#if defined(FOG_LINEAR) && defined(HAS_unity_FogParams)
+    fog = (half)saturate(wpos.w * unity_FogParams.z + unity_FogParams.w);
+#elif defined(FOG_EXP) && defined(HAS_unity_FogParams)
+    fog = (half)saturate(exp2(-max(0.0, wpos.w * unity_FogParams.y)));
+#elif defined(FOG_EXP2) && defined(HAS_unity_FogParams)
+    float fz = max(0.0, wpos.w * unity_FogParams.x);
+    fog = (half)saturate(exp2(-(fz * fz)));
+#endif
+    rgb = lerp((half3)unity_FogColor.rgb, rgb, fog);
+#endif
+    return half4(saturate(rgb) * c.a, c.a);
+}

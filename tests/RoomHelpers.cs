@@ -266,9 +266,12 @@ class Check : UnityEngine.Object, IPuzzleData, IPuzzleFactory
 
         Resources.sceneObjects = new UnityEngine.Object[0];
         Resources.cameras = new Camera[0];
+        Environment.SetEnvironmentVariable("RADICAL_GAME_VITA_PIXEL_LIGHTS", null);
+        runtime.GetMethod("ApplyQualitySettings", flags).Invoke(null, null);
+        Assert(QualitySettings.pixelLightCount == 4, "default pixel light count raised to 4");
         Environment.SetEnvironmentVariable("RADICAL_GAME_VITA_PIXEL_LIGHTS", "12");
         runtime.GetMethod("ApplyQualitySettings", flags).Invoke(null, null);
-        Assert(QualitySettings.pixelLightCount == 3, "high pixel light override clamped");
+        Assert(QualitySettings.pixelLightCount == 6, "high pixel light override clamped");
         Environment.SetEnvironmentVariable("RADICAL_GAME_VITA_PIXEL_LIGHTS", "1");
         runtime.GetMethod("ApplyQualitySettings", flags).Invoke(null, null);
         Assert(QualitySettings.pixelLightCount == 1, "lower override retained");

@@ -41,13 +41,14 @@
       "RADICAL_AUDIO_PRELOAD": "0",
       "RADICAL_AUDIO_RATE": "24000",
       "RADICAL_AUDIO_REAL_VOICES": "16",
+      "RADICAL_FORWARD_SPOT_SHADOW_MAX": "1",
       "RADICAL_GPU_SKIN_SCALED": "1",
       "RADICAL_GXM_LAZY_CLEARS": "1",
       "RADICAL_OPAQUE_FWDADD_BATCH": "1",
       "RADICAL_SKIN_POSE_EPS": "0.002",
       "RADICAL_VITA_CUBEMAP_MAX_SIZE": "128",
       "RADICAL_VITA_GXM_PREWARM_LPDDR_MIB": "8",
-      "RADICAL_VITA_SHADOW_MAX_SIZE": "512",
+      "RADICAL_VITA_SHADOW_MAX_SIZE": "256",
       "RADICAL_VITA_USER_RESERVE_MIB": "20"
     }
   },
@@ -90,6 +91,7 @@
           "compat/SignalisFmodSetup.cs",
           "compat/FmodUnityBridge.cs",
           "compat/TmpMarkup.cs",
+          "compat/SaveSteganography.cs",
           "compat/VitaRuntime.cs",
           "compat/VitaControls.cs",
           "compat/VitaTrophies.cs"
@@ -99,6 +101,7 @@
           "System.dll",
           "System.Core.dll",
           "UnityEngine.CoreModule.dll",
+          "UnityEngine.ImageConversionModule.dll",
           "UnityEngine.AudioModule.dll",
           "UnityEngine.PhysicsModule.dll",
           "UnityEngine.Physics2DModule.dll",

@@ -53,6 +53,28 @@ uniform float4 unity_SHBb;
 #ifdef HAS_unity_SHC
 uniform float4 unity_SHC;
 #endif
+#if defined(VERTEXLIGHT_ON) && defined(HAS_unity_4LightPosX0)
+uniform float4 unity_4LightPosX0;
+uniform float4 unity_4LightPosY0;
+uniform float4 unity_4LightPosZ0;
+uniform float4 unity_4LightAtten0;
+uniform float4 unity_LightColor[4];
+#endif
+#if (defined(FOG_LINEAR) || defined(FOG_EXP) || defined(FOG_EXP2)) && defined(HAS__ProjectionParams)
+uniform float4 _ProjectionParams;
+#endif
+#if (defined(FOG_LINEAR) || defined(FOG_EXP) || defined(FOG_EXP2)) && defined(HAS_glstate_matrix_mvp) && defined(HAS_unity_OrthoParams)
+uniform float4 unity_OrthoParams;
+#endif
+#ifdef HAS__RendererColor
+uniform float4 _RendererColor;
+#ifdef HAS__Color
+uniform float4 _Color;
+#endif
+#endif
+#ifdef HAS__Flip
+uniform float2 _Flip;
+#endif
 
 #ifndef RADICAL_RIGID_VS
 // Radical GXM skinning. The largest skinned renderer uses 59 three-row poses.
@@ -111,6 +133,10 @@ void main(float3 position : POSITION, float3 normal : NORMAL, float4 color : COL
           out float4 o_sh : TEXCOORD4,
           out float4 o_color : COLOR0) {
     bool instanced = dot(inst_x.xyz, inst_x.xyz) > 0.0;
+#ifdef HAS__Flip
+    position.xy *= _Flip;
+#endif
+    if (dot(normal, normal) < 1e-6) normal = float3(0.0, 0.0, -1.0);
     float4 w;
     float3 wn;
     if (!instanced) {
@@ -155,6 +181,25 @@ void main(float3 position : POSITION, float3 normal : NORMAL, float4 color : COL
                unity_MatrixVP[2] * w.z + unity_MatrixVP[3] * w.w;
 #endif
     o_position = c;
+#if defined(FOG_LINEAR) || defined(FOG_EXP) || defined(FOG_EXP2)
+    // o_position already holds clip-space c; for orthographic cameras (c.w == 1.0),
+    // replace c.w with true view-space depth for vertex and fragment fog evaluation.
+#if !defined(HAS_glstate_matrix_mvp)
+    float3 vp_r3 = float3(unity_MatrixVP[0].w, unity_MatrixVP[1].w, unity_MatrixVP[2].w);
+    if (dot(vp_r3, vp_r3) < 1e-6) {
+        float3 vp_r2 = float3(unity_MatrixVP[0].z, unity_MatrixVP[1].z, unity_MatrixVP[2].z);
+        float ortho_z = (1.0 - c.z) * rsqrt(max(dot(vp_r2, vp_r2), 1e-12));
+#ifdef HAS__ProjectionParams
+        ortho_z += _ProjectionParams.y;
+#endif
+        c.w = ortho_z;
+    }
+#elif defined(HAS_unity_OrthoParams) && defined(HAS__ProjectionParams)
+    if (unity_OrthoParams.w > 0.5) {
+        c.w = lerp(_ProjectionParams.y, _ProjectionParams.z, 1.0 - c.z);
+    }
+#endif
+#endif
 
 #ifdef HAS__MainTex_ST
     o_uv0 = uv0 * _MainTex_ST.xy + _MainTex_ST.zw;
@@ -181,7 +226,14 @@ void main(float3 position : POSITION, float3 normal : NORMAL, float4 color : COL
 
     o_wnormal = float4(wn, fog);
     o_wpos = float4(w.xyz, c.w);
-    o_color = color;
+    float4 vcol = color;
+#ifdef HAS__RendererColor
+    vcol *= _RendererColor;
+#ifdef HAS__Color
+    vcol *= _Color;
+#endif
+#endif
+    o_color = vcol;
 
     float3 sh = float3(0.0, 0.0, 0.0);
 #if defined(HAS_unity_SHAr) || defined(HAS_unity_SHBr) || defined(HAS_unity_SHC)
@@ -199,6 +251,18 @@ void main(float3 position : POSITION, float3 normal : NORMAL, float4 color : COL
 #endif
     float3 s1 = sqrt(max(sh_sum, float3(0.0, 0.0, 0.0)));
     sh = max(s1 * (1.14 - 0.14 * min(s1, float3(1.0, 1.0, 1.0))), float3(0.0, 0.0, 0.0));
+#endif
+#if defined(VERTEXLIGHT_ON) && defined(HAS_unity_4LightPosX0)
+    float4 toX = unity_4LightPosX0 - w.x;
+    float4 toY = unity_4LightPosY0 - w.y;
+    float4 toZ = unity_4LightPosZ0 - w.z;
+    float4 lenSq = max(toX * toX + toY * toY + toZ * toZ, 1e-6);
+    float4 vndl = max(float4(0.0, 0.0, 0.0, 0.0), toX * wn.x + toY * wn.y + toZ * wn.z) * rsqrt(lenSq);
+    float4 d2n = lenSq * unity_4LightAtten0 * 0.04;
+    float4 fade = saturate((1.0 - d2n) * 2.7777778);
+    float4 diff = (vndl * fade) / (1.0 + lenSq * unity_4LightAtten0);
+    sh += unity_LightColor[0].rgb * diff.x + unity_LightColor[1].rgb * diff.y +
+          unity_LightColor[2].rgb * diff.z + unity_LightColor[3].rgb * diff.w;
 #endif
     o_sh = float4(sh, 0.0);
 }

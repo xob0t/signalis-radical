@@ -4,6 +4,10 @@
 #if defined(SPOT) || defined(DIRECTIONAL_COOKIE)
 uniform sampler2D _LightTexture0;
 #endif
+#if defined(SPOT) && defined(SHADOWS_DEPTH) && defined(HAS__LightShadowData)
+uniform sampler2D _ShadowMapTexture;
+uniform float4 _LightShadowData;
+#endif
 // Triplanar diffuse inputs must agree between ForwardBase and ForwardAdd.
 #if defined(HAS__TopScale) && defined(HAS__SidesScale) && !defined(LIGHTMAP_ON)
 #define EXC_TRIPLANAR
@@ -151,6 +155,9 @@ half4 main(float2 uv0 : TEXCOORD0,
            float4 wpos : TEXCOORD3,
            float4 lcoord : TEXCOORD4,
            float3 lvec : TEXCOORD5,
+#if defined(SPOT) && defined(SHADOWS_DEPTH) && defined(HAS__LightShadowData)
+           float4 shadow_coord : TEXCOORD6,
+#endif
            half4 color : COLOR0) : COLOR {
 #ifdef EXC_TRIPLANAR
     half3 reflectance;
@@ -175,6 +182,12 @@ half4 main(float2 uv0 : TEXCOORD0,
     float safe_w = (cookie_proj.w > 0.0) ? cookie_proj.w : 1.0;
     float3 safe_cookie_proj = float3(cookie_proj.xy, safe_w);
     half cookie = (half)tex2Dproj(_LightTexture0, safe_cookie_proj).a;
+#if defined(SHADOWS_DEPTH) && defined(HAS__LightShadowData)
+    // 1-tap hard spot shadow lookup before clip(); f1tex2D fetches 1-component F32 depth on GXM.
+    float shadow_w = (shadow_coord.w > 0.0) ? shadow_coord.w : 1.0;
+    float3 shadow_uv = shadow_coord.xyz / shadow_w;
+    float shadow_depth = f1tex2D(_ShadowMapTexture, saturate(shadow_uv.xy));
+#endif
 #elif defined(DIRECTIONAL_COOKIE)
     half cookie = (half)tex2D(_LightTexture0, lcoord.xy).a;
 #endif
@@ -209,6 +222,16 @@ half4 main(float2 uv0 : TEXCOORD0,
     half in_w = (lcoord.w > 0.0) ? cookie : half(0.0);
     float edge = max(abs(lcoord.x), abs(lcoord.y));
     atten *= (edge <= 0.5 * lcoord.w) ? in_w : half(0.0);
+#if defined(SHADOWS_DEPTH) && defined(HAS__LightShadowData)
+    // Reversed-Z shadow depth: stored depth > receiver depth means occluded.
+    if (shadow_coord.w > 0.0 &&
+        shadow_uv.x >= 0.0 && shadow_uv.x <= 1.0 &&
+        shadow_uv.y >= 0.0 && shadow_uv.y <= 1.0 &&
+        shadow_uv.z >= 0.0 && shadow_uv.z <= 1.0) {
+        half unshadowed = (shadow_depth > shadow_uv.z) ? half(0.0) : half(1.0);
+        atten *= lerp((half)_LightShadowData.x, half(1.0), unshadowed);
+    }
+#endif
 #endif
 #elif defined(DIRECTIONAL_COOKIE)
     atten = cookie;

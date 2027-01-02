@@ -233,9 +233,9 @@ class EvaBlizzardFxTests(unittest.TestCase):
                         float fd;
                         Assert(VitaRuntime.TrySelectFpFogConfig("PEN_Hole", "END_Gate", false,
                                new Color(0.592f, 0.698f, 0.816f, 0f), out fc, out fd), "END_Gate selects FP fog");
-                        Assert(Near(fc.r, 0.82f, 0.001f) && Near(fc.g, 0.88f, 0.001f) && Near(fc.b, 0.93f, 0.001f) && Near(fc.a, 1f, 0.001f),
-                               "END_Gate fog color matches luminous blizzard whiteout haze");
-                        Assert(Near(fd, 0.035f, 0.0001f), "END_Gate fog density=0.035 for near-zero visibility");
+                        Assert(Near(fc.r, 0.86f, 0.001f) && Near(fc.g, 0.92f, 0.001f) && Near(fc.b, 0.96f, 0.001f) && Near(fc.a, 1f, 0.001f),
+                               "END_Gate fog color matches bright retail icy-white blizzard haze");
+                        Assert(Near(fd, 0.024f, 0.0001f), "END_Gate fog density=0.024 for readable foreground snow & 3D pillar falloff");
 
                         Assert(VitaRuntime.TrySelectFpFogConfig("EXC_Gestade", "EXC_Gestade", false,
                                new Color(0f, 0f, 0f, 0f), out fc, out fd), "EXC_Gestade selects FP fog");
@@ -382,16 +382,18 @@ class EvaBlizzardFxTests(unittest.TestCase):
                                "Rolling Fog Curve/TwoConstants rate scaled to 118.75, got " + rollingPs.stubRateOverTimeMultiplier);
                         Assert(snowMat.shader != null && snowMat.shader.name == "Standard",
                                "Opaque Snowground shader upgraded to Standard");
-                        Assert(Near(snowMat.GetColor("_Color").r, 0.95f, 0.001f) && Near(snowMat.GetColor("_Color").b, 1.0f, 0.001f),
-                               "Snowground albedo lifted to bright snow white");
+                        Assert(Near(snowMat.GetColor("_Color").r, 0.82f, 0.001f) && Near(snowMat.GetColor("_Color").g, 0.87f, 0.001f) &&
+                               Near(snowMat.GetColor("_Color").b, 0.92f, 0.001f),
+                               "Snowground albedo keeps subtle dune contrast under 3D EXP2 fog");
                         Assert(cutoutMat.shader == uberShader, "Cutout UBER material left untouched");
                         Assert(VitaRuntime.FpFogCamCountForTest == 1,
                                "Only authored-enabled END_Gate camera registered (ROT_School en=0 excluded), got " + VitaRuntime.FpFogCamCountForTest);
                         Assert(VitaRuntime.IsFpFogActiveForTest, "FP fog active while END_Gate camera active");
-                        Assert(Near(fpCam.backgroundColor.r, 0.82f, 0.001f) && Near(fpCam.backgroundColor.b, 0.93f, 0.001f),
-                               "END_Gate camera sky synced to blizzard whiteout fog color");
-                        Assert(Near(RenderSettings.ambientLight.r, 0.76f, 0.001f) && Near(RenderSettings.ambientLight.b, 0.88f, 0.001f),
-                               "END_Gate snowy daylight ambient applied");
+                        Assert(Near(fpCam.backgroundColor.r, 0.86f, 0.001f) && Near(fpCam.backgroundColor.b, 0.96f, 0.001f),
+                               "END_Gate camera sky synced to bright icy-white blizzard fog color");
+                        Assert(Near(RenderSettings.ambientLight.r, 0.58f, 0.001f) && Near(RenderSettings.ambientLight.g, 0.65f, 0.001f) &&
+                               Near(RenderSettings.ambientLight.b, 0.74f, 0.001f),
+                               "END_Gate snowy daylight ambient preserves terrain undulations");
                         int blizzardSnowCount = 0, blizzardMistCount = 0;
                         GameObject blizzardSnowGo = null, blizzardMistGo = null;
                         for (int ci = 0; ci < fpCam.transform.childCount; ci++) {
@@ -403,46 +405,16 @@ class EvaBlizzardFxTests(unittest.TestCase):
                                "Camera-attached blizzard snow & mist emitters spawned on END_Gate camera");
                         Assert(blizzardSnowGo.activeSelf && blizzardMistGo.activeSelf,
                                "Blizzard emitters active while END_Gate camera is active");
-
-                        var whiteout = fpCamGo.GetComponent<VitaRuntime.GateWhiteout>();
-                        Assert(whiteout != null && whiteout.enabled, "Gate has a running whiteout");
-                        var flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
-                        var draw = whiteout.GetType().GetMethod("OnRenderImage", flags);
-                        var tick = whiteout.GetType().GetMethod("Update", flags);
-                        var buffers = new object[] { new RenderTexture(), new RenderTexture() };
-                        gateOverlay.enabled = true;
-                        draw.Invoke(whiteout, buffers);
-                        var veil = Graphics.lastEffect;
-                        Assert(veil != null && veil.shader.name == "Hidden/NoiseAndGrain" &&
-                               veil.textures["_NoiseTex"] == noise && veil.colors["_MidGrey"].r == -1f,
-                               "The private Gate material selects the wind shader and binds the cloud map");
-                        Assert(veil.colors["_NoisePerChannel"].b == 0f, "Start of walk is obscured");
-                        var start = veil.colors["_NoisePerChannel"];
-                        Time.deltaTime = 0.25f;
-                        tick.Invoke(whiteout, null);
-                        draw.Invoke(whiteout, buffers);
-                        Assert(veil.colors["_NoiseAmount"].b == 0.25f, "Wind moves while standing still");
-                        Time.deltaTime = 0f;
-                        tick.Invoke(whiteout, null);
-                        fpCam.transform.position = new Vector3(50f, 0f, 0f);
-                        gateOverlay.intensity = 0.5f;
-                        draw.Invoke(whiteout, buffers);
-                        Assert(veil.colors["_NoiseAmount"].b == 0.25f && veil.colors["_NoiseAmount"].g == 0.5f,
-                               "Pause freezes drifting clouds and half fade scales the added light");
-                        Assert(veil.colors["_NoisePerChannel"].r != start.r && veil.colors["_NoisePerChannel"].b > 0.8f,
-                               "The moving camera shifts the clouds and reveals nearby posts");
-                        gateOverlay.intensity = 1f;
-                        int copies = Graphics.copies;
-                        draw.Invoke(whiteout, buffers);
-                        Assert(Graphics.copies == copies + 1, "Full fade remains black");
-                        Time.deltaTime = 0.02f;
-                        gateOverlay.intensity = 0f;
+                        Assert(Graphics.effects == 0 && Graphics.lastEffect == null,
+                               "No opaque 2D NoiseAndGrain cloud wash blitted over 3D blizzard scene");
+                        Assert(typeof(VitaRuntime).GetNestedType("GateWhiteout",
+                               System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic) == null,
+                               "Opaque 2D GateWhiteout overlay removed in favor of genuine 3D EXP2 fog + particles");
 
                         // Component-only disable (GameObject stays active) must turn off blizzard emitters & restore ambient!
                         fpCam.enabled = false;
                         VitaRuntime.SyncFpFogForTest();
                         Assert(!VitaRuntime.IsFpFogActiveForTest, "Component-only disable deactivates FP fog");
-                        Assert(!whiteout.enabled, "Disabled camera stops the whiteout");
                         Assert(!blizzardSnowGo.activeSelf && !blizzardMistGo.activeSelf,
                                "Blizzard emitters deactivate on Camera.enabled=false even while GameObject stays active");
                         Assert(Near(RenderSettings.ambientLight.r, 0.212f, 0.001f),
@@ -452,12 +424,8 @@ class EvaBlizzardFxTests(unittest.TestCase):
                         VitaRuntime.SyncFpFogForTest();
                         Assert(VitaRuntime.IsFpFogActiveForTest && blizzardSnowGo.activeSelf && blizzardMistGo.activeSelf,
                                "Re-enabling Camera reactivates blizzard emitters");
-                        Assert(Near(RenderSettings.ambientLight.r, 0.76f, 0.001f),
+                        Assert(Near(RenderSettings.ambientLight.r, 0.58f, 0.001f),
                                "Re-enabling Camera reapplies END_Gate ambient");
-
-                        Assert(whiteout.enabled, "Re-enabling the camera resumes the whiteout");
-                        draw.Invoke(whiteout, buffers);
-                        Assert(veil == Graphics.lastEffect, "Reactivation reuses the same material");
 
                         // Idempotency: re-running OptimizeScenePostFx on same scene must not double-clamp or duplicate entries!
                         float rateBeforeRepeat = rollingPs.stubRateOverTimeMultiplier;
@@ -524,7 +492,6 @@ class EvaBlizzardFxTests(unittest.TestCase):
                                "Global unity_FogParams synced to incoming Linear fog");
 
                         // Chained load: authored Linear -> authored Exponential -> authored Exp2 -> disabled fog:
-                        Assert(!whiteout.enabled, "The whiteout stays behind when changing scenes");
                         SceneManager.current = new Scene { handle = 14, name = "EXP_Scene" };
                         RenderSettings.fog = true;
                         RenderSettings.fogMode = FogMode.Exponential;
@@ -605,13 +572,6 @@ class EvaBlizzardFxTests(unittest.TestCase):
                         Resources.cameras = new Camera[] { gCam };
                         VitaRuntime.OptimizeScenePostFx("EXC_Gestade");
                         Assert(!gKinoFog.enabled, "Kino.Fog disabled on Vita");
-                        Assert(gCamGo.GetComponent<VitaRuntime.GateWhiteout>() == null,
-                               "Other first-person cameras retain their own effect");
-                        Resources.assets.Clear();
-                        var missing = new GameObject("NoNoise");
-                        Assert(VitaRuntime.GateWhiteout.Attach(missing) == null &&
-                               !missing.GetComponent<VitaRuntime.GateWhiteout>().enabled,
-                               "A missing cloud map leaves distance fog intact");
                         Assert(VitaRuntime.FpFogCamCountForTest == 1 && VitaRuntime.IsFpFogActiveForTest,
                                "EXC_Gestade with authored-enabled Kino.Fog qualifies for FP fog");
                         // Gameplay updates ambientLight while EXC_Gestade FP fog is active; deactivating must NOT clobber it!
@@ -907,6 +867,29 @@ class EvaBlizzardFxTests(unittest.TestCase):
                                "missing InternalCall RenderSettings.set_ambientLight_Injected(ref Color)");
                         PlatformStubs.CheckStacks(new HashSet<MethodDefinition> { setAmb }, "UNITYAPI", errs);
                         Assert(errs.Count == 0, "RenderSettings.set_ambientLight IL stack check failed: " + string.Join("; ", errs));
+
+                        // 1c. Test UnityApiRestore restoring UnityEngine.LightRenderMode + Light.renderMode.
+                        var objType = new TypeDefinition("UnityEngine", "Object", TypeAttributes.Public, cmod.TypeSystem.Object);
+                        var getCached = new MethodDefinition("GetCachedPtr",
+                            MethodAttributes.Private | MethodAttributes.HideBySig, cmod.TypeSystem.IntPtr) { HasThis = true };
+                        getCached.Body.GetILProcessor().Append(Instruction.Create(OpCodes.Ldc_I4_0));
+                        getCached.Body.GetILProcessor().Append(Instruction.Create(OpCodes.Conv_I));
+                        getCached.Body.GetILProcessor().Append(Instruction.Create(OpCodes.Ret));
+                        objType.Methods.Add(getCached);
+                        cmod.Types.Add(objType);
+                        var lightType = new TypeDefinition("UnityEngine", "Light", TypeAttributes.Public, objType);
+                        cmod.Types.Add(lightType);
+                        int lightRestored = UnityApiRestore.Run(cmod, log, errs);
+                        Assert(errs.Count == 0, "CoreModule LightRenderMode errors: " + string.Join("; ", errs));
+                        Assert(lightRestored == 5, "expected 5 restored LightRenderMode members, got " + lightRestored);
+                        var lrmEnum = cmod.GetType("UnityEngine.LightRenderMode");
+                        var getRm = lightType.Methods.FirstOrDefault(x => x.Name == "get_renderMode");
+                        var setRm = lightType.Methods.FirstOrDefault(x => x.Name == "set_renderMode");
+                        var setRmInj = lightType.Methods.FirstOrDefault(x => x.Name == "set_renderMode_Injected");
+                        Assert(lrmEnum != null && getRm != null && setRm != null && setRmInj != null && setRmInj.IsInternalCall,
+                               "missing restored LightRenderMode/renderMode members");
+                        PlatformStubs.CheckStacks(new HashSet<MethodDefinition> { getRm, setRm }, "UNITYAPI", errs);
+                        Assert(errs.Count == 0, "Light.renderMode IL stack check failed: " + string.Join("; ", errs));
 
                         // 2. Test VitaOpt Cecil hooks on synthetic Assembly-CSharp + verify real IL stack balance!
                         var gameAsm = AssemblyDefinition.CreateAssembly(

@@ -321,6 +321,31 @@ class VitaTextureDecideTest(unittest.TestCase):
         decoded = np.frombuffer(encoded, dtype=np.uint8).reshape(60, 100, 4)
         self.assertTrue(np.array_equal(decoded, rgba))
 
+    def test_pen_code_room_radio_textures(self):
+        # PEN_CodeRoom_Radio_ScreenOff (338x152, Point, Clamp, 68 colors, non-black alpha==0)
+        # must stay lossless native P8_ABGR with hidden alpha==0 RGB zeroed.
+        rgba = _make_rgba(338, 152, 68)
+        rgba[10:40, 10:80] = [26, 26, 26, 0]
+        fmt, w, h, mips, why = bvt.decide(
+            "PEN_CodeRoom_Radio_ScreenOff", 338, 152, bvt.TF_RGBA32, 1, bvt.POINT, rgba,
+            wrap_u=bvt.CLAMP, wrap_v=bvt.CLAMP,
+        )
+        self.assertEqual((fmt, w, h, mips, why), ("P8_ABGR", 338, 152, 1, "npot-point-p8"))
+        subst = self._require_subst()
+        encoded = bvt.encode_mip_chain(subst, rgba, subst.P8_ABGR, 1, quantize_palette=False)
+        decoded = subst.decode_paletted(encoded, 338, 152, subst.P8_ABGR)
+        self.assertTrue(np.all(decoded[10:40, 10:80] == 0))
+
+        # PEN_Code_Room and PEN_Code_Room_emit (2048x2048) stay at 1024x1024 DXT1 so the lit
+        # Radio front panel remains legible instead of collapsing into 512x512 DXT1 blocks.
+        room = _make_rgba(2048, 2048, 400)
+        for name in ("PEN_Code_Room", "PEN_Code_Room_emit"):
+            fmt, w, h, mips, _ = bvt.decide(
+                name, 2048, 2048, bvt.TF_RGB24, 1, bvt.POINT, room,
+                wrap_u=bvt.CLAMP, wrap_v=bvt.CLAMP,
+            )
+            self.assertEqual((fmt, w, h, mips), ("DXT1", 1024, 1024, 1), name)
+
     def test_stage_data_rejects_stale_policy_version_and_mismatched_opts(self):
         subst = self._require_subst()
 

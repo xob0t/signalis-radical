@@ -47,7 +47,7 @@ VITA_MAX_ALPHA8 = 1024
 LOSSLESS_SMALL_POINT_PIXELS = 64 * 64
 BINARY_PARTIAL = 0.001
 # Bump whenever conversion rules change so scripts/vita/stage_data.py invalidates older packs.
-TEXTURE_POLICY_VERSION = 2
+TEXTURE_POLICY_VERSION = 3
 
 TF_ALPHA8, TF_RGB24, TF_RGBA32, TF_ARGB32, TF_BC6H, TF_R8 = 1, 3, 4, 5, 24, 63
 LUT_SIDES = (16, 32, 64)
@@ -60,7 +60,8 @@ NORMAL_RE = re.compile(r"(?:_nrm$|_normal|normal|bump)", re.IGNORECASE)
 UI_CLOSEUP_RE = re.compile(
     r"(?:^_|closeup|eyecloseup|splash|disclaimer|menu|title|hud|ui_|_ui|logo|portrait|photo|"
     r"note|doc|letter|keypad|cryppad|screen|monitor|terminal|radio|inventory|cursor|icon|"
-    r"button|atlas|spritesheet|background|cutscene|ending|intro|credit|map|polaroid|card)",
+    r"button|atlas|spritesheet|background|cutscene|ending|intro|credit|map|polaroid|card|"
+    r"^PEN_Code_Room(?:_emit)?$)",
     re.IGNORECASE,
 )
 
