@@ -323,8 +323,6 @@ namespace Signalis
             "ColorSuite",
             "CommandBufferBlur",
             "DisableBlurBuffer",
-            "MirrorCameraScript",
-            "MirrorReflectionScript",
             "StylizedWater.EnableDepthBuffer",
             "ch.sycoforge.Decal.DecalRoot",
             "LlockhamIndustries.Decals.DynamicDecals",
@@ -391,7 +389,7 @@ namespace Signalis
             ForcePlayStationGlyphsAndController();
             ResetDoorGcWatermark();
 
-            Debug.Log("SIGNALIS_VITA: Vita runtime initialized (EnemyFX=off, Mirrors=imposter, camera-layers=tight, PS glyphs, Xbox360->PS4 pad, rear/front touch zones, rearDeadzone=" + FormatRearDeadzoneStep(s_RearDeadzoneStep) + ")");
+            Debug.Log("SIGNALIS_VITA: Vita runtime initialized (EnemyFX=off, Mirrors=opaque only, camera-layers=tight, PS glyphs, Xbox360->PS4 pad, rear/front touch zones, rearDeadzone=" + FormatRearDeadzoneStep(s_RearDeadzoneStep) + ")");
         }
 
         static long ReadManagedMemoryBytes()
@@ -4184,6 +4182,120 @@ namespace Signalis
             QualitySettings.pixelLightCount = s_PixelLights;
         }
 
+        // Opaque reflection quality follows the live FPS cap. Leave the optional comparison
+        // overrides out of the hot path and never expand the authored layer mask.
+        const int MirrorActors = (1 << 17) | (1 << 18);
+        const int MirrorProps = 1 << 22;
+        static int s_MirrorMode = -1;
+        static int s_MirrorWidth = 320;
+        static int s_MirrorDivisor = 1;
+        static System.Collections.Generic.Dictionary<RenderTexture, int> s_MirrorLastSeen;
+
+        // The stock Reflections row controls fog quality here. Keep the global reflection
+        // flag off and opt in only the opaque mirrors, including those outside the manager.
+        public static bool MirrorEnabled(GameObject surface, bool requested)
+        {
+            if (!IsVita()) return requested;
+            if (surface == null || ReadEnvInt("RADICAL_GAME_VITA_MIRRORS", 1) == 0) return false;
+            Renderer renderer = surface.GetComponent<Renderer>();
+            Material material = renderer != null ? renderer.sharedMaterial : null;
+            Shader shader = material != null ? material.shader : null;
+            if (shader == null || shader.name != "Custom/Mirror") return false;
+            int mode = ReadEnvInt("RADICAL_GAME_VITA_MIRROR_MODE", -1);
+            s_MirrorMode = mode >= 0 && mode <= 2 ? mode : -1;
+            s_MirrorWidth = ReadEnvInt("RADICAL_GAME_VITA_MIRROR_WIDTH", 320) == 240 ? 240 : 320;
+            int divisor = ReadEnvInt("RADICAL_GAME_VITA_MIRROR_DIVISOR", 1);
+            s_MirrorDivisor = divisor >= 1 && divisor <= 4 ? divisor : 1;
+            return true;
+        }
+
+        public static int MirrorDimension(int pixels)
+        {
+            return IsVita() ? pixels * s_MirrorWidth / 640 : pixels;
+        }
+
+        public static bool MirrorRecursion(bool requested)
+        {
+            return requested && !IsVita();
+        }
+
+        public static int MirrorLightLimit(int requested)
+        {
+            if (!IsVita()) return requested;
+            bool full = s_MirrorMode >= 0 ? s_MirrorMode == 2 : ActiveFpsCap == 1;
+            return full ? Math.Min(requested, QualitySettings.pixelLightCount) : 0;
+        }
+
+        public static void CaptureMirrorState(Camera mirror, out Vector3 position, out bool inverted)
+        {
+            position = IsVita() ? mirror.transform.position : default(Vector3);
+            inverted = IsVita() && GL.invertCulling;
+        }
+
+        public static void RestoreMirrorState(Camera mirror, Vector3 position, bool inverted)
+        {
+            if (!IsVita()) return;
+            GL.invertCulling = inverted;
+            if (mirror == null) return;
+            Transform plane = mirror.transform;
+            Vector3 p = plane.position;
+            if (p.x != position.x || p.y != position.y || p.z != position.z)
+                plane.position = position;
+        }
+
+        public static bool CanRenderMirror(Camera source, Camera mirror, RenderTexture texture)
+        {
+            if (!IsVita()) return true;
+            // Camera.Render with a missing target would draw into the screen. The authored
+            // mirror camera is disabled and rendered explicitly during OnWillRenderObject.
+            if (mirror == null || mirror.enabled || texture == null || mirror.targetTexture != texture ||
+                source == null || source == mirror || source.targetTexture == texture || source.name != "Main Camera")
+                return false;
+            bool fresh = !texture.IsCreated();
+            if (fresh && !texture.Create()) return false;
+            if (s_MirrorDivisor == 1) return true;
+            // OnWillRenderObject only runs while visible. Refresh immediately on first
+            // use, after a gap or after losing the target, even on a skipped frame.
+            if (s_MirrorLastSeen == null)
+                s_MirrorLastSeen = new System.Collections.Generic.Dictionary<RenderTexture, int>();
+            int now = Time.frameCount, last;
+            bool seen = s_MirrorLastSeen.TryGetValue(texture, out last);
+            s_MirrorLastSeen[texture] = now;
+            return fresh || !seen || (last != now && (last != now - 1 || now % s_MirrorDivisor == 0));
+        }
+
+        public static void DrawMirror(Camera mirror, Renderer surface)
+        {
+            if (!IsVita()) { mirror.Render(); return; }
+            if (surface == null || !surface.enabled) return;
+            int mode = s_MirrorMode >= 0 ? s_MirrorMode : (ActiveFpsCap == 1 ? 2 : 1);
+            int authored = mirror.cullingMask;
+            int mask = mode == 2 ? authored : authored & (MirrorActors | (mode == 1 ? MirrorProps : 0));
+            // The mirror and reflected geometry can share layer zero. Disable the surface
+            // only if its layer is still visible to this camera during the nested render.
+            bool hide = (mask & (1 << surface.gameObject.layer)) != 0;
+            try
+            {
+                if (mask != authored) mirror.cullingMask = mask;
+                if (hide) surface.enabled = false;
+                mirror.Render();
+            }
+            finally
+            {
+                if (hide && surface != null) surface.enabled = true;
+                if (mask != authored && mirror != null) mirror.cullingMask = authored;
+            }
+        }
+
+        public static void UnbindMirror(Camera mirror, Material material, RenderTexture texture)
+        {
+            if (!IsVita() || texture == null) return;
+            if (s_MirrorLastSeen != null) s_MirrorLastSeen.Remove(texture);
+            if (mirror != null && mirror.targetTexture == texture) mirror.targetTexture = null;
+            if (material != null && material.GetTexture("_MainTex") == texture)
+                material.SetTexture("_MainTex", null);
+        }
+
         internal static void ApplyLowSpecGameToggles()
         {
             try
@@ -4284,7 +4396,7 @@ namespace Signalis
                 if (s_SetEnemyFxMethod != null)
                     s_SetEnemyFxMethod.Invoke(null, new object[] { false });
 
-                // Use SIGNALIS's built-in imposter fogs and disable planar mirror Camera.Render() passes.
+                // Preserve the low-spec defaults. VitaOpt filters each individual mirror separately.
                 if (s_FogEnabledField != null)
                     s_FogEnabledField.SetValue(null, false);
                 if (s_MirrorsEnabledField != null)

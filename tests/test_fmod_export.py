@@ -652,8 +652,11 @@ namespace UnityEngine
         public CollisionModule collision { get { return new CollisionModule(this); } }
         public void Emit(int count) { emitCalls++; lastEmitCount = count; totalEmitted += count; }
     }
+    public static class GL { public static bool invertCulling; }
     public partial class Camera : Behaviour
     {
+        public Action renderOverride;
+        public void Render() { if (renderOverride != null) renderOverride(); }
         public bool orthographic;
         public float orthographicSize, aspect;
         public float depth { get; set; }
