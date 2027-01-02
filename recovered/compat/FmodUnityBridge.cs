@@ -54,7 +54,7 @@ namespace Radical.Fmod
 
             rc = FmodNative.FMOD_Studio_System_Initialize(studioSystemHandle, 1024, 0u, 0u, IntPtr.Zero);
             if (rc == OK)
-                SignalisFmodSetup.PreserveIntroRelease(FmodRuntime.Events, FmodRuntime.MaxStreams);
+                SignalisFmodSetup.ConfigureEvents(FmodRuntime.Events, FmodRuntime.MaxStreams);
             return rc;
         }
 
