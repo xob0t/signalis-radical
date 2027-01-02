@@ -14,6 +14,21 @@ Inspected from the pinned Steam build (`AppID 1262350`, build `20243420`, depot 
   - Input: `Rewired_Core.dll`, `Rewired_Windows.dll`, `Rewired_DirectInput` (bridged to Unity legacy `Input` and PS Vita gamepad + rear/front touch zones in `recovered/passes/RewiredStub.cs`)
   - Audio: `FMODUnity.dll`, `fmodstudio` (replaced by `FmodCompat` + `tools/export_fmod.py` + `recovered/passes/SignalisFmodPass.cs`)
 
+## Comparing FMOD event metadata
+
+The default test suite runs synthetic checks for the comparator and bank reader. To enable the live comparison, use 64-bit Python on Windows with the .NET Framework C# compiler, Steam build `20243420` and the matching Radical checkout. Set `RADICAL_ROOT` to the checkout containing both the updated FMOD exporter and managed getters. Set `SIGNALIS_GAME` if the installation is outside the default Steam library.
+
+The test reads `work/fmod/events.json` by default. After changing exporter versions, regenerate it from your installed copy with `python -I tools/export_fmod.py` or set `SIGNALIS_FMOD_EVENTS` to an existing matching export. The comparison itself never runs the exporter or the retail player.
+
+```powershell
+$env:SIGNALIS_FMOD_LIVE = '1'
+python -I -m unittest discover -s tests -p test_fmod_live.py -v
+```
+
+The reference uses the installed FMOD Studio 2.01.09 DLL in silent mode. Bank callbacks expose only the verified metadata range. The reference starts no events, loads no samples and performs no mixer updates. The test checks 503 listed events and two anonymous children by GUID, including path lookup results, timeline lengths in milliseconds, one-shot, stream, 3D, snapshot, cue and Doppler flags, and all 169 parameter slots. There are no allowed differences.
+
+Separate managed tests use numeric clip stand-ins and a fixed clock. They check dispatch for all 505 events at default settings and with `RadioVol=1`, then check individual scenarios such as pod timing, footstep layers, menu sounds and Master volume. These checks measure scheduling requests. Audible output and hardware timing need separate validation.
+
 ## Bringup Milestones
 
 1. **Stage 1 — Rewind IL recovery & game pack (`recovered/game-pack.json`) — Complete**
